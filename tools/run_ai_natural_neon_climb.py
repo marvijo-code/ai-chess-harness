@@ -10,13 +10,18 @@ archives match PGNs, and runs post-game reflection via ai_natural_neon_reflect.
 from __future__ import annotations
 
 import argparse
+import base64
+import gzip
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -162,13 +167,143 @@ def send_telegram_milestone(message: str) -> None:
         pass
 
 
+class RelayClient:
+    """Minimal HTTP relay client for streaming state, thinking traces, and archives."""
+
+    def __init__(self, base_url: str, token: str) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.token = token.strip()
+
+    def _post(self, path: str, data: bytes, headers: dict[str, str], timeout: float) -> tuple[int, str]:
+        req_headers = {"X-Ingest-Token": self.token, **headers}
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=data,
+            headers=req_headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
+            return exc.code, body
+
+    def push_thinking(self, tid: str, game_id: str, ply: int, text: str) -> bool:
+        if not text:
+            return False
+        try:
+            payload = json.dumps(
+                {"tournament_id": tid, "game": game_id, "ply": ply, "text": text, "from": 0},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            code, _ = self._post(
+                "/ingest/thinking",
+                payload,
+                {"Content-Type": "application/json"},
+                timeout=3.0,
+            )
+            return 200 <= code < 300
+        except Exception:
+            return False
+
+    def push_state(self, state: dict, retries: int = 1) -> bool:
+        raw = json.dumps(state, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        packed = gzip.compress(raw, 6)
+        for attempt in range(max(1, retries)):
+            try:
+                code, _ = self._post(
+                    "/ingest/state",
+                    packed,
+                    {"Content-Type": "application/json", "Content-Encoding": "gzip"},
+                    timeout=5.0,
+                )
+                if 200 <= code < 300:
+                    return True
+            except Exception:
+                pass
+            if attempt + 1 < retries:
+                time.sleep(0.5)
+        return False
+
+    def push_archive(self, summary: dict, state: dict, retries: int = 3) -> bool:
+        raw = json.dumps({"summary": summary, "state": state}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        packed = gzip.compress(raw, 6)
+        for attempt in range(max(1, retries)):
+            try:
+                code, _ = self._post(
+                    "/ingest/archive",
+                    packed,
+                    {"Content-Type": "application/json", "Content-Encoding": "gzip"},
+                    timeout=8.0,
+                )
+                if 200 <= code < 300:
+                    return True
+            except Exception:
+                pass
+            if attempt + 1 < retries:
+                time.sleep(1.0)
+        return False
+
+
+def _pv_to_san(board: chess.Board, pv_uci: list[str], limit: int = 8) -> str:
+    scratch = board.copy(stack=False)
+    sans: list[str] = []
+    for u in pv_uci[:limit]:
+        try:
+            mv = chess.Move.from_uci(u)
+            if mv not in scratch.legal_moves:
+                break
+            sans.append(scratch.san(mv))
+            scratch.push(mv)
+        except ValueError:
+            break
+    return " ".join(sans) if sans else " ".join(pv_uci[:limit])
+
+
+def _format_sf19_comment(
+    board: chess.Board,
+    depth: int,
+    info: dict,
+    san: str,
+    best_uci: str,
+    elapsed_ms: int,
+) -> str:
+    sf_depth = info.get("depth", depth)
+    nodes = info.get("nodes", 0)
+    nps = info.get("nps", 0)
+    mate = info.get("mate")
+    cp = info.get("cp")
+    if mate is not None and mate != 0:
+        eval_str = f"+M{abs(mate)}" if mate > 0 else f"-M{abs(mate)}"
+    else:
+        cp_val = int(cp) if cp is not None else 0
+        eval_str = f"{cp_val / 100.0:+.2f} pawns ({cp_val:+d} cp)"
+    pv_san = _pv_to_san(board, info.get("pv") or [best_uci])
+    return (
+        f"Engine: Stockfish 19 (sf_19, Threads=1, Hash=128, Depth {depth})\n"
+        f"Search: depth={sf_depth} | nodes={nodes} | nps={nps} | {elapsed_ms} ms\n"
+        f"Eval: {eval_str}\n"
+        f"PV: {pv_san}\n"
+        f"Decision: {san} ({best_uci})"
+    )
+
+
 class UciClient:
     """Minimal synchronous UCI process wrapper with ThinkingFile & eval parsing."""
 
-    def __init__(self, cmd: list[str], name: str, is_sf: bool = False) -> None:
+    def __init__(
+        self,
+        cmd: list[str],
+        name: str,
+        is_sf: bool = False,
+        options: dict[str, str] | None = None,
+    ) -> None:
         self.cmd = cmd
         self.name = name
         self.is_sf = is_sf
+        self.options = dict(options or {})
+        self.last_info: dict = {}
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -211,8 +346,12 @@ class UciClient:
         if self.is_sf:
             self.send("setoption name Threads value 1")
             self.send("setoption name Hash value 128")
+            self.send("setoption name UCI_ShowWDL value true")
+        for opt_name, opt_val in self.options.items():
+            if opt_val != "":
+                self.send(f"setoption name {opt_name} value {opt_val}")
         self.send("isready")
-        self._read_until("readyok", timeout=20.0)
+        self._read_until("readyok", timeout=30.0)
 
     def new_game(self) -> None:
         self.send("ucinewgame")
@@ -235,27 +374,61 @@ class UciClient:
         bestmove = ""
         eval_cp: int | None = None
         notes: list[str] = []
+        parsed_info: dict = {}
+        thinking_b64 = ""
         for ln in lines:
-            if ln.startswith("info "):
+            if ln.startswith("info string THINKING_B64 "):
+                thinking_b64 = ln[len("info string THINKING_B64 "):].strip()
+            elif ln.startswith("info string "):
+                notes.append(ln[len("info string "):].strip())
+            elif ln.startswith("info "):
                 parts = ln.split()
-                if "score" in parts:
-                    idx = parts.index("score")
-                    if idx + 2 < len(parts):
-                        kind, val = parts[idx + 1], parts[idx + 2]
+                i = 1
+                while i < len(parts):
+                    tok = parts[i]
+                    if tok in ("depth", "nodes", "nps", "time") and i + 1 < len(parts):
+                        try:
+                            parsed_info[tok] = int(parts[i + 1])
+                        except ValueError:
+                            pass
+                        i += 2
+                    elif tok == "score" and i + 2 < len(parts):
+                        kind, val = parts[i + 1], parts[i + 2]
                         try:
                             if kind == "cp":
                                 eval_cp = int(val)
+                                parsed_info["cp"] = eval_cp
+                                parsed_info.pop("mate", None)
                             elif kind == "mate":
                                 mval = int(val)
                                 eval_cp = 10000 if mval > 0 else -10000
+                                parsed_info["mate"] = mval
+                                parsed_info.pop("cp", None)
                         except ValueError:
                             pass
-                if ln.startswith("info string "):
-                    notes.append(ln[len("info string "):].strip())
+                        i += 3
+                    elif tok == "wdl" and i + 3 < len(parts):
+                        try:
+                            parsed_info["wdl"] = (int(parts[i + 1]), int(parts[i + 2]), int(parts[i + 3]))
+                        except ValueError:
+                            pass
+                        i += 4
+                    elif tok == "pv" and i + 1 < len(parts):
+                        parsed_info["pv"] = parts[i + 1:]
+                        break
+                    else:
+                        i += 1
             elif ln.startswith("bestmove "):
                 tokens = ln.split()
                 if len(tokens) >= 2:
                     bestmove = tokens[1]
+
+        if thinking_b64:
+            try:
+                parsed_info["thinking_text"] = base64.b64decode(thinking_b64).decode("utf-8", errors="replace")
+            except Exception:
+                pass
+        self.last_info = parsed_info
         return bestmove, eval_cp, " | ".join(notes[-2:])
 
     def close(self) -> None:
@@ -400,6 +573,8 @@ def run_bo3_match(
     steps_history: list[dict] | None = None,
     engine_factory: Callable[..., UciClient] = default_engine_factory,
     run_reflect: bool = True,
+    relay_client: RelayClient | None = None,
+    neon_options: dict[str, str] | None = None,
 ) -> dict:
     """Play a Best-of-3 no-loss match at `depth` against Stockfish 19."""
     ts = int(time.time())
@@ -414,8 +589,16 @@ def run_bo3_match(
         "title": title,
         "format": "match",
         "players": [
-            {"name": NEON_NAME, "provider": "neon", "model": NEON_NAME},
-            {"name": SF_NAME, "provider": "uci", "model": "stockfish-19"},
+            {
+                "name": NEON_NAME,
+                "provider": "neon",
+                "model": "ai_natural_neon (Kotov Neural - LD2 + Tree of Analysis)",
+            },
+            {
+                "name": SF_NAME,
+                "provider": "uci",
+                "model": "stockfish-19 (Threads=1, Hash=128)",
+            },
         ],
         "standings": [],
         "ladder": {
@@ -446,12 +629,20 @@ def run_bo3_match(
         "games_total": 3,
         "finished": False,
         "winner": None,
+        "champion": None,
+        "analysis_engine": None,
+        "annotation_engine": None,
+        "commentary": False,
+        "live_url": f"https://marvijo.com/ai-chess?id={slug}",
         "created_at": iso_now(),
         "updated_at": iso_now(),
         "updated_epoch_ms": int(time.time() * 1000),
     }
 
-    neon = engine_factory(engine_cmd, NEON_NAME, is_sf=False)
+    if neon_options and engine_factory is default_engine_factory:
+        neon = UciClient(engine_cmd, NEON_NAME, is_sf=False, options=neon_options)
+    else:
+        neon = engine_factory(engine_cmd, NEON_NAME, is_sf=False)
     sf = engine_factory([sf_path], SF_NAME, is_sf=True)
 
     wins = draws = losses = 0
@@ -501,6 +692,8 @@ def run_bo3_match(
             }
             state["games"][gid] = game_dict
             _save_state(live_dir, state_path, state)
+            if relay_client is not None:
+                relay_client.push_state(state, retries=2)
             _append_climb_log(
                 climb_dir,
                 "game_start",
@@ -567,28 +760,45 @@ def run_bo3_match(
                     game_dict["clocks"] = dict(clocks)
 
                 san = board.san(move)
+                mover_info = dict(getattr(mover, "last_info", {}) or {})
+                if is_neon_turn:
+                    thought = _read_thinking_tail(think_file, limit=16000)
+                    if not thought:
+                        thought = mover_info.get("thinking_text") or ""
+                    comment = thought or info_comment
+                else:
+                    if mover_info.get("depth") or mover_info.get("pv"):
+                        comment = _format_sf19_comment(board, depth, mover_info, san, best_uci, elapsed_ms)
+                    else:
+                        comment = info_comment
+
                 board.push(move)
                 moves_uci.append(best_uci)
 
-                thought = _read_thinking_tail(think_file) if is_neon_turn else ""
-                comment = thought or info_comment
-                if eval_cp is not None and side_str == "black":
+                # PR #90 viewer contract: comments starting with `Engine: ` carry side-to-move POV
+                # eval_cp; legacy comments without `Engine: ` carry White-POV eval_cp.
+                uses_side_pov = bool(re.match(r"^\s*Engine:\s", comment or "", re.MULTILINE))
+                if eval_cp is not None and side_str == "black" and not uses_side_pov:
                     eval_cp = -eval_cp
 
-                game_dict["moves"].append(
-                    {
-                        "ply": ply,
-                        "side": side_str,
-                        "san": san,
-                        "uci": best_uci,
-                        "tries": 1,
-                        "elapsed_ms": elapsed_ms,
-                        "comment": comment,
-                        "eval_cp": eval_cp,
-                    }
-                )
+                move_entry: dict = {
+                    "ply": ply,
+                    "side": side_str,
+                    "san": san,
+                    "uci": best_uci,
+                    "tries": 1,
+                    "elapsed_ms": elapsed_ms,
+                    "comment": comment,
+                    "eval_cp": eval_cp,
+                }
+                if mover_info.get("mate") is not None:
+                    move_entry["mate"] = mover_info["mate"]
+                game_dict["moves"].append(move_entry)
                 game_dict["fen"] = board.fen()
                 _save_state(live_dir, state_path, state)
+                if relay_client is not None:
+                    relay_client.push_thinking(slug, gid, ply, comment)
+                    relay_client.push_state(state, retries=1)
             else:
                 game_dict["result"] = "1/2-1/2"
                 game_dict["termination"] = "max plies reached"
@@ -661,7 +871,24 @@ def run_bo3_match(
             state["winner"] = NEON_NAME
         elif gate_status == "FAILED":
             state["winner"] = SF_NAME
+        state["champion"] = state["winner"]
         _save_state(live_dir, state_path, state)
+        if relay_client is not None:
+            relay_client.push_state(state, retries=2)
+            relay_client.push_archive(
+                {
+                    "tournament_id": slug,
+                    "title": title,
+                    "depth": depth,
+                    "attempt": attempt,
+                    "wins": wins,
+                    "draws": draws,
+                    "losses": losses,
+                    "gate": gate_status,
+                },
+                state,
+                retries=3,
+            )
 
         matches_dir.mkdir(parents=True, exist_ok=True)
         match_pgn_path = matches_dir / f"{slug}.pgn"
@@ -695,9 +922,39 @@ def run_bo3_match(
         sf.close()
 
 
+def _build_relay_client(args: argparse.Namespace) -> RelayClient | None:
+    relay_url = (args.relay_url or os.environ.get("AICHESS_RELAY_URL", "")).strip()
+    token_file = (args.ingest_token_file or os.environ.get("AICHESS_INGEST_TOKEN_FILE", "")).strip()
+    if not relay_url:
+        return None
+    if not token_file:
+        raise ValueError("--relay-url requires --ingest-token-file (or AICHESS_INGEST_TOKEN_FILE)")
+    token = Path(token_file).read_text(encoding="utf-8").strip()
+    return RelayClient(relay_url, token)
+
+
+def _build_neon_options(args: argparse.Namespace) -> dict[str, str]:
+    opts: dict[str, str] = {}
+    if getattr(args, "lc0_path", None):
+        opts["Lc0Path"] = args.lc0_path
+    if getattr(args, "lc0_weights", None):
+        opts["WeightsFile"] = args.lc0_weights
+    if getattr(args, "lc0_threads", None) is not None:
+        opts["Lc0Threads"] = str(args.lc0_threads)
+    if getattr(args, "kotov_candidates", None) is not None:
+        opts["KotovCandidates"] = str(args.kotov_candidates)
+    if getattr(args, "kotov_depth", None) is not None:
+        opts["KotovDepth"] = str(args.kotov_depth)
+    if getattr(args, "kotov_max_nodes", None) is not None:
+        opts["KotovMaxNodes"] = str(args.kotov_max_nodes)
+    return opts
+
+
 def run_climb(args: argparse.Namespace) -> int:
     engine_cmd = resolve_engine_cmd(args.engine_cmd)
     sf_path = resolve_sf_path(args.sf_path)
+    relay_client = _build_relay_client(args)
+    neon_options = _build_neon_options(args)
     climb_dir: Path = args.climb_dir
     climb_state_path = climb_dir / "climb-state.json"
 
@@ -706,13 +963,17 @@ def run_climb(args: argparse.Namespace) -> int:
     else:
         climb_state = {
             "current_depth": args.start_depth,
-            "match_number": 0,
+            "match_number": args.tournament_number - 1,
             "steps": [],
             "history": [],
         }
 
+    start_mono = time.monotonic()
     current_depth = max(args.start_depth, int(climb_state.get("current_depth", args.start_depth)))
     while current_depth <= args.target_depth:
+        if args.max_play_seconds and (time.monotonic() - start_mono) >= args.max_play_seconds:
+            _append_climb_log(climb_dir, "wall_budget_reached", depth=current_depth)
+            break
         passed_depth = False
         effective_movetime_ms = compute_depth_movetime_ms(
             args.movetime_ms,
@@ -728,6 +989,9 @@ def run_climb(args: argparse.Namespace) -> int:
             max_attempts=args.max_attempts_per_depth,
         )
         for attempt in range(1, args.max_attempts_per_depth + 1):
+            if args.max_play_seconds and (time.monotonic() - start_mono) >= args.max_play_seconds:
+                _append_climb_log(climb_dir, "wall_budget_reached", depth=current_depth, attempt=attempt)
+                return 0
             climb_state["match_number"] = int(climb_state.get("match_number", 0)) + 1
             summary = run_bo3_match(
                 depth=current_depth,
@@ -745,6 +1009,8 @@ def run_climb(args: argparse.Namespace) -> int:
                 inc_ms=args.inc_ms,
                 max_plies=args.max_plies,
                 steps_history=climb_state.get("steps"),
+                relay_client=relay_client,
+                neon_options=neon_options,
             )
             climb_state.setdefault("history", []).append(summary)
             atomic_write_json(climb_state_path, climb_state)
@@ -823,6 +1089,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--clock-ms", type=int, default=None)
     parser.add_argument("--inc-ms", type=int, default=0)
     parser.add_argument("--max-plies", type=int, default=300)
+    parser.add_argument("--relay-url", default=None, help="Optional relay ingest URL (e.g. http://127.0.0.1:18782)")
+    parser.add_argument("--ingest-token-file", default=None, help="Path to relay ingest token file")
+    parser.add_argument("--tournament-number", type=int, default=7, help="Starting tournament number for relay state")
+    parser.add_argument("--max-play-seconds", type=int, default=None, help="Optional wall-clock budget in seconds")
+    parser.add_argument("--lc0-path", default=None, help="Optional Lc0 binary path passed to ai_natural_neon")
+    parser.add_argument("--lc0-weights", default=None, help="Optional LD2.pb.gz weights path passed to ai_natural_neon")
+    parser.add_argument("--lc0-threads", type=int, default=None, help="Optional Lc0 threads option")
+    parser.add_argument("--kotov-candidates", type=int, default=None, help="Optional Kotov root candidate count K")
+    parser.add_argument("--kotov-depth", type=int, default=None, help="Optional Kotov Tree of Analysis depth")
+    parser.add_argument("--kotov-max-nodes", type=int, default=None, help="Optional Kotov selective node budget")
     parser.add_argument("--telegram", action="store_true")
     parser.add_argument("--dry-run-match", action="store_true", help="Run a single Bo3 match at --start-depth and exit")
     args = parser.parse_args(argv)
@@ -830,10 +1106,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run_match:
         engine_cmd = resolve_engine_cmd(args.engine_cmd)
         sf_path = resolve_sf_path(args.sf_path)
+        relay_client = _build_relay_client(args)
+        neon_options = _build_neon_options(args)
         summary = run_bo3_match(
             depth=args.start_depth,
             attempt=1,
-            match_number=1,
+            match_number=args.tournament_number,
             target_depth=args.target_depth,
             engine_cmd=engine_cmd,
             sf_path=sf_path,
@@ -845,6 +1123,8 @@ def main(argv: list[str] | None = None) -> int:
             clock_ms=args.clock_ms,
             inc_ms=args.inc_ms,
             max_plies=args.max_plies,
+            relay_client=relay_client,
+            neon_options=neon_options,
         )
         print(json.dumps(summary, indent=2))
         return 0 if summary["gate"] == "PASSED" else 2

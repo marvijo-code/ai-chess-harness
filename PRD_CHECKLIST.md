@@ -304,5 +304,15 @@
 - [x] Focused tool, gate, facts and series tests green: 82 passed, 1 skipped (Validation 94).
 - [x] Tool gate refuses only on reasons that say material is lost or mate; contract text updated (PRD 199).
 - [x] Focused gate and tool tests green: 54 passed; v8 game replay keeps the 4 real refusals and drops the 2 false ones (Validation 95).
-- [x] Add `docker/chess-runner/Dockerfile` (multi-stage `lc0` `v0.32.1`, `sf_19`, `LD2.pb.gz`, `/opt/chess/venv` with CPU `torch` + `maia2` `rapid` & `blitz` pre-cached) and `.github/workflows/chess-runner-image.yml` to smoke-test and push `ghcr.io/marvijo-code/ai-chess-runner:latest` (PRD 200).
-- [ ] Validate `tests/test_chess_runner_docker.py` and confirm the GitHub Actions GHCR build + smoke test + push passes green (Validation 96).
+- [x] Show SF19 evaluation bar on the left of the board for both viewer-analyzer and playing-SF19 games, including mobile widths (`320px`, `375px`, `700px`) without hiding via `.no-eval` when eval exists (PRD 200).
+- [x] Add per-game engine evaluation/thinking toggle (`Running` default, `White`, `Black`, plus `SF19` when external analyzer exists) updating both evaluation and thinking panels cleanly across live/replay/mobile/stream views (PRD 200).
+- [x] Validate viewer eval extraction, toggle switching, unit tests, and desktop/mobile/stream Playwright checks plus live prod verification on `marvijo.com/ai-chess` (Validation 96).
+- [x] Build `engines/ai-natural-neon/neural_oracle.py` persistent 1-node `lc0` (`go nodes 1`) intuition oracle with `VerboseMoveStats` parser, LRU FEN cache, `NeuralOracle` protocol, and strict no-fallback errors (PRD 201).
+- [x] Build `engines/ai-natural-neon/kotov_engine.py` implementing Kotov's Tree of Analysis (top K candidates, narrow single-pass variation calculation, 2-ply tactical quiescence, repetition avoidance, `tools/*.py` refutation guard, and viewer-compatible thinking trace) (PRD 202).
+- [x] Wire `engines/ai-natural-neon/ai_natural_neon_uci.py` (default `kotov` mode) and `tools/run_ai_natural_neon_climb.py` (relay `/ingest/thinking`, side-POV `eval_cp` compatibility for PR #90) (PRD 201, 202).
+- [x] Add `tests/test_ai_natural_neon_kotov.py` and validate all focused `ai_natural_neon` + harness tests (Validation 97).
+- [x] Move `.infocol` (eval, thinking, moves, toggle) to the LEFT column beside a bigger `.boardcol` on desktop in both `.card.focused` and single-game overview, with a `.vsplit` handle remembered in `localStorage` while preserving `body.stream` and mobile `<= 700px` (PRD 203).
+- [x] Orient the board so any non-Stockfish engine is always at the bottom by default (even when Stockfish plays White), flipping squares, coordinates, player bars, and eval bar direction, with a working manual Flip override persisted in `localStorage` (PRD 204).
+- [x] Validate left-column resizable layout, bigger board, non-Stockfish-at-bottom orientation, manual Flip, focused pytest/Node tests, Playwright desktop/mobile/stream geometry, and live `marvijo.com/ai-chess` verification (Validation 98).
+- [x] Add `docker/chess-runner/Dockerfile` (multi-stage `lc0` `v0.32.1`, `sf_19`, `LD2.pb.gz`, `/opt/chess/venv` with CPU `torch` + `maia2` `rapid` & `blitz` pre-cached) and `.github/workflows/chess-runner-image.yml` to smoke-test and push `ghcr.io/marvijo-code/ai-chess-runner:latest` (PRD 205).
+- [ ] Validate `tests/test_chess_runner_docker.py` and confirm the GitHub Actions GHCR build + smoke test + push passes green (Validation 99).
