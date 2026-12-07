@@ -306,6 +306,54 @@ function fetch() { return Promise.reject(new Error("no network in the test")); }
         self.assertTrue(got["runDoneResult"])
         self.assertEqual(got["runDoneText"], "1-0")
 
+    def test_non_stockfish_bottom_orientation_and_manual_flip(self):
+        page = viewer.PAGE
+        orient_src = page[page.index("function boardHtml("):page.index("function nagHtml(")]
+        is_sf_src = page[page.index("function isSf19Name("):page.index("function moveUsesSidePov(")]
+        script = (
+            "const GLYPH = {k:'k',q:'q',r:'r',b:'b',n:'n',p:'p'};\n"
+            "const _mem = {};\n"
+            "function store(k, v) { if (v === undefined) return _mem[k] ?? null; _mem[k] = String(v); return null; }\n"
+            "var data = { id: 't-orient' };\n"
+            + is_sf_src + "\n" + orient_src + "\n"
+            """
+            const sfWhite = { id: 'g1', white: 'Stockfish 19', black: 'ai_natural_neon (Kotov)' };
+            const sfBlack = { id: 'g2', white: 'Leela (Lc0)', black: 'Stockfish 19' };
+            const twoAi = { id: 'g3', white: 'Leela (Lc0)', black: 'Maia-2 (Strong)' };
+            const def = {
+              sfWhite: isBoardFlipped(sfWhite),
+              sfBlack: isBoardFlipped(sfBlack),
+              twoAi: isBoardFlipped(twoAi),
+            };
+            const afterFlip = toggleBoardFlip(sfWhite);
+            const persisted = isBoardFlipped(sfWhite);
+            const afterSecondFlip = toggleBoardFlip(sfWhite);
+            const sq = Array.from({length: 8}, () => Array(8).fill(null));
+            sq[0][0] = 'r'; sq[7][7] = 'R';
+            const whiteBot = boardHtml(sq, null, false);
+            const blackBot = boardHtml(sq, null, true);
+            console.log(JSON.stringify({
+              def, afterFlip, persisted, afterSecondFlip,
+              storedAfterFirstReset: _mem['swissBoardFlip'] || null,
+              whiteFirstCoord: whiteBot.match(/coord r">(\\d+)/)[1],
+              whiteLastCoord: [...whiteBot.matchAll(/coord f">([a-h])/g)].map(m => m[1]).join(''),
+              blackFirstCoord: blackBot.match(/coord r">(\\d+)/)[1],
+              blackLastCoord: [...blackBot.matchAll(/coord f">([a-h])/g)].map(m => m[1]).join(''),
+            }));
+            """
+        )
+        out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        got = json.loads(out.stdout)
+        self.assertEqual(got["def"], {"sfWhite": True, "sfBlack": False, "twoAi": False})
+        self.assertFalse(got["afterFlip"])
+        self.assertFalse(got["persisted"])
+        self.assertTrue(got["afterSecondFlip"])
+        self.assertEqual(got["whiteFirstCoord"], "8")
+        self.assertEqual(got["whiteLastCoord"], "abcdefgh")
+        self.assertEqual(got["blackFirstCoord"], "1")
+        self.assertEqual(got["blackLastCoord"], "hgfedcba")
+
 
 class LocalPageTest(unittest.TestCase):
     def test_local_page_is_not_hosted_by_default(self):

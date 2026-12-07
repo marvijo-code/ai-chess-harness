@@ -108,6 +108,7 @@ body.stream #agentsCard { flex: 0 0 auto; }   /* never clipped: fitStream() shri
 body.stream #agents .ag-note { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 body.stream .ticker { display: none !important; }
 body.stream .champ-btn { display: none; }
+body.stream .head-right [data-flip-board] { display: none; }
 body.stream td .route { display: none; }
 body.stream .side > .card, body.stream .boards { transform-origin: top left; }
 .game-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 6px 8px; cursor: pointer; min-width: 0; flex-wrap: wrap; }
@@ -154,6 +155,7 @@ body.stream .side > .card, body.stream .boards { transform-origin: top left; }
 .board-wrap.no-eval { grid-template-columns: minmax(0, 1fr); }
 .evalbar { position: relative; border-radius: 5px; overflow: hidden; background: #111; border: 1px solid var(--line); }
 .evalbar .white { position: absolute; left: 0; right: 0; bottom: 0; height: 50%; background: #f2f2f2; transition: height .6s ease; }
+.evalbar.flipped .white { bottom: auto; top: 0; }
 .evalbar .mid { position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: rgba(255, 85, 85, .7); }
 /* No number for this position yet: the bar shows a hatched "no reading" band, never a made up 50% middle
    (owner 2026-10-26: "the analysis bar goes to the centre randomly"). */
@@ -251,12 +253,12 @@ td .route { display: block; color: var(--muted); font-size: 11px; font-weight: 4
 body.focus-mode main { grid-template-columns: minmax(0, 1fr); }
 body.focus-mode .side { display: none; }
 body.focus-mode .boards { display: block; }
-.boards > .card.focused { max-width: none; display: grid; gap: 4px 22px; align-items: start;
-  --fboard: max(340px, min(calc(100vh - 290px - var(--hdr-extra, 0px)), calc(100vw - 560px)));
-  grid-template-columns: var(--fboard) minmax(300px, 1fr); grid-template-areas: "head head" "boardcol infocol"; }
+.boards > .card.focused { max-width: none; display: grid; gap: 4px 20px; align-items: start;
+  --fboard: max(360px, min(calc(100vh - 255px - var(--hdr-extra, 0px)), calc(100vw - 440px)));
+  grid-template-columns: minmax(260px, 1fr) 12px var(--fboard); grid-template-areas: "head head head" "infocol split boardcol"; }
 .card.focused .game-head { grid-area: head; }
 .card.focused .boardcol { grid-area: boardcol; min-width: 0; }
-.card.focused .infocol { grid-area: infocol; min-width: 0; display: flex; flex-direction: column; height: max(calc(var(--fboard) + 64px), 460px); }
+.card.focused .infocol { grid-area: infocol; min-width: 0; display: flex; flex-direction: column; height: max(calc(var(--fboard) + 84px), 480px); }
 .card.focused .infocol .evalline { margin-top: 6px; }
 .card.focused .infocol > * { flex-shrink: 0; }   /* only the move list and the thinking panel give up height */
 .card.focused .moves { max-height: none; flex: 1 1 0; min-height: 140px; font-size: 14px; }
@@ -264,19 +266,43 @@ body.focus-mode .boards { display: block; }
    without hunting for the scrollbar (owner 2026-10-27: "i want more space for thinking"). */
 .card.focused .infocol > .thinking { flex: 1.6 1 0; min-height: 60px; overflow: hidden; }
 .card.focused .think-body { max-height: none; font-size: 12px; flex: 1 1 auto; min-height: 0; height: auto; resize: none; }
-/* The handle between the board and its panel column (wide screens, never the stream: it has one fixed
-   1920x1080 geometry). Drag it left for a wider move list and thinking panel, right for a bigger board. */
+/* The handle between the left analysis panel and the board (wide screens, never the stream: it has
+   one fixed 1920x1080 geometry). Drag left for a bigger board, right for a wider panel. */
 .vsplit { display: none; position: relative; grid-area: split; align-self: stretch; cursor: col-resize; touch-action: none; border-radius: 8px; }
 .vsplit::before { content: ""; position: absolute; left: 50%; top: 4px; bottom: 4px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: rgba(255, 255, 255, .12); }
-.vsplit:hover::before, .vsplit:focus-visible::before, .card.focused.resizing .vsplit::before { background: rgba(91, 157, 255, .7); }
+.vsplit:hover::before, .vsplit:focus-visible::before, .card.resizing .vsplit::before { background: rgba(91, 157, 255, .7); }
 .vsplit:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.card.focused.resizing { user-select: none; cursor: col-resize; }
+.card.resizing { user-select: none; cursor: col-resize; }
+.card.focused .vsplit { display: block; }
+@media (min-width: 901px) and (max-width: 1100px), (min-width: 1200px) {
+  body:not(.stream) .boards > .card[data-game]:only-child:not(.focused) {
+    max-width: none; justify-self: stretch; display: grid; gap: 4px 16px; align-items: start;
+    --fboard: max(360px, min(calc(100vh - 255px - var(--hdr-extra, 0px)), calc(100vw - 420px)));
+    grid-template-columns: minmax(220px, 1fr) 12px var(--fboard);
+    grid-template-areas: "head head head" "infocol split boardcol";
+  }
+  body:not(.stream) .boards > .card[data-game]:only-child:not(.focused) .game-head { grid-area: head; }
+  body:not(.stream) .boards > .card[data-game]:only-child:not(.focused) .boardcol { grid-area: boardcol; min-width: 0; }
+  body:not(.stream) .boards > .card[data-game]:only-child:not(.focused) .vsplit { display: block; }
+  body:not(.stream) .boards > .card[data-game]:only-child:not(.focused) .infocol {
+    grid-area: infocol; min-width: 0; display: flex; flex-direction: column;
+    height: max(calc(var(--fboard) + 84px), 440px);
+  }
+  body:not(.stream) .boards > .card[data-game]:only-child:not(.focused) .infocol > * { flex-shrink: 0; }
+  body:not(.stream) .boards > .card[data-game]:only-child:not(.focused) .moves { max-height: none; flex: 1 1 0; min-height: 110px; font-size: 13.5px; }
+  body:not(.stream) .boards > .card[data-game]:only-child:not(.focused) .infocol > .thinking { flex: 1.5 1 0; min-height: 60px; overflow: hidden; }
+  body:not(.stream) .boards > .card[data-game]:only-child:not(.focused) .think-body { max-height: none; font-size: 12px; flex: 1 1 auto; min-height: 0; height: auto; resize: none; }
+}
+@media (min-width: 1200px) {
+  body:not(.stream) .boards > .card[data-game]:only-child:not(.focused) {
+    --fboard: max(360px, min(calc(100vh - 255px - var(--hdr-extra, 0px)), calc(100vw - 880px)));
+  }
+}
 @media (max-height: 820px) {
-  .card.focused .moves { min-height: 56px; }
-  .card.focused .infocol { height: calc(var(--fboard) + 64px); }   /* a short window: no floor, the card must fit */
-  .card.focused .infocol .comment { min-height: 0; margin-top: 6px; padding: 6px 10px; font-size: 13px; }
+  .card.focused .moves, body:not(.stream) .boards > .card[data-game]:only-child .moves { min-height: 56px; }
+  .card.focused .infocol, body:not(.stream) .boards > .card[data-game]:only-child .infocol { height: calc(var(--fboard) + 84px); overflow-y: auto; overscroll-behavior: contain; }
+  .card.focused .infocol .comment, body:not(.stream) .boards > .card[data-game]:only-child .infocol .comment { min-height: 0; margin-top: 6px; padding: 6px 10px; font-size: 13px; }
   .card.focused .infocol [data-part="result"] .who { display: inline; margin-right: 8px; }
-  .card.focused .infocol { overflow-y: auto; overscroll-behavior: contain; }   /* last resort: scroll, never cut */
   .card.focused .lb-r { padding-top: 2px; padding-bottom: 2px; }
 }
 .card.switch-in { animation: switch-in .45s ease both; }
@@ -305,6 +331,8 @@ body.stream.focus-mode main { grid-template-columns: minmax(0, 1fr) 440px; }
 body.stream.focus-mode .side { display: flex; }
 body.stream .boards > .card.focused { max-width: none; --fboard: max(340px, min(calc(100vh - var(--chrome-h, 62px) - 262px), calc(100vw - 934px)));
   grid-template-columns: var(--fboard) minmax(0, 1fr); grid-template-areas: "head head" "boardcol infocol"; }
+body.stream .card.focused .infocol { height: max(calc(var(--fboard) + 64px), 460px); }
+body.stream .card.focused .vsplit { display: none; }
 body.stream .card.focused .lb-side, body.stream .card.focused .lb-under { display: none; }
 /* ---- round robin + knockouts ---------------------------------------------------------------- */
 .chip.stage { color: var(--ok); border-color: rgba(52, 199, 123, .45); }
@@ -493,13 +521,13 @@ body:not(.stream) .topbracket:not([hidden]) { display: block; }
 .lb { display: none; background: #12161c; border: 1px solid var(--line); border-radius: 10px; padding: 7px 8px; min-width: 0; }
 .card.focused .lb-under:not(:empty) { display: block; margin-top: 8px; }
 @media (min-width: 1280px) {
-  .boards > .card.focused { --fboard: max(340px, min(calc(100vh - 290px - var(--hdr-extra, 0px)), calc(100vw - 822px)));
-    grid-template-columns: var(--fboard) 12px minmax(300px, 1fr) clamp(240px, 18vw, 300px); grid-template-areas: "head head head head" "boardcol split infocol lbcol"; }
+  .boards > .card.focused { --fboard: max(380px, min(calc(100vh - 250px - var(--hdr-extra, 0px)), calc(100vw - 720px)));
+    grid-template-columns: minmax(280px, 1fr) 12px var(--fboard) clamp(240px, 18vw, 300px); grid-template-areas: "head head head head" "infocol split boardcol lbcol"; }
   .card.focused .vsplit { display: block; }
-  body.stream .boards > .card.focused { grid-template-areas: "head head" "boardcol infocol"; }
+  body.stream .boards > .card.focused { grid-template-columns: var(--fboard) minmax(0, 1fr); grid-template-areas: "head head" "boardcol infocol"; }
   body.stream .card.focused .vsplit { display: none; }
   .card.focused .lb-under:not(:empty) { display: none; }
-  .card.focused .lb-side:not(:empty) { display: flex; flex-direction: column; grid-area: lbcol; height: max(calc(var(--fboard) + 64px), 460px); }
+  .card.focused .lb-side:not(:empty) { display: flex; flex-direction: column; grid-area: lbcol; height: max(calc(var(--fboard) + 84px), 480px); }
   .card.focused .lb-side .lb-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 }
 .lb-title { display: flex; justify-content: space-between; align-items: baseline; gap: 2px 8px; flex-wrap: wrap; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; margin-bottom: 3px; }
@@ -603,6 +631,7 @@ body:not(.stream) .topbracket:not([hidden]) { display: block; }
 @media (prefers-reduced-motion: reduce) { .rcard * { animation-duration: .01s !important; animation-delay: 0s !important; } }
 @media (max-width: 900px) {
   .boards > .card.focused { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "boardcol" "infocol"; }
+  .card.focused .vsplit { display: none; }
   .card.focused .infocol { height: auto; }
   .card.focused .moves { flex: none; max-height: 240px; min-height: 0; }
 }
@@ -1216,19 +1245,60 @@ function applyUci(sq, uci) {
   b[ty][tx] = pc; b[fy][fx] = null;
   return b;
 }
-function boardHtml(squares, last) {
+function boardHtml(squares, last, flipped) {
   const from = last ? last.slice(0, 2) : "", to = last ? last.slice(2, 4) : "";
   let html = "";
-  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+    const y = flipped ? 7 - r : r;
+    const x = flipped ? 7 - c : c;
     const name = String.fromCharCode(97 + x) + (8 - y);
     const pc = squares[y][x];
     const cls = ((x + y) % 2 ? "d" : "l") + (name === from || name === to ? " hl" : "");
     const piece = pc ? `<span class="pc ${pc === pc.toUpperCase() ? "w" : "b"}">${GLYPH[pc.toLowerCase()]}</span>` : "";
-    const coordF = y === 7 ? `<span class="coord f">${name[0]}</span>` : "";
-    const coordR = x === 0 ? `<span class="coord r">${8 - y}</span>` : "";
+    const coordF = r === 7 ? `<span class="coord f">${name[0]}</span>` : "";
+    const coordR = c === 0 ? `<span class="coord r">${8 - y}</span>` : "";
     html += `<div class="sq ${cls}">${piece}${coordF}${coordR}</div>`;
   }
   return html;
+}
+const FLIP_KEY = "swissBoardFlip";
+const boardFlipMem = {};
+function boardFlipMap() {
+  try {
+    const raw = store(FLIP_KEY);
+    if (raw) {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === "object") return obj;
+    }
+  } catch (e) { /* ignore */ }
+  return { ...boardFlipMem };
+}
+function boardFlipKey(game) {
+  return `${(data && data.id) || "live"}:${game && game.id ? game.id : ""}`;
+}
+function defaultBoardFlipped(game) {
+  if (!game) return false;
+  return isSf19Name(game.white) && !isSf19Name(game.black);
+}
+function isBoardFlipped(game) {
+  if (!game || !game.id) return false;
+  const val = boardFlipMap()[boardFlipKey(game)];
+  if (typeof val === "boolean") return val;
+  return defaultBoardFlipped(game);
+}
+function toggleBoardFlip(game) {
+  if (!game || !game.id) return false;
+  const next = !isBoardFlipped(game);
+  const m = boardFlipMap();
+  const k = boardFlipKey(game);
+  if (next === defaultBoardFlipped(game)) delete m[k];
+  else m[k] = next;
+  const keys = Object.keys(m);
+  while (keys.length > 60) delete m[keys.shift()];
+  for (const key of Object.keys(boardFlipMem)) delete boardFlipMem[key];
+  Object.assign(boardFlipMem, m);
+  try { store(FLIP_KEY, JSON.stringify(m)); } catch (e) { /* ignore */ }
+  return next;
 }
 function nagHtml(mark) { return mark ? `<span class="nag ${NAG_CLASS[mark] || ""}" title="${NAG_TITLE[mark] || ""} (Stockfish, viewers only)">${esc(mark)}</span>` : ""; }
 function standingRow(name) { return (data.standings || []).find(r => r.name === name) || {}; }
@@ -1292,10 +1362,10 @@ function cardFor(id) {
   el.className = "card";
   el.dataset.game = id;
   el.innerHTML = `<div class="game-head" data-focus-head></div>
-    <div class="boardcol"><div class="pbar" data-part="black"></div>
+    <div class="boardcol"><div class="pbar" data-part="top"></div>
       <div class="board-wrap" data-part="wrap"><div class="evalbar unknown" data-part="evalbar" title="Stockfish evaluation, White at the bottom"><div class="white" data-part="evalwhite"></div><div class="mid"></div></div><div class="board-box"><div class="board" data-part="board"></div><div class="bwin" data-part="boardwin" hidden></div></div></div>
-      <div class="pbar" data-part="white"></div><div class="caption" data-part="caption" style="display:none"></div><div class="lb lb-under" data-part="lbunder"></div></div>
-    <div class="vsplit" data-part="vsplit" role="separator" aria-orientation="vertical" aria-label="Resize the board and the panel beside it" title="Drag to make the board bigger or the panel wider. Double-click to reset." tabindex="0"></div>
+      <div class="pbar" data-part="bottom"></div><div class="caption" data-part="caption" style="display:none"></div><div class="lb lb-under" data-part="lbunder"></div></div>
+    <div class="vsplit" data-part="vsplit" role="separator" aria-orientation="vertical" aria-label="Resize the analysis panel and the board beside it" title="Drag left for a bigger board or right for a wider panel. Double-click to reset." tabindex="0"></div>
     <div class="infocol"><div class="lstrip" data-part="strip"><div data-part="striphead"></div><div class="ls-grid" data-part="stripgrid"></div></div><div class="eng-toggle" data-part="engtoggle" role="group" aria-label="Engine evaluation and thinking view"></div><div class="evalline" data-part="evalline"></div><div class="comment" data-part="comment"></div>
       <div class="comment" data-part="result" style="display:none"></div><div class="moves" data-part="moves"></div><div class="nav" data-part="nav"></div>
       <div class="thinking" data-part="thinking"><button type="button" class="think-head" data-part="thinkhead" data-think-toggle aria-expanded="false"></button><div class="think-body" data-part="thinkbody" hidden></div></div></div>
@@ -1333,6 +1403,7 @@ function updateBar(el, game, side, now) {
   const thinking = waiting ? "waiting for usage limit" : ticking ? `thinking ${clock(think)}` : (moving ? "starting..." : "");
   el.classList.toggle("to-move", moving);
   el.classList.toggle("live", live);
+  el.dataset.side = side;
   setHTML(el, `<span class="dot ${side[0]}"></span>${logo(name)}<span class="name" title="${esc(route(name))}">${nbw(name)}${ladderTag(name, game)}</span>`
     + `<span class="elo">${s.elo ? Math.round(s.elo) : ""}</span><span class="think">${thinking}</span><span class="clock">${clock(clk)}</span>`);
 }
@@ -1486,11 +1557,13 @@ function applyFallbackThinking(c, t) {
   paintThinking(c, null);
   drawThinkHead(c);
 }
-function paintEval(c, game, ev, mode) {
+function paintEval(c, game, ev, mode, flipped) {
   const p = c.parts;
   p.wrap.classList.toggle("no-eval", ev === undefined);
   p.evalbar.style.display = ev === undefined ? "none" : "";
   p.evalline.style.display = ev === undefined ? "none" : "";
+  p.evalbar.classList.toggle("flipped", !!flipped);
+  p.evalbar.title = flipped ? "Evaluation, Black at the bottom" : "Stockfish evaluation, White at the bottom";
   if (ev !== undefined) {
     const share = whiteShare(ev);
     // No reading: a hatched bar, never a made up 50% (the middle reads as an even game).
@@ -1672,6 +1745,9 @@ function updateCard(c, game, now) {
   c.el.classList.toggle("on-air", !!onAir);
   const pill = live ? `<span class="result-pill live">LIVE - move ${Math.floor(total / 2) + 1}</span>`
     : `<span class="result-pill">${esc(game.status === "pending" ? "next" : (game.result || "*"))}</span>`;
+  const flipped = isBoardFlipped(game);
+  c.el.classList.toggle("flipped", flipped);
+  const flipBtn = `<button type="button" class="linkbtn small" data-flip-board title="${flipped ? "Black at bottom (click to flip)" : "White at bottom (click to flip)"}">Flip</button>`;
   const btn = focused ? `<button class="linkbtn small" data-unfocus title="Back to all boards (Esc)">Back to all boards</button>`
     : `<button class="linkbtn small" data-focus="${esc(game.id)}" title="Show only this board, large">Focus</button>`;
   const hit = pairingOf(game.id);
@@ -1682,9 +1758,9 @@ function updateCard(c, game, now) {
   const armaInc = cfg.armageddonIncrementMs ?? cfg.incrementMs ?? 0;
   const arma = isArmageddon(game, pr) ? `<span class="arma-band" title="Armageddon decider: White has more time, a draw counts as a Black win"><b>ARMAGEDDON</b><span class="odds">draw = Black wins</span>`
     + `<span class="clk">White ${clock(cfg.armageddonWhiteMs || 600000)}, Black ${clock(cfg.armageddonBlackMs || 450000)}${armaInc ? `, +${Math.round(armaInc / 1000)} s` : ""}</span></span>` : "";
-  setHTML(p.head, `<span class="tag ${koGame ? "ko" : ""}">${esc(label)}${pinned && ply < total ? " - replay" : ""}</span><span class="head-right">${onAir ? `<span class="air-tag" title="The spoken commentary is about this board">On commentary</span>` : ""}${pill}${btn}</span>${arma}`);
-  updateBar(p.black, game, "black", now);
-  updateBar(p.white, game, "white", now);
+  setHTML(p.head, `<span class="tag ${koGame ? "ko" : ""}">${esc(label)}${pinned && ply < total ? " - replay" : ""}</span><span class="head-right">${onAir ? `<span class="air-tag" title="The spoken commentary is about this board">On commentary</span>` : ""}${pill}${flipBtn}${btn}</span>${arma}`);
+  updateBar(p.top, game, flipped ? "white" : "black", now);
+  updateBar(p.bottom, game, flipped ? "black" : "white", now);
   const strip = focused && autoFocus && !focusPinned;   // only when the camera moves by itself
   p.strip.classList.toggle("on", strip);
   setHTML(p.striphead, strip ? liveStripHead(game.id, Date.now()) : "");
@@ -1692,11 +1768,11 @@ function updateCard(c, game, now) {
   const lb = focused ? leaderboardHtml(game) : "";   // CSS shows it beside the board (wide) or under it
   setHTML(p.lbside, lb);
   setHTML(p.lbunder, lb);
-  const boardKey = `${total}|${ply}|${game.fen}`;
+  const boardKey = `${total}|${ply}|${game.fen}|${flipped ? 1 : 0}`;
   if (c.boardKey !== boardKey) {
     c.boardKey = boardKey;
     const pos = ply < total ? fenAt(game, ply) : { squares: fenBoard(game.fen), last: total ? moves[total - 1].uci : null };
-    p.board.innerHTML = boardHtml(pos.squares, pos.last);
+    p.board.innerHTML = boardHtml(pos.squares, pos.last, flipped);
   }
   // A finished game shows its winner in the middle of the board (until the viewer replays an earlier move).
   const won = ply >= total && gameOver(game) ? resultCard(game) : null;
@@ -1711,7 +1787,7 @@ function updateCard(c, game, now) {
   c.game = game; c.ply = ply; c.total = total; c.won = won;
   updateEngToggle(c, game);
   const ev = analysisOn && (data.analysis_engine || won || hasAnyEval(game, c.think) || engMode !== "running") ? evalFor(game, ply, total, { mode: engMode, liveThink: c.think }) : undefined;
-  paintEval(c, game, ev, engMode);
+  paintEval(c, game, ev, engMode, flipped);
   const shownMove = ply > 0 ? moves[ply - 1] : null;
   const commentWho = shownMove ? `${esc(game[shownMove.side])} - ${Math.ceil(shownMove.ply / 2)}${shownMove.side === "white" ? "." : "..."} ${esc(shownMove.san)}${nagHtml(ann[ply])}`
     + (shownMove.tries > 1 ? ` (try ${shownMove.tries})` : "") + ` - ${((shownMove.elapsed_ms || 0) / 1000).toFixed(0)}s`
@@ -2156,7 +2232,7 @@ function liveStripGrid(curId) {
     const moves = g.moves || [], n = moves.length;
     const air = clipPlaying && caption && caption.game === g.id;
     return `<div class="ls-g ${air ? "air" : ""}" data-focus="${esc(g.id)}" title="Show this board">`
-      + `<div class="board ls-b">${boardHtml(fenBoard(g.fen), n ? moves[n - 1].uci : null)}</div>`
+      + `<div class="board ls-b">${boardHtml(fenBoard(g.fen), n ? moves[n - 1].uci : null, isBoardFlipped(g))}</div>`
       + `<div class="ls-t"><span class="ls-n">${esc(g.white || "")}</span><span class="ls-v">vs</span><span class="ls-n">${esc(g.black || "")}</span>`
       + `<span class="ls-m">${air ? "on commentary" : `move ${Math.floor(n / 2) + 1}`}</span></div></div>`;
   }).join("");
@@ -2966,9 +3042,19 @@ setInterval(pollCommentary, HOSTED ? 1500 : 1000);
 // room. The board is square, so its height follows its width and everything beside it scales with it.
 // The width is remembered for the next visit; the stream keeps one fixed 1920x1080 geometry.
 const SPLIT_KEY = "aichessFocusBoard";
+const SPLIT_OVERVIEW_KEY = "aichessOverviewBoard";
 let splitDrag = false;
-function splitCard() { return document.querySelector(".boards > .card.focused"); }
-function splitStored() { const v = parseFloat(store(SPLIT_KEY) || ""); return isFinite(v) && v >= 200 ? v : null; }
+function splitCard() {
+  return document.querySelector(".boards > .card.focused")
+    || (!STREAM ? document.querySelector(".boards > .card[data-game]:only-child") : null);
+}
+function splitKeyFor(card) { return card && card.classList.contains("focused") ? SPLIT_KEY : SPLIT_OVERVIEW_KEY; }
+function splitActive(card) {
+  if (!card || STREAM) return false;
+  const h = card.querySelector(".vsplit");
+  return !!h && getComputedStyle(h).display !== "none";
+}
+function splitStored(card) { const v = parseFloat(store(splitKeyFor(card)) || ""); return isFinite(v) && v >= 200 ? v : null; }
 function splitLimits(card) {
   const cs = getComputedStyle(card);
   const gap = parseFloat(cs.columnGap) || 0;
@@ -2976,11 +3062,11 @@ function splitLimits(card) {
   const inner = card.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
   const handle = tracks.length >= 3 ? tracks[1] : 0;      // the handle's own column
   const lb = tracks.length >= 4 ? tracks[3] : 0;          // the leaderboard column of a wide screen
-  const min = 380, panel = 320;   // the page's own smallest board, so names still fit beside the clock
+  const min = 360, panel = card.classList.contains("focused") ? 260 : 220;
   return { min, max: Math.max(min, inner - handle - lb - gap * Math.max(0, tracks.length - 1) - panel) };
 }
-function splitTo(px) {
-  const card = splitCard();
+function splitTo(px, targetCard) {
+  const card = targetCard || splitCard();
   if (!card) return null;
   const lim = splitLimits(card);
   const w = Math.round(Math.min(lim.max, Math.max(lim.min, px)));
@@ -2989,24 +3075,28 @@ function splitTo(px) {
   if (h) h.setAttribute("aria-valuenow", String(w));
   return w;
 }
-function splitCommit() {
-  const card = splitCard();
+function splitCommit(targetCard) {
+  const card = targetCard || splitCard();
   if (!card) return;
   const w = parseFloat(getComputedStyle(card).getPropertyValue("--fboard"));
-  if (isFinite(w)) store(SPLIT_KEY, Math.round(w) + "px");
+  if (isFinite(w)) store(splitKeyFor(card), Math.round(w) + "px");
 }
 function applySplit() {
-  if (STREAM || splitDrag) return;   // a drag is the viewer's own hand; the stream never moves
-  const card = splitCard();
-  if (!card) return;
-  const w = splitStored();
-  if (w === null) card.style.removeProperty("--fboard");
-  else splitTo(w);
+  if (splitDrag) return;   // a drag is the viewer's own hand
+  const active = splitCard();
+  for (const c of document.querySelectorAll(".boards > .card[data-game]")) {
+    if (c !== active || !splitActive(c)) c.style.removeProperty("--fboard");
+  }
+  if (STREAM || !active || !splitActive(active)) return;
+  const w = splitStored(active);
+  if (w === null) active.style.removeProperty("--fboard");
+  else splitTo(w, active);
 }
+window.addEventListener("resize", () => applySplit());
 function wireSplitter(el) {
   if (el.dataset.wired) return;
   el.dataset.wired = "1";
-  const card = () => el.closest(".card.focused");
+  const card = () => el.closest(".card[data-game]");
   const now = () => { const c = card(); return c ? (c.querySelector(".boardcol") || c).getBoundingClientRect().width : 0; };
   el.addEventListener("pointerdown", ev => {
     const c = card();
@@ -3016,37 +3106,37 @@ function wireSplitter(el) {
     splitDrag = true;
     c.classList.add("resizing");
     try { el.setPointerCapture(ev.pointerId); } catch (e) { /* no pointer capture: still drags */ }
-    const move = e => { splitTo(start + (e.clientX - x0)); };
+    const move = e => { splitTo(start - (e.clientX - x0), c); };
     const end = () => {
       splitDrag = false;
       c.classList.remove("resizing");
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", end);
-      el.removeEventListener("pointercancel", end);
-      splitCommit();
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      splitCommit(c);
     };
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", end);
-    el.addEventListener("pointercancel", end);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
   });
   el.addEventListener("dblclick", () => {
     const c = card();
     if (!c) return;
     c.style.removeProperty("--fboard");
-    store(SPLIT_KEY, "");
+    store(splitKeyFor(c), "");
   });
   el.addEventListener("keydown", ev => {
     const c = card();
     if (!c) return;
     const step = ev.shiftKey ? 80 : 24, cur = now();
-    if (ev.key === "ArrowLeft") splitTo(cur - step);
-    else if (ev.key === "ArrowRight") splitTo(cur + step);
-    else if (ev.key === "Home") splitTo(splitLimits(c).min);
-    else if (ev.key === "End") splitTo(splitLimits(c).max);
+    if (ev.key === "ArrowLeft") splitTo(cur + step, c);
+    else if (ev.key === "ArrowRight") splitTo(cur - step, c);
+    else if (ev.key === "Home") splitTo(splitLimits(c).min, c);
+    else if (ev.key === "End") splitTo(splitLimits(c).max, c);
     else return;
     ev.preventDefault();
     ev.stopPropagation();     // arrows on the handle never step through the moves
-    splitCommit();
+    splitCommit(c);
   });
 }
 
@@ -3094,6 +3184,16 @@ document.addEventListener("click", ev => {
     const card = engBtn.closest("[data-game]");
     if (card) {
       setEngView(card.dataset.game, engBtn.dataset.engView);
+      render();
+    }
+    return;
+  }
+  const flipBtn = ev.target.closest("[data-flip-board]");
+  if (flipBtn) {
+    ev.stopPropagation();
+    const card = flipBtn.closest("[data-game]");
+    if (card && data && data.games && data.games[card.dataset.game]) {
+      toggleBoardFlip(data.games[card.dataset.game]);
       render();
     }
     return;
