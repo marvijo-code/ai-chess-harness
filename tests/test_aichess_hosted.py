@@ -391,11 +391,11 @@ class PhoneNameWrapTest(unittest.TestCase):
 
     def test_names_break_between_words_only(self):
         phone = self.block(700)
-        names = ".pbar .name, .rc-m .pl, .rc-r .n, .bk-name, .pair .w, .pair .b, .lb-n"
+        names = ".rc-m .pl, .rc-r .n, .bk-name, .pair .w, .pair .b, .lb-n"
         self.assertIn(names + " { overflow-wrap: break-word; word-break: normal; }", phone)
         self.assertNotIn("anywhere", self.phone)
-        # every name column keeps the room of its longest word
-        self.assertIn(".pbar .name { flex: 1 1 0; min-width: min-content; }", phone)
+        # every name column keeps the room of its longest word (except .pbar .name which uses single-line ellipsis)
+        self.assertIn(".pbar .name { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }", phone)
         for row in (".rc-m", ".rc-r", ".bk-p", ".pair", ".lb-r"):
             self.assertRegex(phone, re.escape(row) + r" \{ grid-template-columns: [^}]*minmax\(min-content, 1fr\)")
         self.assertIn(".rc-r { grid-template-columns: 20px minmax(min-content, 1fr) 58px 52px;", self.block(520))
@@ -425,7 +425,7 @@ class PhoneNameWrapTest(unittest.TestCase):
     def test_wide_screens_keep_their_rules(self):
         wide = self.css[:self.css.index("/* ---- phones: a player's name breaks between words only")]
         self.assertIn(".pbar { display: flex; align-items: center; gap: 10px;", wide)
-        self.assertIn(".pbar .name { font-weight: 600; flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.2; }", wide)
+        self.assertIn(".pbar .name { font-weight: 600; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }", wide)
         self.assertIn(".pbar .think { font-size: 12px; color: var(--accent); min-width: 88px; text-align: right;", wide)
         self.assertIn(".rc-m { display: grid; grid-template-columns: minmax(76px, 6.4em) minmax(0, 1fr) auto minmax(0, 1fr);", wide)
 

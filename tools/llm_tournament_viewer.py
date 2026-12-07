@@ -118,12 +118,16 @@ body.stream .side > .card, body.stream .boards { transform-origin: top left; }
 .game-head .head-right { display: flex; gap: 6px; align-items: center; flex: none; }
 .result-pill { font-weight: 700; font-size: 13px; padding: 2px 10px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); white-space: nowrap; }
 .result-pill.live { color: var(--ok); border-color: rgba(52, 199, 123, .45); }
-.pbar { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 10px; background: var(--panel-2); margin: 6px 0; min-width: 0; }
+.pbar { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 10px; background: var(--panel-2); margin: 6px 0; min-width: 0; border: 1px solid transparent; }
+.pbar.clickable { cursor: pointer; transition: border-color .15s ease, box-shadow .15s ease, background .15s ease; }
+.pbar.clickable:hover { border-color: rgba(91, 157, 255, .45); }
+.pbar.clickable.eng-selected { border-color: rgba(91, 157, 255, .75); background: rgba(91, 157, 255, .12); box-shadow: inset 0 0 0 1px rgba(91, 157, 255, .25); }
+.pbar.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .pbar .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; border: 1px solid #666; }
 .pbar .dot.w { background: #fff; } .pbar .dot.b { background: #111; }
 .pbar > .plogo { margin: 0 -4px 0 -2px; font-size: 16px; }   /* its own flex item: the name wraps beside it, never under it */
-.pbar .ladder-tag { white-space: normal; }
-.pbar .name { font-weight: 600; flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.2; }
+.pbar .ladder-tag { white-space: nowrap; flex: none; }
+.pbar .name { font-weight: 600; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
 .pbar .elo { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .pbar .clock { font: 600 18px/1 ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 4px 8px; border-radius: 6px; background: #0b0d10; min-width: 64px; text-align: center; }
 .pbar.to-move .clock { background: #fff; color: #000; }
@@ -728,13 +732,13 @@ body.stream .hdr-links, body.stream .extras, body.stream .archive-bar { display:
    semifinals stack; the standings table scrolls sideways inside its card instead of widening the page. ---- */
 @media (max-width: 700px) {
   .nb { white-space: nowrap; }
-  .pbar .name, .rc-m .pl, .rc-r .n, .bk-name, .pair .w, .pair .b, .lb-n { overflow-wrap: break-word; word-break: normal; }
+  .rc-m .pl, .rc-r .n, .bk-name, .pair .w, .pair .b, .lb-n { overflow-wrap: break-word; word-break: normal; }
   .bk-p { grid-template-columns: 20px minmax(min-content, 1fr) auto; }
   .pair { grid-template-columns: minmax(min-content, 1fr) 62px minmax(min-content, 1fr); }
   .lb-r { grid-template-columns: 20px minmax(min-content, 1fr) 30px 46px; }
   #standings { overflow-x: auto; }
   .pbar { flex-wrap: wrap; gap: 1px 8px; }
-  .pbar .name { flex: 1 1 0; min-width: min-content; }
+  .pbar .name { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pbar .ladder-tag { white-space: nowrap; }
   .pbar .think { order: 1; flex: 0 0 100%; min-width: 0; text-align: left; padding-left: 22px; line-height: 15px; }
   .pbar.live .think { min-height: 15px; }   /* a live game keeps the line, so the board does not jump on every move */
@@ -966,7 +970,9 @@ function hasExternalAnalyzer() { return !!(data && data.analysis_engine); }
 function hasSf19Option(game) { return !!game && hasExternalAnalyzer() && !isSf19Name(game.white) && !isSf19Name(game.black); }
 function moveUsesSidePov(comment) {
   const s = String(comment || "");
-  return /^\s*Engine:\s/m.test(s) || /Win prob \(side to move\):/i.test(s);
+  return /^\s*Engine:\s/m.test(s)
+    || /Win prob \(side to move\):/i.test(s)
+    || /^\s*(?:Intuition|Search|Kotov Tree of Analysis|Top MCTS candidate moves|Top Maia-2[^:\r\n]*):/im.test(s);
 }
 function parseThinkingEval(text, side, engineName) {
   const s = String(text || "");
@@ -984,10 +990,10 @@ function parseThinkingEval(text, side, engineName) {
     const n = parseInt(raw, 10);
     if (Number.isFinite(n) && n !== 0) mate = n * sign;
   } else {
-    const mIn = s.match(/\bmate\s+in\s+(\d+)\b/i);
+    const mIn = s.match(/\bmate\s+in\s+([+-]?\d+)\b/i);
     if (mIn) {
       const n = parseInt(mIn[1], 10);
-      if (Number.isFinite(n) && n > 0) mate = n * sign;
+      if (Number.isFinite(n) && n !== 0) mate = n * sign;
     }
   }
   if (mate !== null) return { mate, depth, best, pv, engine: engineName || "" };
@@ -1006,12 +1012,14 @@ function moveEval(game, m) {
   const comment = String(m.comment || "");
   const eng = (game && game[m.side]) || "";
   const parsed = parseThinkingEval(comment, m.side, eng);
+  const pov = String(m.eval_pov || "").toLowerCase();
+  const sidePov = pov === "white" ? false : (pov === "side" ? true : moveUsesSidePov(comment));
   if (typeof m.eval_cp === "number" && Number.isFinite(m.eval_cp)) {
-    const sidePov = moveUsesSidePov(comment);
     const signed = (sidePov && m.side === "black") ? -m.eval_cp : m.eval_cp;
     const out = { depth: (parsed && parsed.depth) || 0, best: (parsed && parsed.best) || "", pv: (parsed && parsed.pv) || "",
       engine: eng || (parsed && parsed.engine) || "", side: m.side, source: "move" };
     if (parsed && typeof parsed.mate === "number") out.mate = parsed.mate;
+    else if (typeof m.mate === "number" && Number.isFinite(m.mate) && m.mate !== 0) out.mate = (sidePov && m.side === "black") ? -m.mate : m.mate;
     else if (Math.abs(signed) >= 10000) { out.mate = signed > 0 ? 1 : -1; out.trackMate = true; }
     else out.cp = signed;
     return out;
@@ -1115,6 +1123,8 @@ function evalFor(game, ply, total, opts) {
       const curLive = parseThinkingEval(liveThink.text, curSide, game[curSide]);
       if (hasScore(curLive)) return { ...curLive, engine: game[curSide] || curLive.engine || "", side: curSide, source: "live-thinking" };
     }
+    const lastMv = moves.length ? moveEval(game, moves[moves.length - 1]) : null;
+    if (hasScore(lastMv)) return lastMv;
     const curOwn = sideMoveEval(game, curSide, total, null);
     if (hasScore(curOwn)) return curOwn;
     if (hasExternalAnalyzer()) return externalEvalFor(game, ply, total);
@@ -1388,7 +1398,7 @@ function cardFor(id) {
   cards.set(id, c);
   return c;
 }
-function updateBar(el, game, side, now) {
+function updateBar(el, game, side, now, engMode) {
   const live = game.status === "live";
   const name = game[side];
   const s = standingRow(name);
@@ -1401,9 +1411,17 @@ function updateBar(el, game, side, now) {
   if (ticking) clk = Math.max(0, clk - think);
   const waiting = live && game.waiting && game.waiting.side === side;
   const thinking = waiting ? "waiting for usage limit" : ticking ? `thinking ${clock(think)}` : (moving ? "starting..." : "");
+  const selectedEng = engMode === side;
   el.classList.toggle("to-move", moving);
   el.classList.toggle("live", live);
+  el.classList.add("clickable");
+  el.classList.toggle("eng-selected", selectedEng);
   el.dataset.side = side;
+  el.dataset.engSide = side;
+  el.setAttribute("role", "button");
+  el.tabIndex = 0;
+  el.setAttribute("aria-pressed", selectedEng ? "true" : "false");
+  el.title = selectedEng ? `Showing only ${name || side}'s analysis (click to return to Running)` : `Click to show only ${name || side}'s analysis`;
   setHTML(el, `<span class="dot ${side[0]}"></span>${logo(name)}<span class="name" title="${esc(route(name))}">${nbw(name)}${ladderTag(name, game)}</span>`
     + `<span class="elo">${s.elo ? Math.round(s.elo) : ""}</span><span class="think">${thinking}</span><span class="clock">${clock(clk)}</span>`);
 }
@@ -1661,7 +1679,7 @@ async function fetchThinking(c) {
     if (t.live && c.game && c.el.isConnected) {
       const ev = analysisOn && (data.analysis_engine || c.won || hasAnyEval(c.game, t) || t.mode !== "running")
         ? evalFor(c.game, c.ply, c.total, { mode: t.mode, liveThink: t }) : undefined;
-      paintEval(c, c.game, ev, t.mode);
+      paintEval(c, c.game, ev, t.mode, isBoardFlipped(c.game));
     }
   } catch (e) {
     if (c.think === t && !t.loaded && t.fallbackComment && !t.live) applyFallbackThinking(c, t);
@@ -1731,6 +1749,30 @@ setInterval(() => {
   }
 }, HOSTED ? 2000 : 1000);
 
+function commentHtmlForView(game, moves, ply, total, ann, engMode) {
+  const mode = engMode || "running";
+  if (mode === "sf19") {
+    const sfName = (data && data.analysis_engine) || "Stockfish 19";
+    return `<div class="who">${esc(sfName)}</div>${esc(sf19SummaryText(game, ply, total))}`;
+  }
+  let shownMove = null;
+  if (mode === "white" || mode === "black") {
+    const limit = Math.min(moves.length, Math.max(0, ply | 0));
+    for (let i = limit - 1; i >= 0; i--) {
+      if (moves[i] && moves[i].side === mode) { shownMove = moves[i]; break; }
+    }
+    if (!shownMove) {
+      const engName = game[mode] || mode;
+      return `<div class="who">${esc(engName)}</div>No analysis from ${esc(engName)} yet`;
+    }
+  } else {
+    shownMove = ply > 0 ? moves[ply - 1] : null;
+  }
+  const commentWho = shownMove ? `${esc(game[shownMove.side])} - ${Math.ceil(shownMove.ply / 2)}${shownMove.side === "white" ? "." : "..."} ${esc(shownMove.san)}${nagHtml(ann[shownMove.ply || ply])}`
+    + (shownMove.tries > 1 ? ` (try ${shownMove.tries})` : "") + ` - ${((shownMove.elapsed_ms || 0) / 1000).toFixed(0)}s`
+    + (shownMove.hurried ? ` - thinking stopped at the cap` : "") : "No moves yet";
+  return `<div class="who">${commentWho}</div>${esc(shownMove ? shownMove.comment : "")}`;
+}
 function updateCard(c, game, now) {
   const p = c.parts;
   const live = game.status === "live";
@@ -1759,8 +1801,9 @@ function updateCard(c, game, now) {
   const arma = isArmageddon(game, pr) ? `<span class="arma-band" title="Armageddon decider: White has more time, a draw counts as a Black win"><b>ARMAGEDDON</b><span class="odds">draw = Black wins</span>`
     + `<span class="clk">White ${clock(cfg.armageddonWhiteMs || 600000)}, Black ${clock(cfg.armageddonBlackMs || 450000)}${armaInc ? `, +${Math.round(armaInc / 1000)} s` : ""}</span></span>` : "";
   setHTML(p.head, `<span class="tag ${koGame ? "ko" : ""}">${esc(label)}${pinned && ply < total ? " - replay" : ""}</span><span class="head-right">${onAir ? `<span class="air-tag" title="The spoken commentary is about this board">On commentary</span>` : ""}${pill}${flipBtn}${btn}</span>${arma}`);
-  updateBar(p.top, game, flipped ? "white" : "black", now);
-  updateBar(p.bottom, game, flipped ? "black" : "white", now);
+  const engMode = engViewFor(game);
+  updateBar(p.top, game, flipped ? "white" : "black", now, engMode);
+  updateBar(p.bottom, game, flipped ? "black" : "white", now, engMode);
   const strip = focused && autoFocus && !focusPinned;   // only when the camera moves by itself
   p.strip.classList.toggle("on", strip);
   setHTML(p.striphead, strip ? liveStripHead(game.id, Date.now()) : "");
@@ -1783,16 +1826,11 @@ function updateCard(c, game, now) {
   }
   // undefined = analysis panel hidden; null = no number for this position (the bar keeps its last fill).
   // A finished game shows its result even when this page has no engine (an earlier tournament on marvijo.com).
-  const engMode = engViewFor(game);
   c.game = game; c.ply = ply; c.total = total; c.won = won;
   updateEngToggle(c, game);
   const ev = analysisOn && (data.analysis_engine || won || hasAnyEval(game, c.think) || engMode !== "running") ? evalFor(game, ply, total, { mode: engMode, liveThink: c.think }) : undefined;
   paintEval(c, game, ev, engMode, flipped);
-  const shownMove = ply > 0 ? moves[ply - 1] : null;
-  const commentWho = shownMove ? `${esc(game[shownMove.side])} - ${Math.ceil(shownMove.ply / 2)}${shownMove.side === "white" ? "." : "..."} ${esc(shownMove.san)}${nagHtml(ann[ply])}`
-    + (shownMove.tries > 1 ? ` (try ${shownMove.tries})` : "") + ` - ${((shownMove.elapsed_ms || 0) / 1000).toFixed(0)}s`
-    + (shownMove.hurried ? ` - thinking stopped at the cap` : "") : "No moves yet";
-  setHTML(p.comment, `<div class="who">${commentWho}</div>${esc(shownMove ? shownMove.comment : "")}`);
+  setHTML(p.comment, commentHtmlForView(game, moves, ply, total, ann, engMode));
   p.result.style.display = game.termination ? "" : "none";
   setHTML(p.result, game.termination ? `<div class="who">Result</div>${esc(game.termination)}` : "");
   const cap = caption && caption.game === game.id ? caption.text : "";
@@ -3188,6 +3226,17 @@ document.addEventListener("click", ev => {
     }
     return;
   }
+  const pbarBtn = ev.target.closest(".pbar[data-eng-side]");
+  if (pbarBtn) {
+    const card = pbarBtn.closest("[data-game]");
+    const game = card && data && data.games && data.games[card.dataset.game];
+    if (game) {
+      const side = pbarBtn.dataset.engSide;
+      setEngView(game.id, engViewFor(game) === side ? "running" : side);
+      render();
+    }
+    return;
+  }
   const flipBtn = ev.target.closest("[data-flip-board]");
   if (flipBtn) {
     ev.stopPropagation();
@@ -3223,6 +3272,14 @@ document.addEventListener("click", ev => {
   render();
 });
 document.addEventListener("keydown", ev => {
+  if ((ev.key === "Enter" || ev.key === " ") && ev.target && ev.target.closest) {
+    const pbarBtn = ev.target.closest(".pbar[data-eng-side]");
+    if (pbarBtn) {
+      ev.preventDefault();
+      pbarBtn.click();
+      return;
+    }
+  }
   if (ev.key === "Escape" && introEl) { hideIntro(); return; }
   if (ev.key === "Escape" && rcardEl) { hideRoundCard(); return; }
   if (ev.key === "Escape" && !document.getElementById("champOverlay").hidden) { hideChampion(); return; }
