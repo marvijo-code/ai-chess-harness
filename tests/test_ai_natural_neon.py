@@ -85,6 +85,53 @@ class AiNaturalNeonTests(unittest.TestCase):
         self.assertIn("readyok", lines)
         self.assertTrue(any("option name ThinkingFile" in l for l in lines))
         self.assertTrue(any("option name ToolsDir" in l for l in lines))
+        self.assertTrue(any("option name Threads type spin default 4" in l for l in lines))
+        self.assertTrue(any("option name Hash type spin default 128" in l for l in lines))
+
+    def test_smp_threads_and_clean_stop_quit(self) -> None:
+        proc = subprocess.Popen(
+            [sys.executable, str(UCI_SCRIPT)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            cwd=str(ROOT),
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+        try:
+            proc.stdin.write("uci\nsetoption name Threads value 4\nsetoption name Hash value 32\nisready\n")
+            proc.stdin.flush()
+            ready = False
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                line = proc.stdout.readline().strip()
+                if line == "readyok":
+                    ready = True
+                    break
+            self.assertTrue(ready)
+            proc.stdin.write("position startpos\ngo infinite\n")
+            proc.stdin.flush()
+            time.sleep(0.25)
+            proc.stdin.write("stop\n")
+            proc.stdin.flush()
+            best_line = ""
+            stop_deadline = time.monotonic() + 5.0
+            while time.monotonic() < stop_deadline:
+                line = proc.stdout.readline().strip()
+                if line.startswith("bestmove "):
+                    best_line = line
+                    break
+            self.assertTrue(best_line.startswith("bestmove "), msg="Engine did not stop cleanly")
+            proc.stdin.write("quit\n")
+            proc.stdin.flush()
+            rc = proc.wait(timeout=5.0)
+            self.assertEqual(rc, 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
 
     def test_startpos_legal_move_and_thinking_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

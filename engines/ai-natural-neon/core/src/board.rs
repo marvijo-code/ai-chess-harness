@@ -1,6 +1,8 @@
 use crate::bitboard::{
-    bishop_attacks, king_attacks, knight_attacks, pawn_attacks, pop_lsb, rook_attacks, tables,
+    bishop_attacks, king_attacks, knight_attacks, pawn_attacks, pop_lsb, queen_attacks,
+    rook_attacks, tables,
 };
+use crate::eval::{piece_sq_eg, piece_sq_mg, PHASE_WEIGHT, STD_MAT};
 use crate::types::{
     make_sq, parse_square, sq_file, sq_rank, Color, Move, PieceType, CASTLE_BK, CASTLE_BQ,
     CASTLE_WK, CASTLE_WQ,
@@ -30,6 +32,11 @@ pub struct Board {
     pub fullmove: u16,
     pub hash: u64,
     pub pawn_hash: u64,
+    pub non_pawn_hash: [u64; 2],
+    pub psqt_mg: [i32; 2],
+    pub psqt_eg: [i32; 2],
+    pub phase_raw: i32,
+    pub mat_std: [i32; 2],
     pub history: Vec<UndoEntry>,
 }
 
@@ -58,6 +65,11 @@ impl Board {
             fullmove: 1,
             hash: 0,
             pawn_hash: 0,
+            non_pawn_hash: [0; 2],
+            psqt_mg: [0; 2],
+            psqt_eg: [0; 2],
+            phase_raw: 0,
+            mat_std: [0; 2],
             history: Vec::with_capacity(256),
         }
     }
@@ -143,26 +155,69 @@ impl Board {
 
     #[inline(always)]
     pub fn put_piece(&mut self, c: Color, pt: PieceType, sq: u8) {
+        let ci = c.idx();
+        let pi = pt.idx();
         let bit = 1u64 << sq;
-        self.pieces[c.idx()][pt.idx()] |= bit;
-        self.occ[c.idx()] |= bit;
+        self.pieces[ci][pi] |= bit;
+        self.occ[ci] |= bit;
         self.all_occ |= bit;
         self.mailbox[sq as usize] = Some((c, pt));
+        self.psqt_mg[ci] += piece_sq_mg(c, pt, sq);
+        self.psqt_eg[ci] += piece_sq_eg(c, pt, sq);
+        self.phase_raw += PHASE_WEIGHT[pi];
+        self.mat_std[ci] += STD_MAT[pi];
         if pt == PieceType::Pawn {
-            self.pawn_hash ^= zobrist::keys().piece[c.idx()][0][sq as usize];
+            self.pawn_hash ^= zobrist::keys().piece[ci][0][sq as usize];
+        } else {
+            self.non_pawn_hash[ci] ^= zobrist::keys().piece[ci][pi][sq as usize];
         }
     }
 
     #[inline(always)]
     pub fn remove_piece(&mut self, c: Color, pt: PieceType, sq: u8) {
+        let ci = c.idx();
+        let pi = pt.idx();
         let bit = !(1u64 << sq);
-        self.pieces[c.idx()][pt.idx()] &= bit;
-        self.occ[c.idx()] &= bit;
+        self.pieces[ci][pi] &= bit;
+        self.occ[ci] &= bit;
         self.all_occ &= bit;
         self.mailbox[sq as usize] = None;
+        self.psqt_mg[ci] -= piece_sq_mg(c, pt, sq);
+        self.psqt_eg[ci] -= piece_sq_eg(c, pt, sq);
+        self.phase_raw -= PHASE_WEIGHT[pi];
+        self.mat_std[ci] -= STD_MAT[pi];
         if pt == PieceType::Pawn {
-            self.pawn_hash ^= zobrist::keys().piece[c.idx()][0][sq as usize];
+            self.pawn_hash ^= zobrist::keys().piece[ci][0][sq as usize];
+        } else {
+            self.non_pawn_hash[ci] ^= zobrist::keys().piece[ci][pi][sq as usize];
         }
+    }
+
+    pub fn compute_eval_state(&self) -> ([i32; 2], [i32; 2], i32, [i32; 2], [u64; 2]) {
+        let k = zobrist::keys();
+        let mut mg = [0i32; 2];
+        let mut eg = [0i32; 2];
+        let mut phase = 0i32;
+        let mut mat = [0i32; 2];
+        let mut np_hash = [0u64; 2];
+        for ci in 0..2 {
+            let c = if ci == 0 { Color::White } else { Color::Black };
+            for pi in 0..6 {
+                let pt = PieceType::from_idx(pi);
+                let mut bb = self.pieces[ci][pi];
+                while bb != 0 {
+                    let sq = pop_lsb(&mut bb);
+                    mg[ci] += piece_sq_mg(c, pt, sq);
+                    eg[ci] += piece_sq_eg(c, pt, sq);
+                    phase += PHASE_WEIGHT[pi];
+                    mat[ci] += STD_MAT[pi];
+                    if pt != PieceType::Pawn {
+                        np_hash[ci] ^= k.piece[ci][pi][sq as usize];
+                    }
+                }
+            }
+        }
+        (mg, eg, phase, mat, np_hash)
     }
 
     pub fn compute_pawn_hash(&self) -> u64 {
@@ -384,6 +439,16 @@ impl Board {
         let _ = captured;
         debug_assert_eq!(self.hash, self.compute_hash());
         debug_assert_eq!(self.pawn_hash, self.compute_pawn_hash());
+        debug_assert_eq!(
+            (
+                self.psqt_mg,
+                self.psqt_eg,
+                self.phase_raw,
+                self.mat_std,
+                self.non_pawn_hash
+            ),
+            self.compute_eval_state()
+        );
     }
 
     pub fn unmake_move(&mut self) {
@@ -523,6 +588,191 @@ impl Board {
     pub fn has_non_pawn_material(&self, c: Color) -> bool {
         let ci = c.idx();
         (self.pieces[ci][1] | self.pieces[ci][2] | self.pieces[ci][3] | self.pieces[ci][4]) != 0
+    }
+
+    pub fn is_legal(&self, mv: Move) -> bool {
+        if mv.is_none() {
+            return false;
+        }
+        let from = mv.from_sq();
+        let to = mv.to_sq();
+        if from == to {
+            return false;
+        }
+        let us = self.side;
+        let them = us.flip();
+        let (c, pt) = match self.mailbox[from as usize] {
+            Some(p) => p,
+            None => return false,
+        };
+        if c != us {
+            return false;
+        }
+        if let Some((tc, tpt)) = self.mailbox[to as usize] {
+            if tc == us || tpt == PieceType::King {
+                return false;
+            }
+        }
+        let from_bit = 1u64 << from;
+        let to_bit = 1u64 << to;
+
+        if mv.is_castle() {
+            if pt != PieceType::King || mv.promo_raw() != 0 || self.in_check() {
+                return false;
+            }
+            return match (us, from, to) {
+                (Color::White, 4, 6) => {
+                    (self.castling & CASTLE_WK) != 0
+                        && (self.all_occ & ((1u64 << 5) | (1u64 << 6))) == 0
+                        && !self.is_square_attacked(5, them)
+                        && !self.is_square_attacked(6, them)
+                }
+                (Color::White, 4, 2) => {
+                    (self.castling & CASTLE_WQ) != 0
+                        && (self.all_occ & ((1u64 << 1) | (1u64 << 2) | (1u64 << 3))) == 0
+                        && !self.is_square_attacked(3, them)
+                        && !self.is_square_attacked(2, them)
+                }
+                (Color::Black, 60, 62) => {
+                    (self.castling & CASTLE_BK) != 0
+                        && (self.all_occ & ((1u64 << 61) | (1u64 << 62))) == 0
+                        && !self.is_square_attacked(61, them)
+                        && !self.is_square_attacked(62, them)
+                }
+                (Color::Black, 60, 58) => {
+                    (self.castling & CASTLE_BQ) != 0
+                        && (self.all_occ & ((1u64 << 57) | (1u64 << 58) | (1u64 << 59))) == 0
+                        && !self.is_square_attacked(59, them)
+                        && !self.is_square_attacked(58, them)
+                }
+                _ => false,
+            };
+        }
+
+        if mv.is_ep() {
+            if pt != PieceType::Pawn
+                || mv.promo_raw() != 0
+                || self.ep_square != Some(to)
+                || self.mailbox[to as usize].is_some()
+                || (pawn_attacks(us, from) & to_bit) == 0
+            {
+                return false;
+            }
+            let cap_sq = match us {
+                Color::White => to - 8,
+                Color::Black => to + 8,
+            };
+            if self.mailbox[cap_sq as usize] != Some((them, PieceType::Pawn)) {
+                return false;
+            }
+            let cap_bit = 1u64 << cap_sq;
+            let occ_after = (self.all_occ ^ from_bit ^ cap_bit) | to_bit;
+            let ksq = self.king_sq(us);
+            let tci = them.idx();
+            let their_pawns = self.pieces[tci][0] & !cap_bit;
+            let their_knights = self.pieces[tci][1];
+            let their_kings = self.pieces[tci][5];
+            let their_bq = self.pieces[tci][2] | self.pieces[tci][4];
+            let their_rq = self.pieces[tci][3] | self.pieces[tci][4];
+            return (pawn_attacks(us, ksq) & their_pawns) == 0
+                && (knight_attacks(ksq) & their_knights) == 0
+                && (king_attacks(ksq) & their_kings) == 0
+                && (bishop_attacks(ksq, occ_after) & their_bq) == 0
+                && (rook_attacks(ksq, occ_after) & their_rq) == 0;
+        }
+
+        if mv.is_double_push() {
+            if pt != PieceType::Pawn || mv.promo_raw() != 0 || self.mailbox[to as usize].is_some()
+            {
+                return false;
+            }
+            let ok = match us {
+                Color::White => {
+                    sq_rank(from) == 1
+                        && to == from + 16
+                        && self.mailbox[(from + 8) as usize].is_none()
+                }
+                Color::Black => {
+                    sq_rank(from) == 6
+                        && to == from - 16
+                        && self.mailbox[(from - 8) as usize].is_none()
+                }
+            };
+            if !ok {
+                return false;
+            }
+        } else {
+            let promo = mv.promo_raw();
+            if promo != 0 && (pt != PieceType::Pawn || promo > 4) {
+                return false;
+            }
+            match pt {
+                PieceType::Pawn => {
+                    let promo_rank = match us {
+                        Color::White => sq_rank(to) == 7,
+                        Color::Black => sq_rank(to) == 0,
+                    };
+                    if promo_rank != (promo != 0) {
+                        return false;
+                    }
+                    if self.mailbox[to as usize].is_some() {
+                        if (pawn_attacks(us, from) & to_bit) == 0 {
+                            return false;
+                        }
+                    } else {
+                        let expected_to = match us {
+                            Color::White => from.wrapping_add(8),
+                            Color::Black => from.wrapping_sub(8),
+                        };
+                        if to != expected_to {
+                            return false;
+                        }
+                    }
+                }
+                PieceType::Knight => {
+                    if (knight_attacks(from) & to_bit) == 0 {
+                        return false;
+                    }
+                }
+                PieceType::Bishop => {
+                    if (bishop_attacks(from, self.all_occ) & to_bit) == 0 {
+                        return false;
+                    }
+                }
+                PieceType::Rook => {
+                    if (rook_attacks(from, self.all_occ) & to_bit) == 0 {
+                        return false;
+                    }
+                }
+                PieceType::Queen => {
+                    if (queen_attacks(from, self.all_occ) & to_bit) == 0 {
+                        return false;
+                    }
+                }
+                PieceType::King => {
+                    if (king_attacks(from) & to_bit) == 0 {
+                        return false;
+                    }
+                    return !self.is_square_attacked_occ(to, them, self.all_occ ^ from_bit);
+                }
+            }
+        }
+
+        // Check non-king move does not leave our king in check
+        let occ_after = (self.all_occ ^ from_bit) | to_bit;
+        let ksq = self.king_sq(us);
+        let tci = them.idx();
+        let not_to = !to_bit;
+        let their_pawns = self.pieces[tci][0] & not_to;
+        let their_knights = self.pieces[tci][1] & not_to;
+        let their_kings = self.pieces[tci][5];
+        let their_bq = (self.pieces[tci][2] | self.pieces[tci][4]) & not_to;
+        let their_rq = (self.pieces[tci][3] | self.pieces[tci][4]) & not_to;
+        (pawn_attacks(us, ksq) & their_pawns) == 0
+            && (knight_attacks(ksq) & their_knights) == 0
+            && (king_attacks(ksq) & their_kings) == 0
+            && (bishop_attacks(ksq, occ_after) & their_bq) == 0
+            && (rook_attacks(ksq, occ_after) & their_rq) == 0
     }
 
     /// Fast check test for a legal move without mutating board state.

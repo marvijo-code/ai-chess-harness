@@ -137,8 +137,9 @@ def _parse_go_cmd(line: str, default_movetime_ms: int) -> tuple[dict, str, int]:
 class CoreProcess:
     """Persistent Rust core subprocess so TT stays warm across moves."""
 
-    def __init__(self, hash_mb: int = 64) -> None:
+    def __init__(self, hash_mb: int = 128, threads: int = 4) -> None:
         self.hash_mb = hash_mb
+        self.threads = threads
         self.proc: subprocess.Popen[str] | None = None
         self._send_lock = threading.Lock()
 
@@ -193,6 +194,7 @@ class CoreProcess:
             self.close()
             return False, "core did not answer uciok"
         self._send(f"setoption name Hash value {self.hash_mb}")
+        self._send(f"setoption name Threads value {self.threads}")
         self._send("isready")
         if not self._wait_token("readyok", timeout_s=10.0):
             self.close()
@@ -231,6 +233,13 @@ class CoreProcess:
         self.hash_mb = hash_mb
         if self.proc is not None and self.proc.poll() is None:
             self._send(f"setoption name Hash value {hash_mb}")
+            self._send("isready")
+            self._wait_token("readyok", timeout_s=10.0)
+
+    def set_threads(self, threads: int) -> None:
+        self.threads = threads
+        if self.proc is not None and self.proc.poll() is None:
+            self._send(f"setoption name Threads value {threads}")
             self._send("isready")
             self._wait_token("readyok", timeout_s=10.0)
 
@@ -285,6 +294,7 @@ class CoreProcess:
         if self.proc is not None:
             try:
                 if self.proc.poll() is None and self.proc.stdin is not None:
+                    self.send_stop()
                     self._send("quit")
                 self.proc.wait(timeout=2.0)
             except Exception:
@@ -491,7 +501,8 @@ def run_tools_parallel(
 
 
 def main() -> None:
-    hash_mb = 64
+    hash_mb = 128
+    threads = 4
     move_time_ms = 3000
     tools_dir: Path | None = ENGINE_DIR / "tools"
     memory_file: Path = ENGINE_DIR / "MEMORY.md"
@@ -499,7 +510,7 @@ def main() -> None:
     thinking_file: Path | None = Path(env_thinking) if env_thinking else None
     include_shared = True
 
-    core = CoreProcess(hash_mb=hash_mb)
+    core = CoreProcess(hash_mb=hash_mb, threads=threads)
     tools_executor = concurrent.futures.ThreadPoolExecutor(
         max_workers=4, thread_name_prefix="neon-tools"
     )
@@ -538,7 +549,8 @@ def main() -> None:
             if cmd == "uci":
                 print(f"id name {ENGINE_NAME}")
                 print(f"id author {ENGINE_AUTHOR}")
-                print("option name Hash type spin default 64 min 1 max 2048")
+                print("option name Hash type spin default 128 min 1 max 2048")
+                print("option name Threads type spin default 4 min 1 max 16")
                 print("option name MoveTimeMs type spin default 3000 min 50 max 120000")
                 print(f"option name ToolsDir type string default {ENGINE_DIR / 'tools'}")
                 print(f"option name MemoryFile type string default {ENGINE_DIR / 'MEMORY.md'}")
@@ -581,6 +593,12 @@ def main() -> None:
                         try:
                             hash_mb = max(1, min(2048, int(opt_val)))
                             core.set_hash(hash_mb)
+                        except ValueError:
+                            pass
+                    elif key == "threads":
+                        try:
+                            threads = max(1, min(16, int(opt_val)))
+                            core.set_threads(threads)
                         except ValueError:
                             pass
                     elif key == "movetimems":

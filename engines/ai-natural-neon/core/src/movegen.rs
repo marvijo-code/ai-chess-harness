@@ -291,7 +291,179 @@ pub fn generate_legal_moves(board: &Board, captures_only: bool) -> MoveList {
     list
 }
 
-/// Generate legal captures, queen/knight promos, and (optionally) quiet checks for qsearch ply 0
+/// Generate only legal quiet (non-capture, non-promotion) moves.
+pub fn generate_legal_quiets(board: &Board) -> MoveList {
+    let mut list = MoveList::new();
+    let us = board.side;
+    let them = us.flip();
+    let ksq = board.king_sq(us);
+    let (checkers, pinned) = board.checkers_and_pins(us);
+    let num_checkers = checkers.count_ones();
+    let t = tables();
+
+    let all_occ = board.all_occ;
+    let empty = !all_occ;
+
+    // Quiet king moves
+    let occ_no_king = all_occ ^ (1u64 << ksq);
+    let mut k_targets = king_attacks(ksq) & empty;
+    while k_targets != 0 {
+        let to = pop_lsb(&mut k_targets);
+        if !board.is_square_attacked_occ(to, them, occ_no_king) {
+            list.push(Move::new(ksq, to, 0, FLAG_NORMAL));
+        }
+    }
+
+    if num_checkers > 1 {
+        return list;
+    }
+
+    if num_checkers == 0 {
+        match us {
+            Color::White => {
+                if (board.castling & CASTLE_WK) != 0
+                    && (all_occ & ((1u64 << 5) | (1u64 << 6))) == 0
+                    && !board.is_square_attacked(5, them)
+                    && !board.is_square_attacked(6, them)
+                {
+                    list.push(Move::new(4, 6, 0, FLAG_CASTLE));
+                }
+                if (board.castling & CASTLE_WQ) != 0
+                    && (all_occ & ((1u64 << 1) | (1u64 << 2) | (1u64 << 3))) == 0
+                    && !board.is_square_attacked(3, them)
+                    && !board.is_square_attacked(2, them)
+                {
+                    list.push(Move::new(4, 2, 0, FLAG_CASTLE));
+                }
+            }
+            Color::Black => {
+                if (board.castling & CASTLE_BK) != 0
+                    && (all_occ & ((1u64 << 61) | (1u64 << 62))) == 0
+                    && !board.is_square_attacked(61, them)
+                    && !board.is_square_attacked(62, them)
+                {
+                    list.push(Move::new(60, 62, 0, FLAG_CASTLE));
+                }
+                if (board.castling & CASTLE_BQ) != 0
+                    && (all_occ & ((1u64 << 57) | (1u64 << 58) | (1u64 << 59))) == 0
+                    && !board.is_square_attacked(59, them)
+                    && !board.is_square_attacked(58, them)
+                {
+                    list.push(Move::new(60, 58, 0, FLAG_CASTLE));
+                }
+            }
+        }
+    }
+
+    let check_mask = if num_checkers == 1 {
+        let csq = checkers.trailing_zeros() as usize;
+        checkers | t.between[ksq as usize][csq]
+    } else {
+        u64::MAX
+    };
+    let target_mask = empty & check_mask;
+
+    // Quiet pawn pushes (no promotions)
+    let promo_rank = match us {
+        Color::White => RANK_7,
+        Color::Black => RANK_2,
+    };
+    let start_rank = match us {
+        Color::White => RANK_2,
+        Color::Black => RANK_7,
+    };
+    let push_dir: i8 = match us {
+        Color::White => 8,
+        Color::Black => -8,
+    };
+    let mut p_push = board.pieces[us.idx()][PieceType::Pawn.idx()] & !promo_rank;
+    while p_push != 0 {
+        let from = pop_lsb(&mut p_push);
+        let from_bit = 1u64 << from;
+        let pin_mask = if (pinned & from_bit) != 0 {
+            t.line[ksq as usize][from as usize]
+        } else {
+            u64::MAX
+        };
+        let to1 = (from as i8 + push_dir) as u8;
+        let to1_bit = 1u64 << to1;
+        if (empty & to1_bit) != 0 {
+            if (to1_bit & check_mask & pin_mask) != 0 {
+                list.push(Move::new(from, to1, 0, FLAG_NORMAL));
+            }
+            if (from_bit & start_rank) != 0 {
+                let to2 = (to1 as i8 + push_dir) as u8;
+                let to2_bit = 1u64 << to2;
+                if (empty & to2_bit) != 0 && (to2_bit & check_mask & pin_mask) != 0 {
+                    list.push(Move::new(from, to2, 0, FLAG_DOUBLE_PUSH));
+                }
+            }
+        }
+    }
+
+    // Knights
+    let mut knights = board.pieces[us.idx()][PieceType::Knight.idx()] & !pinned;
+    while knights != 0 {
+        let from = pop_lsb(&mut knights);
+        let mut att = knight_attacks(from) & target_mask;
+        while att != 0 {
+            let to = pop_lsb(&mut att);
+            list.push(Move::new(from, to, 0, FLAG_NORMAL));
+        }
+    }
+
+    // Bishops
+    let mut bishops = board.pieces[us.idx()][PieceType::Bishop.idx()];
+    while bishops != 0 {
+        let from = pop_lsb(&mut bishops);
+        let pin_mask = if (pinned & (1u64 << from)) != 0 {
+            t.line[ksq as usize][from as usize]
+        } else {
+            u64::MAX
+        };
+        let mut att = bishop_attacks(from, all_occ) & target_mask & pin_mask;
+        while att != 0 {
+            let to = pop_lsb(&mut att);
+            list.push(Move::new(from, to, 0, FLAG_NORMAL));
+        }
+    }
+
+    // Rooks
+    let mut rooks = board.pieces[us.idx()][PieceType::Rook.idx()];
+    while rooks != 0 {
+        let from = pop_lsb(&mut rooks);
+        let pin_mask = if (pinned & (1u64 << from)) != 0 {
+            t.line[ksq as usize][from as usize]
+        } else {
+            u64::MAX
+        };
+        let mut att = rook_attacks(from, all_occ) & target_mask & pin_mask;
+        while att != 0 {
+            let to = pop_lsb(&mut att);
+            list.push(Move::new(from, to, 0, FLAG_NORMAL));
+        }
+    }
+
+    // Queens
+    let mut queens = board.pieces[us.idx()][PieceType::Queen.idx()];
+    while queens != 0 {
+        let from = pop_lsb(&mut queens);
+        let pin_mask = if (pinned & (1u64 << from)) != 0 {
+            t.line[ksq as usize][from as usize]
+        } else {
+            u64::MAX
+        };
+        let mut att = queen_attacks(from, all_occ) & target_mask & pin_mask;
+        while att != 0 {
+            let to = pop_lsb(&mut att);
+            list.push(Move::new(from, to, 0, FLAG_NORMAL));
+        }
+    }
+
+    list
+}
+
+/// Generate legal captures, queen/knight promos, and (optionally) quiet direct checks for qsearch ply 0
 pub fn generate_qsearch_moves(board: &Board, include_checks: bool) -> MoveList {
     if board.in_check() {
         return generate_legal_moves(board, false);
@@ -300,35 +472,128 @@ pub fn generate_qsearch_moves(board: &Board, include_checks: bool) -> MoveList {
     if !include_checks {
         return list;
     }
-    // Add non-capture checks via a lightweight scan of quiet moves that directly attack enemy king
-    let all = generate_legal_moves(board, false);
-    let them = board.side.flip();
-    let their_ksq = board.king_sq(them);
-    let occ = board.all_occ;
-    let diag_check_sq = bishop_attacks(their_ksq, occ);
-    let ortho_check_sq = rook_attacks(their_ksq, occ);
-    let knight_check_sq = knight_attacks(their_ksq);
-    let pawn_check_sq = pawn_attacks(them, their_ksq);
 
-    for &mv in all.as_slice() {
-        let to = mv.to_sq();
-        if board.mailbox[to as usize].is_some() || mv.promo_raw() != 0 || mv.is_ep() {
-            continue; // already in captures_only
-        }
-        let to_bit = 1u64 << to;
-        let (_, pt) = board.mailbox[mv.from_sq() as usize].unwrap();
-        let direct_check = match pt {
-            PieceType::Pawn => (pawn_check_sq & to_bit) != 0,
-            PieceType::Knight => (knight_check_sq & to_bit) != 0,
-            PieceType::Bishop => (diag_check_sq & to_bit) != 0,
-            PieceType::Rook => (ortho_check_sq & to_bit) != 0,
-            PieceType::Queen => ((diag_check_sq | ortho_check_sq) & to_bit) != 0,
-            PieceType::King => false,
+    let us = board.side;
+    let them = us.flip();
+    let ksq = board.king_sq(us);
+    let their_ksq = board.king_sq(them);
+    let (_, pinned) = board.checkers_and_pins(us);
+    let t = tables();
+    let occ = board.all_occ;
+    let empty = !occ;
+
+    let diag_check_sq = bishop_attacks(their_ksq, occ) & empty;
+    let ortho_check_sq = rook_attacks(their_ksq, occ) & empty;
+    let knight_check_sq = knight_attacks(their_ksq) & empty;
+    let promo_dest_rank = match us {
+        Color::White => RANK_8,
+        Color::Black => RANK_1,
+    };
+    let pawn_check_sq = pawn_attacks(them, their_ksq) & empty & !promo_dest_rank;
+
+    if pawn_check_sq != 0 {
+        let promo_rank = match us {
+            Color::White => RANK_7,
+            Color::Black => RANK_2,
         };
-        if direct_check {
-            list.push(mv);
+        let start_rank = match us {
+            Color::White => RANK_2,
+            Color::Black => RANK_7,
+        };
+        let push_dir: i8 = match us {
+            Color::White => 8,
+            Color::Black => -8,
+        };
+        let mut pawns = board.pieces[us.idx()][PieceType::Pawn.idx()] & !promo_rank;
+        while pawns != 0 {
+            let from = pop_lsb(&mut pawns);
+            let from_bit = 1u64 << from;
+            let pin_mask = if (pinned & from_bit) != 0 {
+                t.line[ksq as usize][from as usize]
+            } else {
+                u64::MAX
+            };
+            let to1 = (from as i8 + push_dir) as u8;
+            let to1_bit = 1u64 << to1;
+            if (empty & to1_bit) != 0 {
+                if (to1_bit & pawn_check_sq & pin_mask) != 0 {
+                    list.push(Move::new(from, to1, 0, FLAG_NORMAL));
+                }
+                if (from_bit & start_rank) != 0 {
+                    let to2 = (to1 as i8 + push_dir) as u8;
+                    let to2_bit = 1u64 << to2;
+                    if (to2_bit & pawn_check_sq & pin_mask) != 0 {
+                        list.push(Move::new(from, to2, 0, FLAG_DOUBLE_PUSH));
+                    }
+                }
+            }
         }
     }
+
+    if knight_check_sq != 0 {
+        let mut knights = board.pieces[us.idx()][PieceType::Knight.idx()] & !pinned;
+        while knights != 0 {
+            let from = pop_lsb(&mut knights);
+            let mut att = knight_attacks(from) & knight_check_sq;
+            while att != 0 {
+                let to = pop_lsb(&mut att);
+                list.push(Move::new(from, to, 0, FLAG_NORMAL));
+            }
+        }
+    }
+
+    if diag_check_sq != 0 {
+        let mut bishops = board.pieces[us.idx()][PieceType::Bishop.idx()];
+        while bishops != 0 {
+            let from = pop_lsb(&mut bishops);
+            let pin_mask = if (pinned & (1u64 << from)) != 0 {
+                t.line[ksq as usize][from as usize]
+            } else {
+                u64::MAX
+            };
+            let mut att = bishop_attacks(from, occ) & diag_check_sq & pin_mask;
+            while att != 0 {
+                let to = pop_lsb(&mut att);
+                list.push(Move::new(from, to, 0, FLAG_NORMAL));
+            }
+        }
+    }
+
+    if ortho_check_sq != 0 {
+        let mut rooks = board.pieces[us.idx()][PieceType::Rook.idx()];
+        while rooks != 0 {
+            let from = pop_lsb(&mut rooks);
+            let pin_mask = if (pinned & (1u64 << from)) != 0 {
+                t.line[ksq as usize][from as usize]
+            } else {
+                u64::MAX
+            };
+            let mut att = rook_attacks(from, occ) & ortho_check_sq & pin_mask;
+            while att != 0 {
+                let to = pop_lsb(&mut att);
+                list.push(Move::new(from, to, 0, FLAG_NORMAL));
+            }
+        }
+    }
+
+    let q_check_sq = diag_check_sq | ortho_check_sq;
+    if q_check_sq != 0 {
+        let mut queens = board.pieces[us.idx()][PieceType::Queen.idx()];
+        while queens != 0 {
+            let from = pop_lsb(&mut queens);
+            let pin_mask = if (pinned & (1u64 << from)) != 0 {
+                t.line[ksq as usize][from as usize]
+            } else {
+                u64::MAX
+            };
+            let mut att = queen_attacks(from, occ) & q_check_sq & pin_mask;
+            while att != 0 {
+                let to = pop_lsb(&mut att);
+                list.push(Move::new(from, to, 0, FLAG_NORMAL));
+            }
+        }
+    }
+
     list
 }
 
