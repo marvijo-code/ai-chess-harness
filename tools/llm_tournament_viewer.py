@@ -1180,6 +1180,7 @@ const MAKER_LABEL = __MAKER_LABELS__;
 // MAKER-OF-START
 const MAKER_RULES = [
   [/stockfish/i, "stockfish"],
+  [/queen/i, "queen"],
   [/claude|sonnet|opus|haiku|fable|anthropic/i, "anthropic"],
   [/deepseek/i, "deepseek"],
   [/gemini|gemma|google/i, "google"],
