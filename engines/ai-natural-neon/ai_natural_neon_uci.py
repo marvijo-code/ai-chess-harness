@@ -8,10 +8,13 @@ and writing rich human thinking traces.
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -137,6 +140,7 @@ class CoreProcess:
     def __init__(self, hash_mb: int = 64) -> None:
         self.hash_mb = hash_mb
         self.proc: subprocess.Popen[str] | None = None
+        self._send_lock = threading.Lock()
 
     def ensure_built(self) -> tuple[bool, str]:
         if CORE_BIN.is_file():
@@ -196,10 +200,20 @@ class CoreProcess:
         return True, ""
 
     def _send(self, line: str) -> None:
-        if self.proc is None or self.proc.stdin is None:
-            raise RuntimeError("core stdin unavailable")
-        self.proc.stdin.write(line + "\n")
-        self.proc.stdin.flush()
+        with self._send_lock:
+            if self.proc is None or self.proc.stdin is None:
+                raise RuntimeError("core stdin unavailable")
+            self.proc.stdin.write(line + "\n")
+            self.proc.stdin.flush()
+
+    def send_stop(self) -> None:
+        with self._send_lock:
+            if self.proc is not None and self.proc.poll() is None and self.proc.stdin is not None:
+                try:
+                    self.proc.stdin.write("stop\n")
+                    self.proc.stdin.flush()
+                except OSError:
+                    pass
 
     def _wait_token(self, token: str, timeout_s: float) -> bool:
         if self.proc is None or self.proc.stdout is None:
@@ -386,6 +400,96 @@ def _read_memory_summary(path: Path) -> str:
     return ""
 
 
+def _submit_tools(
+    executor: concurrent.futures.ThreadPoolExecutor,
+    tools_dir: Path | None,
+    board: chess.Board,
+    history: list[str],
+    go_args: dict | None = None,
+    *,
+    timeout: float = player_tools.RUN_TIMEOUT_SECONDS,
+    python: str | None = None,
+    include_shared: bool = True,
+) -> tuple[list[tuple[str, concurrent.futures.Future[player_tools.ToolResult]]], list[str]]:
+    found, skipped = player_tools.discover_with_skipped(tools_dir, include_shared=include_shared)
+    if not found:
+        return [], skipped
+    payload = player_tools.position_payload(board, history, go_args)
+    futures: list[tuple[str, concurrent.futures.Future[player_tools.ToolResult]]] = []
+    for name, path in found.items():
+        fut = executor.submit(player_tools.run_tool, path, payload, timeout=timeout, python=python)
+        futures.append((name, fut))
+    return futures, skipped
+
+
+def _collect_tools(
+    futures: list[tuple[str, concurrent.futures.Future[player_tools.ToolResult]]],
+    skipped: list[str],
+    *,
+    deadline: float | None = None,
+) -> player_tools.ToolsBlock:
+    if not futures:
+        return player_tools.ToolsBlock(skipped=skipped)
+    results: list[player_tools.ToolResult] = []
+    available = [name for name, _ in futures]
+    for name, fut in futures:
+        wait_s = None
+        if deadline is not None:
+            wait_s = max(0.0, deadline - time.monotonic())
+        try:
+            res = fut.result(timeout=wait_s)
+        except concurrent.futures.TimeoutError:
+            fut.cancel()
+            res = player_tools.ToolResult(name, False, error="tool wall-time cap reached")
+        except Exception as exc:
+            res = player_tools.ToolResult(name, False, error=str(exc))
+        results.append(res)
+    return player_tools.ToolsBlock(results=results, available=available, skipped=skipped)
+
+
+def run_tools_parallel(
+    tools_dir: Path | None,
+    board: chess.Board,
+    history: list[str],
+    go_args: dict | None = None,
+    *,
+    timeout: float = player_tools.RUN_TIMEOUT_SECONDS,
+    python: str | None = None,
+    include_shared: bool = True,
+    max_workers: int = 4,
+    total_timeout_s: float | None = None,
+    executor: concurrent.futures.ThreadPoolExecutor | None = None,
+) -> player_tools.ToolsBlock:
+    """Run all enabled player_tools concurrently via ThreadPoolExecutor(max_workers=4)."""
+    deadline = (time.monotonic() + total_timeout_s) if total_timeout_s is not None else None
+    if executor is not None:
+        futures, skipped = _submit_tools(
+            executor,
+            tools_dir,
+            board,
+            history,
+            go_args,
+            timeout=timeout,
+            python=python,
+            include_shared=include_shared,
+        )
+        return _collect_tools(futures, skipped, deadline=deadline)
+
+    workers = max(1, max_workers)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="neon-tools") as local_ex:
+        futures, skipped = _submit_tools(
+            local_ex,
+            tools_dir,
+            board,
+            history,
+            go_args,
+            timeout=timeout,
+            python=python,
+            include_shared=include_shared,
+        )
+        return _collect_tools(futures, skipped, deadline=deadline)
+
+
 def main() -> None:
     hash_mb = 64
     move_time_ms = 3000
@@ -396,15 +500,39 @@ def main() -> None:
     include_shared = True
 
     core = CoreProcess(hash_mb=hash_mb)
+    tools_executor = concurrent.futures.ThreadPoolExecutor(
+        max_workers=4, thread_name_prefix="neon-tools"
+    )
     pos_cmd = "position startpos"
     board = chess.Board()
     history: list[str] = []
 
+    cmd_queue: queue.Queue[str | None] = queue.Queue()
+    searching = threading.Event()
+
+    def _stdin_reader() -> None:
+        try:
+            for raw_line in sys.stdin:
+                stripped = raw_line.strip()
+                if not stripped:
+                    continue
+                if stripped.split()[0] == "stop" and searching.is_set():
+                    core.send_stop()
+                    continue
+                cmd_queue.put(stripped)
+        except Exception:
+            pass
+        finally:
+            cmd_queue.put(None)
+
+    reader_thread = threading.Thread(target=_stdin_reader, name="neon-stdin", daemon=True)
+    reader_thread.start()
+
     try:
-        for raw_line in sys.stdin:
-            line = raw_line.strip()
-            if not line:
-                continue
+        while True:
+            line = cmd_queue.get()
+            if line is None:
+                break
             cmd = line.split()[0]
 
             if cmd == "uci":
@@ -481,13 +609,47 @@ def main() -> None:
                     continue
 
                 go_args, core_go, budget_ms = _parse_go_cmd(line, move_time_ms)
+                per_tool_timeout = min(
+                    player_tools.RUN_TIMEOUT_SECONDS,
+                    max(2.0, budget_ms / 1000.0 + 0.5),
+                )
+                tool_wall_cap = min(
+                    player_tools.RUN_TIMEOUT_SECONDS,
+                    max(1.8, budget_ms / 1000.0 + 0.8),
+                )
+                tool_deadline = time.monotonic() + tool_wall_cap
+
                 try:
-                    tools_block = player_tools.run_tools(
+                    tool_futures, tool_skipped = _submit_tools(
+                        tools_executor,
                         tools_dir,
                         board,
                         history,
                         go_args,
+                        timeout=per_tool_timeout,
                         include_shared=include_shared,
+                    )
+                except Exception:
+                    tool_futures, tool_skipped = [], []
+
+                searching.set()
+                try:
+                    chosen_uci, info_lines, human_think = core.run_search(
+                        pos_cmd, core_go, [], strict_avoid=False
+                    )
+                except Exception as exc:
+                    searching.clear()
+                    for _, fut in tool_futures:
+                        fut.cancel()
+                    print(f"info string engine failure: {exc}")
+                    print("bestmove 0000", flush=True)
+                    continue
+                finally:
+                    searching.clear()
+
+                try:
+                    tools_block = _collect_tools(
+                        tool_futures, tool_skipped, deadline=tool_deadline
                     )
                     flagged = player_tools.flagged_moves(tools_block.results, board)
                 except Exception:
@@ -495,14 +657,6 @@ def main() -> None:
                     flagged = {}
 
                 avoid_list = sorted(flagged.keys())
-                try:
-                    chosen_uci, info_lines, human_think = core.run_search(
-                        pos_cmd, core_go, avoid_list, strict_avoid=False
-                    )
-                except Exception as exc:
-                    print(f"info string engine failure: {exc}")
-                    print("bestmove 0000", flush=True)
-                    continue
 
                 gate_event: dict | None = None
                 mate_val = human_think.get("mate")
@@ -577,12 +731,13 @@ def main() -> None:
                 print(f"bestmove {chosen_uci}", flush=True)
 
             elif cmd == "stop":
-                pass
+                core.send_stop()
 
             elif cmd == "quit":
                 break
     finally:
         core.close()
+        tools_executor.shutdown(wait=True, cancel_futures=True)
 
 
 if __name__ == "__main__":

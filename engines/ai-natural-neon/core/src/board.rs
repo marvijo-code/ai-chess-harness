@@ -29,6 +29,7 @@ pub struct Board {
     pub halfmove: u16,
     pub fullmove: u16,
     pub hash: u64,
+    pub pawn_hash: u64,
     pub history: Vec<UndoEntry>,
 }
 
@@ -56,6 +57,7 @@ impl Board {
             halfmove: 0,
             fullmove: 1,
             hash: 0,
+            pawn_hash: 0,
             history: Vec::with_capacity(256),
         }
     }
@@ -135,6 +137,7 @@ impl Board {
             board.fullmove = parts[5].parse().unwrap_or(1).max(1);
         }
         board.hash = board.compute_hash();
+        board.pawn_hash = board.compute_pawn_hash();
         Ok(board)
     }
 
@@ -145,6 +148,9 @@ impl Board {
         self.occ[c.idx()] |= bit;
         self.all_occ |= bit;
         self.mailbox[sq as usize] = Some((c, pt));
+        if pt == PieceType::Pawn {
+            self.pawn_hash ^= zobrist::keys().piece[c.idx()][0][sq as usize];
+        }
     }
 
     #[inline(always)]
@@ -154,6 +160,22 @@ impl Board {
         self.occ[c.idx()] &= bit;
         self.all_occ &= bit;
         self.mailbox[sq as usize] = None;
+        if pt == PieceType::Pawn {
+            self.pawn_hash ^= zobrist::keys().piece[c.idx()][0][sq as usize];
+        }
+    }
+
+    pub fn compute_pawn_hash(&self) -> u64 {
+        let k = zobrist::keys();
+        let mut h = 0u64;
+        for c in 0..2 {
+            let mut bb = self.pieces[c][0];
+            while bb != 0 {
+                let sq = pop_lsb(&mut bb) as usize;
+                h ^= k.piece[c][0][sq];
+            }
+        }
+        h
     }
 
     pub fn compute_hash(&self) -> u64 {
@@ -361,6 +383,7 @@ impl Board {
 
         let _ = captured;
         debug_assert_eq!(self.hash, self.compute_hash());
+        debug_assert_eq!(self.pawn_hash, self.compute_pawn_hash());
     }
 
     pub fn unmake_move(&mut self) {
@@ -500,6 +523,72 @@ impl Board {
     pub fn has_non_pawn_material(&self, c: Color) -> bool {
         let ci = c.idx();
         (self.pieces[ci][1] | self.pieces[ci][2] | self.pieces[ci][3] | self.pieces[ci][4]) != 0
+    }
+
+    /// Fast check test for a legal move without mutating board state.
+    pub fn gives_check(&self, mv: Move) -> bool {
+        let us = self.side;
+        let them = us.flip();
+        let their_ksq = self.king_sq(them);
+        let from = mv.from_sq();
+        let to = mv.to_sq();
+        let (_, moving_pt) = match self.mailbox[from as usize] {
+            Some(p) => p,
+            None => return false,
+        };
+        let placed_pt = mv.promo_piece().unwrap_or(moving_pt);
+        let to_bit = 1u64 << to;
+
+        // Direct check from destination square
+        let direct = match placed_pt {
+            PieceType::Pawn => (pawn_attacks(them, their_ksq) & to_bit) != 0,
+            PieceType::Knight => (knight_attacks(their_ksq) & to_bit) != 0,
+            PieceType::Bishop => (bishop_attacks(their_ksq, self.all_occ) & to_bit) != 0,
+            PieceType::Rook => (rook_attacks(their_ksq, self.all_occ) & to_bit) != 0,
+            PieceType::Queen => {
+                ((bishop_attacks(their_ksq, self.all_occ) | rook_attacks(their_ksq, self.all_occ))
+                    & to_bit)
+                    != 0
+            }
+            PieceType::King => false,
+        };
+        if direct {
+            return true;
+        }
+
+        // Discovered check (or castling rook / en-passant discovered check)
+        let mut occ_after = (self.all_occ ^ (1u64 << from)) | to_bit;
+        if mv.is_ep() {
+            let cap_sq = match us {
+                Color::White => to - 8,
+                Color::Black => to + 8,
+            };
+            occ_after ^= 1u64 << cap_sq;
+        } else if mv.is_castle() {
+            let (r_from, r_to) = match to {
+                6 => (7u8, 5u8),
+                2 => (0u8, 3u8),
+                62 => (63u8, 61u8),
+                58 => (56u8, 59u8),
+                _ => (0, 0),
+            };
+            occ_after ^= (1u64 << r_from) | (1u64 << r_to);
+            if (rook_attacks(their_ksq, occ_after) & (1u64 << r_to)) != 0 {
+                return true;
+            }
+        }
+
+        let bq = self.pieces[us.idx()][PieceType::Bishop.idx()]
+            | self.pieces[us.idx()][PieceType::Queen.idx()];
+        if bq != 0 && (bishop_attacks(their_ksq, occ_after) & bq & !(1u64 << from)) != 0 {
+            return true;
+        }
+        let rq = self.pieces[us.idx()][PieceType::Rook.idx()]
+            | self.pieces[us.idx()][PieceType::Queen.idx()];
+        if rq != 0 && (rook_attacks(their_ksq, occ_after) & rq & !(1u64 << from)) != 0 {
+            return true;
+        }
+        false
     }
 
     /// Static Exchange Evaluation (cp). Positive means favorable for mover.
