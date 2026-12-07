@@ -98,7 +98,13 @@ class ExporterTest(unittest.TestCase):
         self.assertIn('const won = ply >= total && gameOver(game) ? resultCard(game) : null;', self.page)
         self.assertIn(".bwin { position: absolute; inset: 0;", self.page)
         # the bar needs no engine to say who won (an earlier tournament on marvijo.com has none)
-        self.assertIn("const ev = analysisOn && (data.analysis_engine || won) ? evalFor(game, ply, total) : undefined;", self.page)
+        self.assertIn(
+            'const ev = analysisOn && (data.analysis_engine || won || hasAnyEval(game, c.think) || engMode !== "running") '
+            '? evalFor(game, ply, total, { mode: engMode, liveThink: c.think }) : undefined;',
+            self.page,
+        )
+        self.assertIn('data-part="engtoggle"', self.page)
+        self.assertIn('store("swissEngView"', self.page)
 
     def test_phone_header_is_one_row_of_chips_and_one_row_of_links(self):
         phone = self.page[self.page.index("@media (max-width: 700px) {\n  header { gap: 6px;"):]
@@ -228,6 +234,126 @@ function fetch() { return Promise.reject(new Error("no network in the test")); }
         self.assertIsNone(got["live"])
         self.assertIsNone(got["pending"])
 
+    def test_neural_3way_side_pov_and_neon_white_pov_evals(self):
+        got = self.run_js("""
+          const g3 = {
+            id: "r2b1", status: "live", white: "Leela Chess Zero", black: "Stockfish 19", result: "*",
+            moves: [
+              { ply: 1, side: "white", san: "e4", eval_cp: 19,
+                comment: "Engine: Leela Chess Zero (lc0)\\nEval: +19 cp | W 30.7% / D 46.4% / L 22.9%\\nPV: e4 e5" },
+              { ply: 2, side: "black", san: "Qc1+", eval_cp: 700,
+                comment: "Engine: Stockfish 19 (sf_19)\\nSearch: depth=1\\nEval: +7.00 pawns (+700 cp)\\nPV: Qc1+ Bd2" },
+              { ply: 3, side: "white", san: "Bd2", eval_cp: -798,
+                comment: "Engine: Maia-2 (maia2-rapid)\\nWin prob (side to move): 100.0% (White win prob: 0.0%, approx +798 cp)" },
+              { ply: 4, side: "black", san: "Qxd2+", eval_cp: 798,
+                comment: "Engine: Maia-2 (maia2-rapid)\\nWin prob (side to move): 100.0% (White win prob: 0.0%, approx +798 cp)" }
+            ]
+          };
+          const neon = {
+            id: "gneon", status: "live", white: "ai_natural_neon", black: "Stockfish 19", result: "*",
+            moves: [
+              { ply: 1, side: "white", san: "e4", comment: "played e4" },
+              { ply: 2, side: "black", san: "c5", eval_cp: -120, comment: "NNUE evaluation using nn-1111.nnue" }
+            ]
+          };
+          const liveThink = { live: true, side: "black", text: "Engine: Stockfish 19 (sf_19)\\nSearch: depth=12\\nEval: +7.00 pawns (+700 cp)\\nPV: Qc1+ Bd2" };
+          const evW = evalFor(g3, 4, 4, { mode: "white" });
+          const evB = evalFor(g3, 4, 4, { mode: "black" });
+          const evRunReplay = evalFor(g3, 2, 4, { mode: "running" });
+          const g3LiveBlack = { ...g3, thinking: { side: "black" } };
+          const evLive = evalFor(g3LiveBlack, 4, 4, { mode: "running", liveThink });
+          const evNeonB = evalFor(neon, 2, 2, { mode: "black" });
+          const evNeonWFallback = evalFor(neon, 2, 2, { mode: "white" });
+          const evNeonEmpty = evalFor({ id: "ge", status: "live", white: "A", black: "B", moves: [] }, 0, 0, { mode: "white" });
+          console.log(JSON.stringify({
+            wCp: evW.cp, bCp: evB.cp, runCp: evRunReplay.cp, liveCp: evLive.cp, livePv: evalPv(evLive),
+            neonBCp: evNeonB.cp, neonWFallbackCp: evNeonWFallback.cp, neonWFallbackEng: evalEngine(evNeonWFallback),
+            emptyNull: evNeonEmpty === null, emptyPv: evalPv(evNeonEmpty, "white"),
+            sfOptPlaying: hasSf19Option(g3),
+            sfOptExternal: (data.analysis_engine = "Stockfish 19", hasSf19Option({ white: "Claude", black: "GPT" }))
+          }));
+        """, {"analysis_engine": None})
+        self.assertEqual(got["wCp"], -798)
+        self.assertEqual(got["bCp"], -798)
+        self.assertEqual(got["runCp"], -700)
+        self.assertEqual(got["liveCp"], -700)
+        self.assertIn("best Qc1+", got["livePv"])
+        self.assertEqual(got["neonBCp"], -120)
+        self.assertEqual(got["neonWFallbackCp"], -120)
+        self.assertIn("(fallback)", got["neonWFallbackEng"])
+        self.assertTrue(got["emptyNull"])
+        self.assertEqual(got["emptyPv"], "no eval yet")
+        self.assertFalse(got["sfOptPlaying"])
+        self.assertTrue(got["sfOptExternal"])
+
+    def test_sf19_mode_uses_external_analyzer_and_preserves_running_result(self):
+        got = self.run_js("""
+          const g = { id: "g1", status: "finished", result: "1-0", white: "Claude", black: "GPT", termination: "checkmate",
+            moves: [{ ply: 1, side: "white", san: "e4" }, { ply: 2, side: "black", san: "e5" }] };
+          const sf = evalFor(g, 1, 2, { mode: "sf19" });
+          const wFallback = evalFor(g, 1, 2, { mode: "white" });
+          const runDone = evalFor(g, 2, 2, { mode: "running" });
+          console.log(JSON.stringify({
+            sfCp: sf.cp, sfEng: evalEngine(sf),
+            wFbCp: wFallback.cp, wFbEng: evalEngine(wFallback),
+            runDoneResult: !!runDone.result, runDoneText: evalText(runDone)
+          }));
+        """, {"analysis_engine": "Stockfish 19", "eval_track": {"g1": {"depth": 16, "cp": [20, 45, 900], "best": ["e4", "e5", "Qh5"]}}})
+        self.assertEqual(got["sfCp"], 45)
+        self.assertEqual(got["sfEng"], "Stockfish 19 d16")
+        self.assertEqual(got["wFbCp"], 45)
+        self.assertEqual(got["wFbEng"], "Stockfish 19 d16 (fallback)")
+        self.assertTrue(got["runDoneResult"])
+        self.assertEqual(got["runDoneText"], "1-0")
+
+    def test_non_stockfish_bottom_orientation_and_manual_flip(self):
+        page = viewer.PAGE
+        orient_src = page[page.index("function boardHtml("):page.index("function nagHtml(")]
+        is_sf_src = page[page.index("function isSf19Name("):page.index("function moveUsesSidePov(")]
+        script = (
+            "const GLYPH = {k:'k',q:'q',r:'r',b:'b',n:'n',p:'p'};\n"
+            "const _mem = {};\n"
+            "function store(k, v) { if (v === undefined) return _mem[k] ?? null; _mem[k] = String(v); return null; }\n"
+            "var data = { id: 't-orient' };\n"
+            + is_sf_src + "\n" + orient_src + "\n"
+            """
+            const sfWhite = { id: 'g1', white: 'Stockfish 19', black: 'ai_natural_neon (Kotov)' };
+            const sfBlack = { id: 'g2', white: 'Leela (Lc0)', black: 'Stockfish 19' };
+            const twoAi = { id: 'g3', white: 'Leela (Lc0)', black: 'Maia-2 (Strong)' };
+            const def = {
+              sfWhite: isBoardFlipped(sfWhite),
+              sfBlack: isBoardFlipped(sfBlack),
+              twoAi: isBoardFlipped(twoAi),
+            };
+            const afterFlip = toggleBoardFlip(sfWhite);
+            const persisted = isBoardFlipped(sfWhite);
+            const afterSecondFlip = toggleBoardFlip(sfWhite);
+            const sq = Array.from({length: 8}, () => Array(8).fill(null));
+            sq[0][0] = 'r'; sq[7][7] = 'R';
+            const whiteBot = boardHtml(sq, null, false);
+            const blackBot = boardHtml(sq, null, true);
+            console.log(JSON.stringify({
+              def, afterFlip, persisted, afterSecondFlip,
+              storedAfterFirstReset: _mem['swissBoardFlip'] || null,
+              whiteFirstCoord: whiteBot.match(/coord r">(\\d+)/)[1],
+              whiteLastCoord: [...whiteBot.matchAll(/coord f">([a-h])/g)].map(m => m[1]).join(''),
+              blackFirstCoord: blackBot.match(/coord r">(\\d+)/)[1],
+              blackLastCoord: [...blackBot.matchAll(/coord f">([a-h])/g)].map(m => m[1]).join(''),
+            }));
+            """
+        )
+        out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        got = json.loads(out.stdout)
+        self.assertEqual(got["def"], {"sfWhite": True, "sfBlack": False, "twoAi": False})
+        self.assertFalse(got["afterFlip"])
+        self.assertFalse(got["persisted"])
+        self.assertTrue(got["afterSecondFlip"])
+        self.assertEqual(got["whiteFirstCoord"], "8")
+        self.assertEqual(got["whiteLastCoord"], "abcdefgh")
+        self.assertEqual(got["blackFirstCoord"], "1")
+        self.assertEqual(got["blackLastCoord"], "hgfedcba")
+
 
 class LocalPageTest(unittest.TestCase):
     def test_local_page_is_not_hosted_by_default(self):
@@ -265,11 +391,11 @@ class PhoneNameWrapTest(unittest.TestCase):
 
     def test_names_break_between_words_only(self):
         phone = self.block(700)
-        names = ".pbar .name, .rc-m .pl, .rc-r .n, .bk-name, .pair .w, .pair .b, .lb-n"
+        names = ".rc-m .pl, .rc-r .n, .bk-name, .pair .w, .pair .b, .lb-n"
         self.assertIn(names + " { overflow-wrap: break-word; word-break: normal; }", phone)
         self.assertNotIn("anywhere", self.phone)
-        # every name column keeps the room of its longest word
-        self.assertIn(".pbar .name { flex: 1 1 0; min-width: min-content; }", phone)
+        # every name column keeps the room of its longest word (except .pbar .name which uses single-line ellipsis)
+        self.assertIn(".pbar .name { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }", phone)
         for row in (".rc-m", ".rc-r", ".bk-p", ".pair", ".lb-r"):
             self.assertRegex(phone, re.escape(row) + r" \{ grid-template-columns: [^}]*minmax\(min-content, 1fr\)")
         self.assertIn(".rc-r { grid-template-columns: 20px minmax(min-content, 1fr) 58px 52px;", self.block(520))
@@ -299,7 +425,7 @@ class PhoneNameWrapTest(unittest.TestCase):
     def test_wide_screens_keep_their_rules(self):
         wide = self.css[:self.css.index("/* ---- phones: a player's name breaks between words only")]
         self.assertIn(".pbar { display: flex; align-items: center; gap: 10px;", wide)
-        self.assertIn(".pbar .name { font-weight: 600; flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.2; }", wide)
+        self.assertIn(".pbar .name { font-weight: 600; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }", wide)
         self.assertIn(".pbar .think { font-size: 12px; color: var(--accent); min-width: 88px; text-align: right;", wide)
         self.assertIn(".rc-m { display: grid; grid-template-columns: minmax(76px, 6.4em) minmax(0, 1fr) auto minmax(0, 1fr);", wide)
 
