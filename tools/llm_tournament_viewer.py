@@ -685,6 +685,7 @@ a.chip.pub { text-decoration: none; }
 .chip.pub.live { color: var(--ok); border-color: rgba(52, 199, 123, .45); }
 .chip.pub.off { color: var(--warn); border-color: rgba(245, 185, 66, .45); }
 /* ---- maker logos, livestream link, earlier tournaments, what each AI has learnt ---- */
+.pn-wrap { display: inline; }
 .pl1 { white-space: nowrap; }
 .plogo { display: inline-block; width: 1.05em; height: 1.05em; vertical-align: -.17em; margin-right: .36em; flex: none; color: var(--text); border-radius: 3px; overflow: hidden; }
 .hdr-links { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-left: auto; min-width: 0; }
@@ -1297,9 +1298,9 @@ function logo(name) {
 // piece, so the logo never sits alone on a line and a long first word can still break inside a narrow cell.
 function pn(name) {
   const mark = logo(name);
-  if (!mark) return nbw(name);
+  if (!mark) return `<span class="pn-wrap">${nbw(name)}</span>`;
   const text = String(name ?? "");
-  return `<span class="pl1">${mark}${esc(text.slice(0, 2))}</span>${nbw(text.slice(2))}`;
+  return `<span class="pn-wrap"><span class="pl1">${mark}${esc(text.slice(0, 2))}</span>${nbw(text.slice(2))}</span>`;
 }
 // A word with a hyphen ("GPT-6.1") is one piece on phones: .nb is nowrap at 700 px and narrower, nothing elsewhere.
 function nbw(text) { return esc(text).replace(/[^\s-]*-\S*/g, m => `<span class="nb">${m}</span>`); }
