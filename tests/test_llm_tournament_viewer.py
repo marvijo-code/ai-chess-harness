@@ -522,7 +522,7 @@ class PageTest(unittest.TestCase):
         self.assertIn("body:not(.stream) .topbracket:not([hidden]) { display: block; }", viewer.PAGE)
         self.assertIn("@media (max-width: 1279px) { .topbracket { display: none !important; } }", viewer.PAGE)
         # a wrapped header or a tall top band shrinks the focused board, so the card still fits the screen
-        self.assertIn("calc(100vh - 290px - var(--hdr-extra, 0px))", viewer.PAGE)
+        self.assertIn("calc(100vh - 250px - var(--hdr-extra, 0px))", viewer.PAGE)
         self.assertIn('const top = document.getElementById("topBracket");      // the road to the final across the top', viewer.PAGE)
         # compact matches reuse the bracket click (a manual pick: pins the commentator, Auto-focus off)
         mini = viewer.PAGE[viewer.PAGE.index("function miniMatch("):viewer.PAGE.index("function miniBracketHtml(")]
@@ -531,11 +531,14 @@ class PageTest(unittest.TestCase):
     def test_split_handle_between_the_board_and_its_panel(self):
         page = viewer.PAGE
         for needle in ('data-part="vsplit"', "function wireSplitter(el)", "function applySplit()", "applySplit();",
-                       'const SPLIT_KEY = "aichessFocusBoard";', "splitLimits(card)", 'card.style.setProperty("--fboard", w + "px");',
-                       "ev.stopPropagation();", 'card.style.removeProperty("--fboard");'):
+                       'const SPLIT_KEY = "aichessFocusBoard";', 'const SPLIT_OVERVIEW_KEY = "aichessOverviewBoard";',
+                       "splitLimits(card)", 'card.style.setProperty("--fboard", w + "px");',
+                       "ev.stopPropagation();", 'removeProperty("--fboard");'):
             self.assertIn(needle, page, needle)
-        # the handle has its own grid column between the board and the panel column
-        self.assertIn('grid-template-columns: var(--fboard) 12px minmax(300px, 1fr) clamp(240px, 18vw, 300px); grid-template-areas: "head head head head" "boardcol split infocol lbcol";', page)
+        # the handle sits between the left analysis panel and the board column on the right
+        self.assertIn('grid-template-columns: minmax(280px, 1fr) 12px var(--fboard) clamp(240px, 18vw, 300px); grid-template-areas: "head head head head" "infocol split boardcol lbcol";', page)
+        self.assertIn('body:not(.stream) .boards > .card[data-game]:only-child:not(.focused)', page)
+        self.assertIn('grid-template-areas: "head head head" "infocol split boardcol";', page)
         # never on a phone, never on the stream (one fixed 1920x1080 geometry there)
         self.assertIn("body.stream .card.focused .vsplit { display: none; }", page)
         self.assertIn(".vsplit { display: none; position: relative; grid-area: split;", page)
@@ -549,10 +552,10 @@ class PageTest(unittest.TestCase):
                        'const lb = focused ? leaderboardHtml(game) : "";'):
             self.assertIn(needle, page, needle)
         # wide screens: a third column beside the board, same height as the info column
-        self.assertIn('grid-template-areas: "head head head head" "boardcol split infocol lbcol"', page)
-        self.assertIn(".card.focused .lb-side:not(:empty) { display: flex; flex-direction: column; grid-area: lbcol; height: max(calc(var(--fboard) + 64px), 460px); }", page)
+        self.assertIn('grid-template-areas: "head head head head" "infocol split boardcol lbcol"', page)
+        self.assertIn(".card.focused .lb-side:not(:empty) { display: flex; flex-direction: column; grid-area: lbcol; height: max(calc(var(--fboard) + 84px), 480px); }", page)
         # the third column comes out of the width, never the height: a 1080p board keeps its size
-        self.assertIn("calc(100vh - 290px - var(--hdr-extra, 0px)), calc(100vw - 822px)", page)
+        self.assertIn("calc(100vh - 250px - var(--hdr-extra, 0px)), calc(100vw - 720px)", page)
         # narrow screens: under the board (inside the board column, so above the move list)
         board_col = page[page.index('<div class="boardcol">'):page.index('<div class="infocol">')]
         self.assertIn('data-part="lbunder"', board_col)
