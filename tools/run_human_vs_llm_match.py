@@ -488,12 +488,16 @@ def run_human_vs_llm_match(
 ) -> dict[str, Any]:
     """Run an interactive Human-vs-LLM match over the relay ingest endpoints."""
     base_ms, inc_ms = parse_time_control(time_control)
-    token = seat_token or secrets.token_urlsafe(18)
+    token = seat_token or f"{secrets.randbelow(900000) + 100000}"
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    seat_code_file = out_dir / "seat-code.txt"
+    atomic_write_text(seat_code_file, token + "\n")
     url_file = Path(play_url_file) if play_url_file is not None else (out_dir / "play-url.txt")
-    play_url = f"{public_url.rstrip('/')}?play={token}"
-    atomic_write_text(url_file, play_url + "\n")
+    clean_url = public_url.rstrip("/")
+    atomic_write_text(url_file, f"{clean_url}\nSeat code: {token}\n")
+    print(f"Match seat code: {token}")
+    print(f"Play URL: {clean_url}")
 
     match_slug = slug or f"aichess-human-coaching-{int(time.time())}"
     title = f"{HUMAN_NAME} vs {opponent_name}"
@@ -688,11 +692,12 @@ def run_human_vs_llm_match(
                         }
                     )
                     game_dict["fen"] = board.fen()
+                    push_state()
                     if spectator is not None:
                         cp, best_san = spectator.evaluate_white_cp(board.fen())
                         state["eval_track"][gid]["cp"].append(cp)
                         state["eval_track"][gid]["best"].append(best_san)
-                    push_state()
+                        push_state()
                 else:
                     game_dict["human_turn"] = False
                     game_dict["legal_moves"] = []
@@ -743,11 +748,12 @@ def run_human_vs_llm_match(
                         }
                     )
                     game_dict["fen"] = board.fen()
+                    push_state()
                     if spectator is not None:
                         cp, best_san = spectator.evaluate_white_cp(board.fen())
                         state["eval_track"][gid]["cp"].append(cp)
                         state["eval_track"][gid]["best"].append(best_san)
-                    push_state()
+                        push_state()
             else:
                 game_dict["result"] = "1/2-1/2"
                 game_dict["termination"] = "max plies reached"
@@ -800,6 +806,7 @@ def run_human_vs_llm_match(
             "standings": standings,
             "winner": state.get("winner"),
             "pgn_path": str(pgn_path),
+            "seat_code_file": str(seat_code_file),
             "play_url_file": str(url_file),
             "dataset_path": str(player.dataset_path) if player.dataset_path else None,
             "finished_at": iso_now(),
@@ -878,7 +885,6 @@ def main(argv: list[str] | None = None) -> int:
             effort=args.effort,
         )
     url_file = args.play_url_file or (args.out_dir / "play-url.txt")
-    print(f"Writing private human play URL to: {url_file}")
     summary = run_human_vs_llm_match(
         relay=relay,
         player=player,
