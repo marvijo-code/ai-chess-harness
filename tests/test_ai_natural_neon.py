@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -19,7 +21,9 @@ TOOLS_DIR = ENGINE_DIR / "tools"
 MEMORY_PATH = ENGINE_DIR / "MEMORY.md"
 
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ENGINE_DIR))
 import ai_chess_memory  # noqa: E402
+import ai_natural_neon_uci  # noqa: E402
 import player_tools  # noqa: E402
 
 
@@ -187,6 +191,66 @@ class AiNaturalNeonTests(unittest.TestCase):
         bm = [l for l in lines if l.startswith("bestmove ")][0].split()[1]
         self.assertNotEqual(bm, "f5g7")
         self.assertIn(chess.Move.from_uci(bm), board.legal_moves)
+
+    def test_parallel_player_tools_speedup_and_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tools_dir = Path(tmp) / "tools"
+            tools_dir.mkdir()
+            for idx in range(4):
+                src = (
+                    "import json, sys, time\n"
+                    "json.load(sys.stdin)\n"
+                    "time.sleep(0.35)\n"
+                    f'print("tool-{idx} ok")\n'
+                )
+                (tools_dir / f"sleep-tool-{idx}.py").write_text(src, encoding="utf-8")
+
+            board = chess.Board()
+            t0 = time.monotonic()
+            block = ai_natural_neon_uci.run_tools_parallel(
+                tools_dir, board, [], include_shared=False, max_workers=4
+            )
+            elapsed = time.monotonic() - t0
+            self.assertEqual(len(block.results), 4)
+            self.assertEqual(
+                [r.name for r in block.results],
+                [f"sleep-tool-{i}" for i in range(4)],
+            )
+            self.assertTrue(all(r.ok for r in block.results))
+            # Sequential would be >= 1.4s + 4x Python startup (~2.0s+); parallel 4 workers finishes in ~1 wave
+            self.assertLess(elapsed, 1.35, msg=f"Parallel tools took too long: {elapsed:.2f}s")
+
+    def test_candidate_evals_are_coherent(self) -> None:
+        fen = "r1bq1rk1/pp2bppp/2n1pn2/2pp4/3P4/2NBPN2/PP3PPP/R1BQ1RK1 w - - 0 9"
+        with tempfile.TemporaryDirectory() as tmp:
+            tf = Path(tmp) / "coherent_think.txt"
+            lines = _run_uci_session(
+                [
+                    "uci",
+                    f"setoption name ThinkingFile value {tf}",
+                    "isready",
+                    f"position fen {fen}",
+                    "go movetime 650",
+                    "quit",
+                ]
+            )
+            best = [l for l in lines if l.startswith("bestmove ")]
+            self.assertEqual(len(best), 1)
+            trace = tf.read_text(encoding="utf-8")
+            self.assertIn("4. Candidate Moves & Variation Calculation", trace)
+            # Extract numeric candidate evals from trace lines like "1. ... eval +0.12 | PV:"
+            scores: list[float] = []
+            for line in trace.splitlines():
+                if " | PV: " in line and " eval " in line:
+                    eval_part = line.split(" eval ", 1)[1].split(" | PV: ", 1)[0].strip()
+                    if eval_part.startswith("mate") or eval_part.startswith("mated"):
+                        continue
+                    scores.append(float(eval_part))
+            self.assertGreaterEqual(len(scores), 2)
+            for a, b in zip(scores, scores[1:]):
+                self.assertGreaterEqual(
+                    a, b, msg=f"Candidate evals incoherent: {scores}"
+                )
 
 
 if __name__ == "__main__":

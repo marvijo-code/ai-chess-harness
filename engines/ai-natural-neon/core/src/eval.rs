@@ -1,9 +1,9 @@
 use crate::bitboard::{
     bishop_attacks, center_manhattan, chebyshev_dist, king_attacks, knight_attacks, pop_lsb,
-    rel_rank, rook_attacks, tables, FILES, FILE_C, FILE_D, FILE_E, FILE_F, RANKS,
+    rel_rank, rook_attacks, tables, FILES, FILE_D, FILE_E, RANKS,
 };
 use crate::board::Board;
-use crate::types::{sq_file, sq_rank, Color};
+use crate::types::{make_sq, sq_file, sq_rank, Color};
 
 pub const PIECE_MG: [i32; 6] = [95, 325, 340, 495, 965, 0];
 pub const PIECE_EG: [i32; 6] = [105, 305, 325, 520, 960, 0];
@@ -153,7 +153,67 @@ const PST_KING_EG: [i32; 64] = [
    -53, -33, -21, -11, -28, -14, -24, -43,
 ];
 
-const ATTACK_UNITS: [i32; 6] = [0, 2, 2, 3, 5, 0];
+const ATTACK_UNITS: [i32; 6] = [0, 2, 2, 4, 7, 0];
+
+#[derive(Copy, Clone)]
+pub struct PawnEntry {
+    pub key: u64,
+    pub mg: [i32; 2],
+    pub eg: [i32; 2],
+    pub passed_bb: [u64; 2],
+    pub semi_open: [u8; 2],
+}
+
+impl Default for PawnEntry {
+    fn default() -> Self {
+        Self {
+            key: u64::MAX,
+            mg: [0; 2],
+            eg: [0; 2],
+            passed_bb: [0; 2],
+            semi_open: [0; 2],
+        }
+    }
+}
+
+pub struct PawnTable {
+    entries: Vec<PawnEntry>,
+    mask: usize,
+}
+
+impl PawnTable {
+    pub fn new() -> Self {
+        let size = 16384;
+        Self {
+            entries: vec![PawnEntry::default(); size],
+            mask: size - 1,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        for e in &mut self.entries {
+            *e = PawnEntry::default();
+        }
+    }
+
+    #[inline(always)]
+    pub fn probe_or_eval(&mut self, board: &Board) -> PawnEntry {
+        let idx = (board.pawn_hash as usize) & self.mask;
+        let cached = self.entries[idx];
+        if cached.key == board.pawn_hash {
+            return cached;
+        }
+        let computed = eval_pawns(board);
+        self.entries[idx] = computed;
+        computed
+    }
+}
+
+impl Default for PawnTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct EvalSummary {
@@ -209,11 +269,161 @@ fn all_pawn_attacks(pawns: u64, c: Color) -> u64 {
     }
 }
 
-pub fn evaluate(board: &Board) -> i32 {
+fn eval_pawns(board: &Board) -> PawnEntry {
     let t = tables();
-    let phase = game_phase(board);
     let mut mg = [0i32; 2];
     let mut eg = [0i32; 2];
+    let mut passed_bb = [0u64; 2];
+    let mut semi_open = [0u8; 2];
+
+    let pawn_att = [
+        all_pawn_attacks(board.pieces[0][0], Color::White),
+        all_pawn_attacks(board.pieces[1][0], Color::Black),
+    ];
+
+    let center4 = (FILE_D | FILE_E) & (RANKS[3] | RANKS[4]);
+    let ext_center =
+        (FILES[2] | FILE_D | FILE_E | FILES[5]) & (RANKS[2] | RANKS[3] | RANKS[4] | RANKS[5]);
+
+    for ci in 0..2 {
+        let c = if ci == 0 { Color::White } else { Color::Black };
+        let opp = 1 - ci;
+        let our_pawns = board.pieces[ci][0];
+        let their_pawns = board.pieces[opp][0];
+        let opp_pawn_att = pawn_att[opp];
+
+        for f in 0..8 {
+            if (our_pawns & FILES[f]) == 0 {
+                semi_open[ci] |= 1u8 << f;
+            }
+        }
+
+        let mut pawns = our_pawns;
+        while pawns != 0 {
+            let sq = pop_lsb(&mut pawns);
+            let sq_bit = 1u64 << sq;
+            let pi = pst_idx(c, sq);
+            mg[ci] += PIECE_MG[0] + PST_PAWN_MG[pi];
+            eg[ci] += PIECE_EG[0] + PST_PAWN_EG[pi];
+
+            let f = sq_file(sq) as usize;
+            let raw_r = sq_rank(sq) as usize;
+            let r = rel_rank(c, sq);
+
+            // Doubled pawn
+            let same_file_ahead = match c {
+                Color::White => {
+                    let mut mask = 0u64;
+                    for rr in (raw_r + 1)..8 {
+                        mask |= RANKS[rr];
+                    }
+                    FILES[f] & mask
+                }
+                Color::Black => {
+                    let mut mask = 0u64;
+                    for rr in 0..raw_r {
+                        mask |= RANKS[rr];
+                    }
+                    FILES[f] & mask
+                }
+            };
+            if (our_pawns & same_file_ahead) != 0 {
+                mg[ci] -= 12;
+                eg[ci] -= 18;
+            }
+
+            // Phalanx & chain support
+            let phalanx = (our_pawns & t.adj_files[f] & RANKS[raw_r]) != 0;
+            let supported = (pawn_att[ci] & sq_bit) != 0;
+            if phalanx {
+                mg[ci] += 7 + (r as i32) * 2;
+                eg[ci] += 7 + (r as i32) * 2;
+            }
+            if supported {
+                mg[ci] += 8;
+                eg[ci] += 9;
+            }
+
+            // Isolated or backward pawn
+            let is_isolated = (our_pawns & t.adj_files[f]) == 0;
+            if is_isolated {
+                mg[ci] -= 15;
+                eg[ci] -= 20;
+                if (their_pawns & FILES[f]) == 0 {
+                    mg[ci] -= 6;
+                }
+            } else {
+                let stop_sq = match c {
+                    Color::White => sq + 8,
+                    Color::Black => sq - 8,
+                };
+                if (opp_pawn_att & (1u64 << stop_sq)) != 0 {
+                    let mut support_ranks = 0u64;
+                    for rr in 0..=raw_r {
+                        let actual_r = match c {
+                            Color::White => rr,
+                            Color::Black => 7 - rr,
+                        };
+                        support_ranks |= RANKS[actual_r];
+                    }
+                    if (our_pawns & t.adj_files[f] & support_ranks) == 0 {
+                        mg[ci] -= 12;
+                        eg[ci] -= 14;
+                    }
+                }
+            }
+
+            // Passed pawn
+            if (their_pawns & t.passed_mask[ci][sq as usize]) == 0 {
+                passed_bb[ci] |= sq_bit;
+                const PASS_MG: [i32; 8] = [0, 6, 12, 24, 48, 88, 150, 0];
+                const PASS_EG: [i32; 8] = [0, 14, 28, 56, 110, 200, 330, 0];
+                let mut pm = PASS_MG[r as usize];
+                let mut pe = PASS_EG[r as usize];
+
+                if supported {
+                    pm += 14;
+                    pe += 26 + (r as i32) * 4;
+                }
+                if phalanx {
+                    pm += 12;
+                    pe += 22 + (r as i32) * 3;
+                }
+                mg[ci] += pm;
+                eg[ci] += pe;
+            }
+        }
+
+        // Central pawn presence & control
+        mg[ci] += 14 * (our_pawns & center4).count_ones() as i32;
+        mg[ci] += 7 * (pawn_att[ci] & center4).count_ones() as i32;
+        mg[ci] += 4 * (our_pawns & ext_center).count_ones() as i32;
+    }
+
+    PawnEntry {
+        key: board.pawn_hash,
+        mg,
+        eg,
+        passed_bb,
+        semi_open,
+    }
+}
+
+pub fn evaluate(board: &Board) -> i32 {
+    let pe = eval_pawns(board);
+    evaluate_core(board, &pe)
+}
+
+pub fn evaluate_fast(board: &Board, pawn_table: &mut PawnTable) -> i32 {
+    let pe = pawn_table.probe_or_eval(board);
+    evaluate_core(board, &pe)
+}
+
+fn evaluate_core(board: &Board, pe: &PawnEntry) -> i32 {
+    let t = tables();
+    let phase = game_phase(board);
+    let mut mg = pe.mg;
+    let mut eg = pe.eg;
 
     let pawn_att = [
         all_pawn_attacks(board.pieces[0][0], Color::White),
@@ -223,7 +433,6 @@ pub fn evaluate(board: &Board) -> i32 {
     let all_pawns = board.pieces[0][0] | board.pieces[1][0];
     let ksq = [board.king_sq(Color::White), board.king_sq(Color::Black)];
 
-    // Base material + PST + piece features + king attackers
     let mut kz_units = [0i32; 2];
     let mut kz_attackers = [0i32; 2];
 
@@ -236,104 +445,54 @@ pub fn evaluate(board: &Board) -> i32 {
         let our_pawns = board.pieces[ci][0];
         let opp_pawn_att = pawn_att[opp];
         let opp_kz = t.king_zone[opp][ksq[opp] as usize];
+        let opp_non_pawn_bb =
+            board.occ[opp] & !board.pieces[opp][0] & !board.pieces[opp][5];
 
-        // Pawns
-        let mut pawns = our_pawns;
-        while pawns != 0 {
-            let sq = pop_lsb(&mut pawns);
-            let pi = pst_idx(c, sq);
-            mg[ci] += PIECE_MG[0] + PST_PAWN_MG[pi];
-            eg[ci] += PIECE_EG[0] + PST_PAWN_EG[pi];
-
+        // Dynamic passed-pawn terms (king proximity, blockades, unstoppable rule of the square)
+        let mut passed = pe.passed_bb[ci];
+        while passed != 0 {
+            let sq = pop_lsb(&mut passed);
             let f = sq_file(sq) as usize;
             let r = rel_rank(c, sq);
-
-            // Doubled pawn
-            let same_file_ahead = match c {
-                Color::White => {
-                    let mut mask = 0u64;
-                    for rr in (sq_rank(sq) + 1)..8 {
-                        mask |= RANKS[rr as usize];
-                    }
-                    FILES[f] & mask
-                }
-                Color::Black => {
-                    let mut mask = 0u64;
-                    for rr in 0..sq_rank(sq) {
-                        mask |= RANKS[rr as usize];
-                    }
-                    FILES[f] & mask
-                }
+            let stop_sq = match c {
+                Color::White => sq + 8,
+                Color::Black => sq - 8,
             };
-            if (our_pawns & same_file_ahead) != 0 {
-                mg[ci] -= 12;
-                eg[ci] -= 18;
-            }
 
-            // Isolated pawn
-            let is_isolated = (our_pawns & t.adj_files[f]) == 0;
-            if is_isolated {
+            if (board.occ[opp] & (1u64 << stop_sq)) != 0 {
                 mg[ci] -= 14;
-                eg[ci] -= 18;
-            } else {
-                // Backward pawn: no friendly pawn behind or beside on adj_files, and stop square controlled by enemy pawn
-                let stop_sq = match c {
-                    Color::White => sq + 8,
-                    Color::Black => sq - 8,
-                };
-                if (opp_pawn_att & (1u64 << stop_sq)) != 0 {
-                    let mut support_ranks = 0u64;
-                    for rr in 0..=sq_rank(sq) {
-                        let actual_r = match c {
-                            Color::White => rr,
-                            Color::Black => 7 - rr,
-                        };
-                        support_ranks |= RANKS[actual_r as usize];
-                    }
-                    if (our_pawns & t.adj_files[f] & support_ranks) == 0 {
-                        mg[ci] -= 10;
-                        eg[ci] -= 12;
-                    }
-                }
+                eg[ci] -= 28;
+            } else if (board.occ[ci] & (1u64 << stop_sq)) != 0 {
+                eg[ci] -= 10;
             }
 
-            // Passed pawn
-            if (their_pawns & t.passed_mask[ci][sq as usize]) == 0 {
-                const PASS_MG: [i32; 8] = [0, 5, 10, 18, 36, 65, 110, 0];
-                const PASS_EG: [i32; 8] = [0, 12, 22, 40, 72, 125, 195, 0];
-                let mut pm = PASS_MG[r as usize];
-                let mut pe = PASS_EG[r as usize];
+            let our_k_dist = chebyshev_dist(ksq[ci], stop_sq);
+            let their_k_dist = chebyshev_dist(ksq[opp], stop_sq);
+            eg[ci] += (their_k_dist - our_k_dist) * (r as i32 * 5);
+            if our_k_dist <= 1 {
+                eg[ci] += 10 + (r as i32) * 3;
+            }
 
-                // Protected / connected passer
-                if (pawn_att[ci] & (1u64 << sq)) != 0 {
-                    pm += 12;
-                    pe += 20;
-                }
-                // Blocked by enemy piece on stop square
-                let stop_sq = match c {
-                    Color::White => sq + 8,
-                    Color::Black => sq - 8,
-                };
-                if (board.occ[opp] & (1u64 << stop_sq)) != 0 {
-                    pm -= 10;
-                    pe -= 20;
-                }
-                // King proximity in endgame
-                let our_k_dist = chebyshev_dist(ksq[ci], stop_sq);
-                let their_k_dist = chebyshev_dist(ksq[opp], stop_sq);
-                pe += (their_k_dist - our_k_dist) * (r as i32 * 3);
+            // Connected passer bonus when adjacent passed pawn exists
+            if (pe.passed_bb[ci] & t.adj_files[f]) != 0 {
+                mg[ci] += 8;
+                eg[ci] += 18 + (r as i32) * 4;
+            }
 
-                mg[ci] += pm;
-                eg[ci] += pe;
+            // Unstoppable passer (Rule of the Square) when opponent has no non-pawn pieces
+            if opp_non_pawn_bb == 0 {
+                let file_ahead = t.passed_mask[ci][sq as usize] & FILES[f];
+                if (board.all_occ & file_ahead) == 0 {
+                    let steps = if r == 1 { 5 } else { 7 - r as i32 };
+                    let promo_sq = make_sq(f as u8, if ci == 0 { 7 } else { 0 });
+                    let opp_k_dist = chebyshev_dist(ksq[opp], promo_sq);
+                    let turn_adjust = if board.side == opp_c { 1 } else { 0 };
+                    if opp_k_dist > steps + turn_adjust {
+                        eg[ci] += 550 + (6 - steps.min(6)) * 30;
+                    }
+                }
             }
         }
-
-        // Central pawn control bonus
-        let center4 = (FILE_D | FILE_E) & (RANKS[3] | RANKS[4]);
-        let ext_center = (FILE_C | FILE_D | FILE_E | FILE_F) & (RANKS[2] | RANKS[3] | RANKS[4] | RANKS[5]);
-        mg[ci] += 14 * (our_pawns & center4).count_ones() as i32;
-        mg[ci] += 7 * (pawn_att[ci] & center4).count_ones() as i32;
-        mg[ci] += 4 * (our_pawns & ext_center).count_ones() as i32;
 
         // Knights
         let mut knights = board.pieces[ci][1];
@@ -353,14 +512,14 @@ pub fn evaluate(board: &Board) -> i32 {
                 kz_units[ci] += ATTACK_UNITS[1];
             }
 
-            // Knight outpost (ranks 4..6, pawn-supported, no enemy pawn can attack it)
             let r = rel_rank(c, sq);
             let f = sq_file(sq) as usize;
             if (3..=5).contains(&r) && (pawn_att[ci] & (1u64 << sq)) != 0 {
-                let enemy_ahead_adj = their_pawns & t.passed_mask[ci][sq as usize] & t.adj_files[f];
+                let enemy_ahead_adj =
+                    their_pawns & t.passed_mask[ci][sq as usize] & t.adj_files[f];
                 if enemy_ahead_adj == 0 {
-                    mg[ci] += 26;
-                    eg[ci] += 16;
+                    mg[ci] += 28;
+                    eg[ci] += 18;
                 }
             }
         }
@@ -368,8 +527,8 @@ pub fn evaluate(board: &Board) -> i32 {
         // Bishops
         let bishops_bb = board.pieces[ci][2];
         if bishops_bb.count_ones() >= 2 {
-            mg[ci] += 32;
-            eg[ci] += 48;
+            mg[ci] += 34;
+            eg[ci] += 50;
         }
         let mut bishops = bishops_bb;
         while bishops != 0 {
@@ -386,6 +545,17 @@ pub fn evaluate(board: &Board) -> i32 {
             if (att & opp_kz) != 0 {
                 kz_attackers[ci] += 1;
                 kz_units[ci] += ATTACK_UNITS[2];
+            }
+
+            let r = rel_rank(c, sq);
+            let f = sq_file(sq) as usize;
+            if (3..=4).contains(&r) && (pawn_att[ci] & (1u64 << sq)) != 0 {
+                let enemy_ahead_adj =
+                    their_pawns & t.passed_mask[ci][sq as usize] & t.adj_files[f];
+                if enemy_ahead_adj == 0 {
+                    mg[ci] += 16;
+                    eg[ci] += 12;
+                }
             }
         }
 
@@ -415,32 +585,37 @@ pub fn evaluate(board: &Board) -> i32 {
             }
 
             let f = sq_file(sq) as usize;
-            if (all_pawns & FILES[f]) == 0 {
-                mg[ci] += 24;
-                eg[ci] += 14;
-            } else if (our_pawns & FILES[f]) == 0 {
-                mg[ci] += 12;
-                eg[ci] += 8;
+            let our_semi = (pe.semi_open[ci] & (1u8 << f)) != 0;
+            let their_semi = (pe.semi_open[opp] & (1u8 << f)) != 0;
+            if our_semi && their_semi {
+                mg[ci] += 26;
+                eg[ci] += 16;
+            } else if our_semi {
+                mg[ci] += 14;
+                eg[ci] += 10;
             }
 
             if rel_rank(c, sq) == 6 {
-                mg[ci] += 20;
-                eg[ci] += 30;
+                mg[ci] += 22;
+                eg[ci] += 34;
             }
         }
-        // Connected rooks
         if r_cnt >= 2 {
             let a = rook_sqs[0];
             let b = rook_sqs[1];
             if (sq_rank(a) == sq_rank(b) || sq_file(a) == sq_file(b))
                 && (t.between[a as usize][b as usize] & board.all_occ) == 0
             {
-                mg[ci] += 12;
-                eg[ci] += 10;
+                mg[ci] += 14;
+                eg[ci] += 12;
             }
         }
 
         // Queens
+        let home_rank = if ci == 0 { RANKS[0] } else { RANKS[7] };
+        let minors = board.pieces[ci][1] | board.pieces[ci][2];
+        let undeveloped_minors = (minors & home_rank).count_ones() as i32;
+
         let mut queens = board.pieces[ci][4];
         while queens != 0 {
             let sq = pop_lsb(&mut queens);
@@ -448,7 +623,8 @@ pub fn evaluate(board: &Board) -> i32 {
             mg[ci] += PIECE_MG[4] + PST_QUEEN_MG[pi];
             eg[ci] += PIECE_EG[4] + PST_QUEEN_EG[pi];
 
-            let att = (bishop_attacks(sq, board.all_occ) | rook_attacks(sq, board.all_occ)) & !our_occ;
+            let att =
+                (bishop_attacks(sq, board.all_occ) | rook_attacks(sq, board.all_occ)) & !our_occ;
             let safe_mob = (att & !opp_pawn_att).count_ones() as i32;
             mg[ci] += safe_mob;
             eg[ci] += safe_mob * 2;
@@ -458,59 +634,69 @@ pub fn evaluate(board: &Board) -> i32 {
                 kz_units[ci] += ATTACK_UNITS[4];
             }
 
-            // Early queen exposure penalty
-            let home_rank = if ci == 0 { RANKS[0] } else { RANKS[7] };
-            let minors = board.pieces[ci][1] | board.pieces[ci][2];
-            let undeveloped = (minors & home_rank).count_ones();
-            if rel_rank(c, sq) >= 2 && undeveloped >= 2 {
-                mg[ci] -= 18;
+            if rel_rank(c, sq) >= 2 && undeveloped_minors >= 2 {
+                mg[ci] -= 20;
             }
         }
 
-        // Undeveloped minor penalty in opening
-        let home_rank = if ci == 0 { RANKS[0] } else { RANKS[7] };
-        let minors = board.pieces[ci][1] | board.pieces[ci][2];
-        let undeveloped_minors = (minors & home_rank).count_ones() as i32;
-        mg[ci] -= undeveloped_minors * 10;
+        mg[ci] -= undeveloped_minors * 11;
 
         // King PST
         let k_pi = pst_idx(c, ksq[ci]);
         mg[ci] += PST_KING_MG[k_pi];
         eg[ci] += PST_KING_EG[k_pi];
 
-        // King safety: pawn shield & open files near king
+        // King safety: pawn shield integrity & open files near king
         let kf = sq_file(ksq[ci]) as usize;
         let kr = rel_rank(c, ksq[ci]);
-        let has_queens = board.pieces[opp][4] != 0;
-        if has_queens {
-            // Uncastled king penalty in center
+        let has_opp_queens = board.pieces[opp][4] != 0;
+        if has_opp_queens {
+            let rights_mask = if ci == 0 { 3 } else { 12 };
             if (3..=4).contains(&kf) && kr == 0 {
-                let rights_mask = if ci == 0 { 3 } else { 12 };
                 if (board.castling & rights_mask) == 0 {
-                    mg[ci] -= 32;
+                    mg[ci] -= 36;
                 } else {
                     mg[ci] -= 14;
                 }
+            } else if kr == 0 && kf == 5 && (board.castling & rights_mask) == 0 {
+                // King walked to f1/f8 trapping corner rook
+                let corner_r = if ci == 0 { 1u64 << 7 } else { 1u64 << 63 };
+                if (board.pieces[ci][3] & corner_r) != 0 {
+                    mg[ci] -= 26;
+                }
             }
-            // Pawn shield when castled on wing
+
             if kf <= 2 || kf >= 5 {
                 let shield_r1 = if ci == 0 { RANKS[1] } else { RANKS[6] };
                 let shield_r2 = if ci == 0 { RANKS[2] } else { RANKS[5] };
+                let fianchetto_g = if ci == 0 { 1u64 << 14 } else { 1u64 << 54 };
+                let fianchetto_b = if ci == 0 { 1u64 << 9 } else { 1u64 << 49 };
                 let start_f = kf.saturating_sub(1);
                 let end_f = (kf + 1).min(7);
                 for ff in start_f..=end_f {
                     let f_mask = FILES[ff];
                     if (our_pawns & f_mask & shield_r1) != 0 {
-                        mg[ci] += 14;
+                        mg[ci] += 15;
                     } else if (our_pawns & f_mask & shield_r2) != 0 {
-                        mg[ci] += 7;
+                        if (ff == 6 && (board.pieces[ci][2] & fianchetto_g) != 0)
+                            || (ff == 1 && (board.pieces[ci][2] & fianchetto_b) != 0)
+                        {
+                            mg[ci] += 10;
+                        } else if ff == 5 || ff == 2 {
+                            // Weakening f3/f6 or c3/c6 push with queens on board
+                            mg[ci] -= 15;
+                        } else {
+                            // Gratuitous g3/h3 shield push weakens dark/light squares
+                            mg[ci] -= 5;
+                        }
                     } else {
-                        mg[ci] -= 14;
+                        mg[ci] -= 16;
                     }
+                    let center_penalty = if ff == kf { 8 } else { 0 };
                     if (all_pawns & f_mask) == 0 {
-                        mg[ci] -= 22;
+                        mg[ci] -= 26 + center_penalty;
                     } else if (our_pawns & f_mask) == 0 {
-                        mg[ci] -= 12;
+                        mg[ci] -= 14 + center_penalty / 2;
                     }
                 }
             }
@@ -532,7 +718,7 @@ pub fn evaluate(board: &Board) -> i32 {
             }
         }
 
-        // Tactical awareness: pieces attacked by cheaper enemy pieces or undefended
+        // Tactical awareness: pieces attacked by lesser enemy pieces or undefended
         let their_minor_att = {
             let mut m = 0u64;
             let mut bb = board.pieces[opp][1];
@@ -545,45 +731,99 @@ pub fn evaluate(board: &Board) -> i32 {
             }
             m
         };
-        // Own pieces attacked by enemy pawn
-        let non_pawn = board.pieces[ci][1] | board.pieces[ci][2] | board.pieces[ci][3] | board.pieces[ci][4];
-        let hit_by_pawn = non_pawn & opp_pawn_att;
-        if hit_by_pawn != 0 {
-            let pen = hit_by_pawn.count_ones() as i32 * 22;
-            mg[ci] -= pen;
-            eg[ci] -= pen;
+
+        // Own pieces attacked by enemy pawn (scaled by piece value)
+        let q_hit_pawn = (board.pieces[ci][4] & opp_pawn_att).count_ones() as i32;
+        let r_hit_pawn = (board.pieces[ci][3] & opp_pawn_att).count_ones() as i32;
+        let m_hit_pawn = ((board.pieces[ci][1] | board.pieces[ci][2]) & opp_pawn_att)
+            .count_ones() as i32;
+        let pawn_threat_pen = q_hit_pawn * 65 + r_hit_pawn * 45 + m_hit_pawn * 26;
+        if pawn_threat_pen != 0 {
+            mg[ci] -= pawn_threat_pen;
+            eg[ci] -= pawn_threat_pen;
         }
-        // Rooks/Queens attacked by enemy minor
-        let heavy = board.pieces[ci][3] | board.pieces[ci][4];
-        let hit_by_minor = heavy & their_minor_att;
-        if hit_by_minor != 0 {
-            let pen = hit_by_minor.count_ones() as i32 * 18;
-            mg[ci] -= pen;
-            eg[ci] -= pen;
+
+        // Heavy pieces attacked by enemy minor
+        let q_hit_minor = (board.pieces[ci][4] & their_minor_att).count_ones() as i32;
+        let r_hit_minor = (board.pieces[ci][3] & their_minor_att).count_ones() as i32;
+        let minor_threat_pen = q_hit_minor * 50 + r_hit_minor * 32;
+        if minor_threat_pen != 0 {
+            mg[ci] -= minor_threat_pen;
+            eg[ci] -= minor_threat_pen;
         }
-        // Hanging pieces (undefended by our pawns/king and attacked by enemy)
+
+        // Queen attacked by enemy rook
+        if board.pieces[ci][4] != 0 && board.pieces[opp][3] != 0 {
+            let mut rooks_opp = board.pieces[opp][3];
+            let mut r_att = 0u64;
+            while rooks_opp != 0 {
+                r_att |= rook_attacks(pop_lsb(&mut rooks_opp), board.all_occ);
+            }
+            if (board.pieces[ci][4] & r_att) != 0 {
+                mg[ci] -= 40;
+                eg[ci] -= 40;
+            }
+        }
+
+        // Hanging pieces (undefended and attacked by enemy)
+        let non_pawn = board.pieces[ci][1]
+            | board.pieces[ci][2]
+            | board.pieces[ci][3]
+            | board.pieces[ci][4];
         let our_pawn_or_king_def = pawn_att[ci] | king_attacks(ksq[ci]);
         let mut chk = non_pawn & !our_pawn_or_king_def;
         while chk != 0 {
             let sq = pop_lsb(&mut chk);
             if board.is_square_attacked(sq, opp_c) {
-                // Verify if any piece defends it
                 let our_def = board.attackers_to(sq, board.all_occ) & board.occ[ci];
                 if our_def == 0 {
-                    mg[ci] -= 28;
-                    eg[ci] -= 24;
+                    let pen = match board.mailbox[sq as usize].map(|(_, p)| p.idx()).unwrap_or(1) {
+                        4 => 90,
+                        3 => 62,
+                        _ => 38,
+                    };
+                    mg[ci] -= pen;
+                    eg[ci] -= (pen * 4) / 5;
+                }
+            }
+        }
+
+        // Knight fork danger awareness: enemy knight has a safe square attacking >= 2 high-value targets
+        if board.pieces[opp][1] != 0 {
+            let fork_targets = board.pieces[ci][5] | board.pieces[ci][4] | board.pieces[ci][3];
+            if fork_targets.count_ones() >= 2 {
+                let mut their_knights = board.pieces[opp][1];
+                let mut fork_warn = false;
+                while their_knights != 0 && !fork_warn {
+                    let nsq = pop_lsb(&mut their_knights);
+                    let mut jumps = knight_attacks(nsq) & !board.occ[opp] & !pawn_att[ci];
+                    while jumps != 0 {
+                        let fsq = pop_lsb(&mut jumps);
+                        if (knight_attacks(fsq) & fork_targets).count_ones() >= 2 {
+                            fork_warn = true;
+                            break;
+                        }
+                    }
+                }
+                if fork_warn {
+                    mg[ci] -= 24;
+                    eg[ci] -= 18;
                 }
             }
         }
     }
 
-    // Apply super-linear king-zone attack danger (evaluated for attacker `ci` against defender `1-ci`)
+    // Quadratic king-zone attack danger
     for ci in 0..2 {
         let opp = 1 - ci;
         if kz_attackers[ci] >= 2 && board.pieces[ci][4] != 0 {
-            let danger = (kz_units[ci] * kz_units[ci] / 2).min(240);
+            let danger = ((kz_units[ci] * kz_units[ci] * 3) / 4).min(340);
             mg[ci] += danger;
             eg[ci] += danger / 4;
+        } else if kz_attackers[ci] >= 2 {
+            let danger = (kz_units[ci] * kz_units[ci] / 3).min(120);
+            mg[ci] += danger;
+            eg[ci] += danger / 5;
         } else if kz_attackers[ci] == 1 {
             mg[ci] += kz_units[ci] * 3;
         }
@@ -596,16 +836,17 @@ pub fn evaluate(board: &Board) -> i32 {
         let opp = 1 - ci;
         let edge = if ci == 0 { mat_w_minus_b } else { -mat_w_minus_b };
         if edge >= 200 {
-            // Trade pieces / keep pawns bonus
-            let opp_non_pawn = (board.occ[opp] & !board.pieces[opp][0] & !board.pieces[opp][5]).count_ones() as i32;
+            let opp_non_pawn =
+                (board.occ[opp] & !board.pieces[opp][0] & !board.pieces[opp][5]).count_ones()
+                    as i32;
             let our_pawn_cnt = board.pieces[ci][0].count_ones() as i32;
-            eg[ci] += (7 - opp_non_pawn.min(7)) * 10 + our_pawn_cnt * 6;
+            eg[ci] += (7 - opp_non_pawn.min(7)) * 12 + our_pawn_cnt * 7;
 
-            // Mop-up bonus when opponent has very few pieces left
             if opp_non_pawn <= 2 || phase <= 6 {
                 let cm = center_manhattan(ksq[opp]);
                 let kdist = chebyshev_dist(ksq[ci], ksq[opp]);
-                eg[ci] += cm * 14 + (14 - kdist) * 6;
+                let extra = if opp_non_pawn == 0 { 6 } else { 0 };
+                eg[ci] += cm * (18 + extra) + (14 - kdist) * (9 + extra / 2);
             }
         }
     }
@@ -614,7 +855,6 @@ pub fn evaluate(board: &Board) -> i32 {
     let eg_score = eg[0] - eg[1];
     let score = (mg_score * phase + eg_score * (24 - phase)) / 24;
 
-    // Tempo bonus for side to move
     let tempo = (14 * phase + 6 * (24 - phase)) / 24;
     if board.side == Color::White {
         score + tempo
@@ -671,11 +911,12 @@ pub fn analyze_position(board: &Board) -> EvalSummary {
     } else {
         "Castled / safe".to_string()
     };
-    let king_safety_them = if phase >= 8 && (3..=4).contains(&kf_them) && rel_rank(them, ksq_them) == 0 {
-        "Uncastled in center".to_string()
-    } else {
-        "Castled / sheltered".to_string()
-    };
+    let king_safety_them =
+        if phase >= 8 && (3..=4).contains(&kf_them) && rel_rank(them, ksq_them) == 0 {
+            "Uncastled in center".to_string()
+        } else {
+            "Castled / sheltered".to_string()
+        };
 
     let plan = if material_cp >= 200 {
         if passed_us > 0 {
