@@ -307,3 +307,7 @@
 - [x] Show SF19 evaluation bar on the left of the board for both viewer-analyzer and playing-SF19 games, including mobile widths (`320px`, `375px`, `700px`) without hiding via `.no-eval` when eval exists (PRD 200).
 - [x] Add per-game engine evaluation/thinking toggle (`Running` default, `White`, `Black`, plus `SF19` when external analyzer exists) updating both evaluation and thinking panels cleanly across live/replay/mobile/stream views (PRD 200).
 - [x] Validate viewer eval extraction, toggle switching, unit tests, and desktop/mobile/stream Playwright checks plus live prod verification on `marvijo.com/ai-chess` (Validation 96).
+- [x] Build `engines/ai-natural-neon/neural_oracle.py` persistent 1-node `lc0` (`go nodes 1`) intuition oracle with `VerboseMoveStats` parser, LRU FEN cache, `NeuralOracle` protocol, and strict no-fallback errors (PRD 201).
+- [x] Build `engines/ai-natural-neon/kotov_engine.py` implementing Kotov's Tree of Analysis (top K candidates, narrow single-pass variation calculation, 2-ply tactical quiescence, repetition avoidance, `tools/*.py` refutation guard, and viewer-compatible thinking trace) (PRD 202).
+- [x] Wire `engines/ai-natural-neon/ai_natural_neon_uci.py` (default `kotov` mode) and `tools/run_ai_natural_neon_climb.py` (relay `/ingest/thinking`, side-POV `eval_cp` compatibility for PR #90) (PRD 201, 202).
+- [x] Add `tests/test_ai_natural_neon_kotov.py` and validate all focused `ai_natural_neon` + harness tests (Validation 97).

@@ -1,13 +1,16 @@
-"""ai_natural_neon UCI wrapper and player_tools orchestrator.
+"""ai_natural_neon UCI wrapper: Kotov Neural Intuition + Tree of Analysis.
 
-Bridges standard UCI input/output to the persistent Rust cognitive core while
-running shared and engine-local player_tools checks before every move, enforcing
-the one-time material-loss tool gate, converting candidate variations to SAN,
-and writing rich human thinking traces.
+Default mode (`kotov`) pairs a persistent 1-node Lc0 neural intuition oracle
+(`neural_oracle.py`) with Alexander Kotov's selective Tree of Analysis
+(`kotov_engine.py`), runs shared and engine-local player_tools checks in
+parallel, emits `info string THINKING_B64 <base64>` plus `ThinkingFile` traces,
+and fails loudly with `bestmove 0000` (no silent fallback) if the neural oracle
+is unavailable. Legacy Rust core mode is opt-in only via `NEON_ENGINE_MODE=legacy`.
 """
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import json
 import os
@@ -17,20 +20,26 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import TextIO
 
 import chess
 
 ENGINE_DIR = Path(__file__).resolve().parent
 ROOT_DIR = ENGINE_DIR.parents[1]
 TOOLS_MODULE_DIR = ROOT_DIR / "tools"
+if str(ENGINE_DIR) not in sys.path:
+    sys.path.insert(0, str(ENGINE_DIR))
 if str(TOOLS_MODULE_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_MODULE_DIR))
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+import kotov_engine  # noqa: E402
+import neural_oracle  # noqa: E402
 import player_tools  # noqa: E402
 
 ENGINE_NAME = "ai_natural_neon"
+KOTOV_ENGINE_NAME = "ai_natural_neon (Kotov Neural)"
 ENGINE_AUTHOR = "Marvijo + Gemini 4 Neon"
 CORE_DIR = ENGINE_DIR / "core"
 BIN_NAME = "ai_natural_neon_core.exe" if os.name == "nt" else "ai_natural_neon_core"
@@ -490,16 +499,96 @@ def run_tools_parallel(
         return _collect_tools(futures, skipped, deadline=deadline)
 
 
-def main() -> None:
+def _ascii_clean(text: str) -> str:
+    cleaned = text.replace("\u2014", "-").replace("\u2013", "-").replace("\r", " ").replace("\n", " ")
+    return cleaned.encode("ascii", errors="replace").decode("ascii").strip()
+
+
+def _summarize_tool_notes(tools_block: player_tools.ToolsBlock) -> list[str]:
+    notes: list[str] = []
+    if not tools_block.any_ran:
+        return notes
+    for res in tools_block.results:
+        if res.ok:
+            first_line = res.output.splitlines()[0] if res.output else "ok"
+            notes.append(f"[{res.name}] {first_line[:110]}")
+        else:
+            notes.append(f"[{res.name}] ERR: {(res.error or 'failed')[:80]}")
+    return notes
+
+
+def _resolve_thinking_file(explicit: Path | None) -> Path | None:
+    if explicit is not None:
+        return explicit
+    env_tf = os.environ.get("AI_NATURAL_NEON_THINKING_FILE", "").strip()
+    return Path(env_tf) if env_tf else None
+
+
+def _write_thinking_file(path: Path | None, text: str) -> None:
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def run_uci_loop(
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+    *,
+    injected_oracle: neural_oracle.NeuralOracle | None = None,
+) -> None:
+    in_stream = stdin if stdin is not None else sys.stdin
+    out_stream = stdout if stdout is not None else sys.stdout
+
+    def emit(msg: str, *, flush: bool = False) -> None:
+        out_stream.write(msg + "\n")
+        if flush:
+            out_stream.flush()
+
+    env_mode = os.environ.get("NEON_ENGINE_MODE", "kotov").strip().lower()
+    engine_mode = "legacy" if env_mode == "legacy" else "kotov"
+
     hash_mb = 64
     move_time_ms = 3000
     tools_dir: Path | None = ENGINE_DIR / "tools"
     memory_file: Path = ENGINE_DIR / "MEMORY.md"
-    env_thinking = os.environ.get("AI_NATURAL_NEON_THINKING_FILE", "").strip()
-    thinking_file: Path | None = Path(env_thinking) if env_thinking else None
+    thinking_file: Path | None = _resolve_thinking_file(None)
     include_shared = True
 
-    core = CoreProcess(hash_mb=hash_mb)
+    lc0_path = os.environ.get("NEON_LC0_PATH", "").strip()
+    weights_path = os.environ.get("NEON_LC0_WEIGHTS", "").strip()
+    lc0_threads = 2
+    env_threads = os.environ.get("NEON_LC0_THREADS", "").strip()
+    if env_threads.isdigit():
+        lc0_threads = max(1, min(16, int(env_threads)))
+
+    base_cfg = kotov_engine.KotovConfig.from_env()
+    kotov_candidates = base_cfg.candidates_k
+    kotov_depth = base_cfg.max_depth
+    kotov_max_nodes = base_cfg.max_nodes
+
+    core: CoreProcess | None = CoreProcess(hash_mb=hash_mb) if engine_mode == "legacy" else None
+    oracle: neural_oracle.NeuralOracle | None = injected_oracle
+    oracle_dirty = False
+
+    def _get_or_create_oracle() -> neural_oracle.NeuralOracle:
+        nonlocal oracle, oracle_dirty
+        if injected_oracle is not None:
+            return injected_oracle
+        if oracle is None or oracle_dirty:
+            if oracle is not None:
+                oracle.close()
+            oracle = neural_oracle.Lc0NeuralOracle(
+                lc0_path or None,
+                weights_path or None,
+                threads=lc0_threads,
+            )
+            oracle_dirty = False
+        return oracle
+
     tools_executor = concurrent.futures.ThreadPoolExecutor(
         max_workers=4, thread_name_prefix="neon-tools"
     )
@@ -509,15 +598,18 @@ def main() -> None:
 
     cmd_queue: queue.Queue[str | None] = queue.Queue()
     searching = threading.Event()
+    stop_event = threading.Event()
 
     def _stdin_reader() -> None:
         try:
-            for raw_line in sys.stdin:
+            for raw_line in in_stream:
                 stripped = raw_line.strip()
                 if not stripped:
                     continue
                 if stripped.split()[0] == "stop" and searching.is_set():
-                    core.send_stop()
+                    stop_event.set()
+                    if core is not None:
+                        core.send_stop()
                     continue
                 cmd_queue.put(stripped)
         except Exception:
@@ -536,30 +628,53 @@ def main() -> None:
             cmd = line.split()[0]
 
             if cmd == "uci":
-                print(f"id name {ENGINE_NAME}")
-                print(f"id author {ENGINE_AUTHOR}")
-                print("option name Hash type spin default 64 min 1 max 2048")
-                print("option name MoveTimeMs type spin default 3000 min 50 max 120000")
-                print(f"option name ToolsDir type string default {ENGINE_DIR / 'tools'}")
-                print(f"option name MemoryFile type string default {ENGINE_DIR / 'MEMORY.md'}")
-                print("option name ThinkingFile type string default ")
-                print("option name IncludeSharedTools type check default true")
-                print("uciok", flush=True)
+                emit(f"id name {KOTOV_ENGINE_NAME if engine_mode == 'kotov' else ENGINE_NAME}")
+                emit(f"id author {ENGINE_AUTHOR}")
+                emit(f"option name EngineMode type combo default {engine_mode} var kotov var legacy")
+                emit("option name Lc0Path type string default ")
+                emit("option name WeightsFile type string default ")
+                emit(f"option name Lc0Threads type spin default {lc0_threads} min 1 max 16")
+                emit(f"option name KotovCandidates type spin default {kotov_candidates} min 2 max 6")
+                emit(f"option name KotovDepth type spin default {kotov_depth} min 1 max 8")
+                emit(f"option name KotovMaxNodes type spin default {kotov_max_nodes} min 16 max 1000")
+                emit("option name Hash type spin default 64 min 1 max 2048")
+                emit("option name MoveTimeMs type spin default 3000 min 50 max 120000")
+                emit(f"option name ToolsDir type string default {ENGINE_DIR / 'tools'}")
+                emit(f"option name MemoryFile type string default {ENGINE_DIR / 'MEMORY.md'}")
+                emit("option name ThinkingFile type string default ")
+                emit("option name IncludeSharedTools type check default true")
+                emit("uciok", flush=True)
 
             elif cmd == "isready":
-                ok, err = core.start()
-                if not ok:
-                    print(f"info string engine failure: {err}")
-                print("readyok", flush=True)
+                if engine_mode == "kotov":
+                    try:
+                        active_oracle = _get_or_create_oracle()
+                        if isinstance(active_oracle, neural_oracle.Lc0NeuralOracle):
+                            active_oracle.start()
+                    except Exception as exc:
+                        emit(f"info string ERROR: neural oracle unavailable: {exc}")
+                else:
+                    if core is None:
+                        core = CoreProcess(hash_mb=hash_mb)
+                    ok, err = core.start()
+                    if not ok:
+                        emit(f"info string engine failure: {err}")
+                emit("readyok", flush=True)
 
             elif cmd == "ucinewgame":
                 board = chess.Board()
                 history = []
                 pos_cmd = "position startpos"
-                core.new_game()
+                if engine_mode == "kotov":
+                    if oracle is not None:
+                        try:
+                            oracle.new_game()
+                        except Exception as exc:
+                            emit(f"info string ERROR: neural oracle ucinewgame failed: {exc}", flush=True)
+                elif core is not None:
+                    core.new_game()
 
             elif cmd == "setoption":
-                # Format: setoption name <Name> value <Value>
                 low = line.lower()
                 name_idx = low.find("name ")
                 if name_idx != -1:
@@ -577,10 +692,42 @@ def main() -> None:
                         opt_val = ""
 
                     key = opt_name.lower()
-                    if key == "hash":
+                    if key == "enginemode":
+                        val_low = opt_val.strip().lower()
+                        if val_low in ("kotov", "legacy"):
+                            engine_mode = val_low
+                    elif key == "lc0path":
+                        lc0_path = opt_val
+                        oracle_dirty = True
+                    elif key == "weightsfile":
+                        weights_path = opt_val
+                        oracle_dirty = True
+                    elif key == "lc0threads":
+                        try:
+                            lc0_threads = max(1, min(16, int(opt_val)))
+                            oracle_dirty = True
+                        except ValueError:
+                            pass
+                    elif key == "kotovcandidates":
+                        try:
+                            kotov_candidates = max(2, min(6, int(opt_val)))
+                        except ValueError:
+                            pass
+                    elif key == "kotovdepth":
+                        try:
+                            kotov_depth = max(1, min(8, int(opt_val)))
+                        except ValueError:
+                            pass
+                    elif key == "kotovmaxnodes":
+                        try:
+                            kotov_max_nodes = max(16, min(1000, int(opt_val)))
+                        except ValueError:
+                            pass
+                    elif key == "hash":
                         try:
                             hash_mb = max(1, min(2048, int(opt_val)))
-                            core.set_hash(hash_mb)
+                            if core is not None:
+                                core.set_hash(hash_mb)
                         except ValueError:
                             pass
                     elif key == "movetimems":
@@ -604,18 +751,18 @@ def main() -> None:
             elif cmd == "go":
                 legal_moves = list(board.legal_moves)
                 if not legal_moves:
-                    print("info string no legal moves in position")
-                    print("bestmove 0000", flush=True)
+                    emit("info string no legal moves in position")
+                    emit("bestmove 0000", flush=True)
                     continue
 
                 go_args, core_go, budget_ms = _parse_go_cmd(line, move_time_ms)
                 per_tool_timeout = min(
                     player_tools.RUN_TIMEOUT_SECONDS,
-                    max(2.0, budget_ms / 1000.0 + 0.5),
+                    max(1.2, min(2.5, budget_ms / 1000.0 * 0.5 + 0.4)),
                 )
                 tool_wall_cap = min(
                     player_tools.RUN_TIMEOUT_SECONDS,
-                    max(1.8, budget_ms / 1000.0 + 0.8),
+                    max(0.8, min(2.5, budget_ms / 1000.0 * 0.45 + 0.3)),
                 )
                 tool_deadline = time.monotonic() + tool_wall_cap
 
@@ -632,6 +779,79 @@ def main() -> None:
                 except Exception:
                     tool_futures, tool_skipped = [], []
 
+                if engine_mode == "kotov":
+                    stop_event.clear()
+                    searching.set()
+                    active_thinking = _resolve_thinking_file(thinking_file)
+                    try:
+                        active_oracle = _get_or_create_oracle()
+                        if isinstance(active_oracle, neural_oracle.Lc0NeuralOracle):
+                            active_oracle.start()
+                    except Exception as exc:
+                        searching.clear()
+                        for _, fut in tool_futures:
+                            fut.cancel()
+                        err_msg = f"ERROR: neural oracle unavailable (no fallback): {exc}"
+                        _write_thinking_file(active_thinking, err_msg + "\n")
+                        emit(f"info string {_ascii_clean(err_msg)}")
+                        emit("bestmove 0000", flush=True)
+                        continue
+
+                    try:
+                        tools_block = _collect_tools(
+                            tool_futures, tool_skipped, deadline=tool_deadline
+                        )
+                        flagged = player_tools.flagged_moves(tools_block.results, board)
+                        tool_notes = _summarize_tool_notes(tools_block)
+                    except Exception:
+                        tools_block = player_tools.ToolsBlock()
+                        flagged = {}
+                        tool_notes = []
+
+                    try:
+                        cfg = kotov_engine.KotovConfig(
+                            candidates_k=kotov_candidates,
+                            max_depth=kotov_depth,
+                            max_nodes=kotov_max_nodes,
+                        )
+                        res = kotov_engine.choose_move(
+                            board,
+                            active_oracle,
+                            config=cfg,
+                            budget_ms=budget_ms,
+                            flagged_moves=flagged,
+                            tool_notes=tool_notes,
+                            stop_event=stop_event,
+                        )
+                    except Exception as exc:
+                        err_msg = f"ERROR: kotov neural engine failed (no fallback): {exc}"
+                        _write_thinking_file(active_thinking, err_msg + "\n")
+                        emit(f"info string {_ascii_clean(err_msg)}")
+                        emit("bestmove 0000", flush=True)
+                        continue
+                    finally:
+                        searching.clear()
+
+                    _write_thinking_file(active_thinking, res.trace)
+                    pv_str = " ".join(res.pv_uci) if res.pv_uci else res.chosen_uci
+                    nps = int(res.nodes * 1000 / max(1, res.elapsed_ms))
+                    if res.mate is not None:
+                        score_tok = f"mate {res.mate}"
+                    else:
+                        score_tok = f"cp {res.eval_cp}"
+                    emit(
+                        f"info depth {res.depth} nodes {res.nodes} time {res.elapsed_ms} "
+                        f"nps {nps} score {score_tok} pv {pv_str}"
+                    )
+                    b64_trace = base64.b64encode(res.trace.encode("utf-8")).decode("ascii")
+                    emit(f"info string THINKING_B64 {b64_trace}")
+                    emit(f"info string COMMENT {_ascii_clean(res.comment)}")
+                    emit(f"bestmove {res.chosen_uci}", flush=True)
+                    continue
+
+                # Legacy Rust cognitive core mode (explicitly opted-in only).
+                if core is None:
+                    core = CoreProcess(hash_mb=hash_mb)
                 searching.set()
                 try:
                     chosen_uci, info_lines, human_think = core.run_search(
@@ -641,8 +861,8 @@ def main() -> None:
                     searching.clear()
                     for _, fut in tool_futures:
                         fut.cancel()
-                    print(f"info string engine failure: {exc}")
-                    print("bestmove 0000", flush=True)
+                    emit(f"info string engine failure: {exc}")
+                    emit("bestmove 0000", flush=True)
                     continue
                 finally:
                     searching.clear()
@@ -702,42 +922,42 @@ def main() -> None:
                         f"playing {chosen_san} - {plan}"
                     )
 
-                active_thinking = thinking_file
-                if active_thinking is None:
-                    env_tf = os.environ.get("AI_NATURAL_NEON_THINKING_FILE", "").strip()
-                    if env_tf:
-                        active_thinking = Path(env_tf)
-
+                active_thinking = _resolve_thinking_file(thinking_file)
                 if active_thinking is not None:
-                    try:
-                        mem_note = _read_memory_summary(memory_file)
-                        trace = _format_human_trace(
-                            board,
-                            human_think,
-                            tools_block,
-                            flagged,
-                            gate_event,
-                            chosen_uci,
-                            mem_note,
-                        )
-                        active_thinking.parent.mkdir(parents=True, exist_ok=True)
-                        active_thinking.write_text(trace, encoding="utf-8")
-                    except OSError:
-                        pass
+                    mem_note = _read_memory_summary(memory_file)
+                    trace = _format_human_trace(
+                        board,
+                        human_think,
+                        tools_block,
+                        flagged,
+                        gate_event,
+                        chosen_uci,
+                        mem_note,
+                    )
+                    _write_thinking_file(active_thinking, trace)
 
                 for info_line in info_lines:
-                    print(info_line)
-                print(f"info string COMMENT {comment}")
-                print(f"bestmove {chosen_uci}", flush=True)
+                    emit(info_line)
+                emit(f"info string COMMENT {_ascii_clean(comment)}")
+                emit(f"bestmove {chosen_uci}", flush=True)
 
             elif cmd == "stop":
-                core.send_stop()
+                stop_event.set()
+                if core is not None:
+                    core.send_stop()
 
             elif cmd == "quit":
                 break
     finally:
-        core.close()
+        if core is not None:
+            core.close()
+        if oracle is not None and oracle is not injected_oracle:
+            oracle.close()
         tools_executor.shutdown(wait=True, cancel_futures=True)
+
+
+def main() -> None:
+    run_uci_loop()
 
 
 if __name__ == "__main__":
