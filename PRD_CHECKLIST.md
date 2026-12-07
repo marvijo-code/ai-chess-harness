@@ -325,3 +325,7 @@
 - [x] Build `engines/queen-competitor/queen_uci.py` thin zero-GPU UCI wrapper with `ServerUrl`, `ThinkingFile`, `RequestTimeoutSec`, `MaxTokens`, chronological prior FEN `history` reconstruction, `THINKING_B64`/`COMMENT` emission, and strict `bestmove 0000` on failure (PRD 102).
 - [x] Add `engines/queen-competitor/setup_queen.sh`, `engines/queen-competitor/README.md`, and Queen crown logo mapping in `tools/aichess_logos.py` and `tools/llm_tournament_viewer.py` (PRD 102).
 - [x] Add zero-GPU unit tests in `tests/test_queen_competitor.py` and validate `pytest tests/test_queen_competitor.py tests/test_ai_natural_neon_climb.py` 100% pass (Validation 102).
+- [x] Add `engines/ai-natural-neon/COACHING_PLAYBOOK.md` with structured human chess reasoning steps and an editable live coaching lessons section (PRD 207).
+- [x] Add `engines/ai-natural-neon/llm_reasoner.py` pure zero-Leela zero-Stockfish reasoning LLM player with ASCII board, objective `python-chess` facts, playbook hot-reload, strict retry + `ReasoningLLMError`, pluggable free/sub backends, and `games.jsonl` capture (PRD 207).
+- [x] Add `tools/run_human_vs_llm_match.py` interactive Human-vs-LLM relay match runner using `/ingest/human-seat`, `/ingest/state`, `/ingest/human-move`, `/ingest/thinking`, `/ingest/archive`, private `play-url.txt`, and optional post-move spectator-only Stockfish evals (PRD 207).
+- [x] Validate `tests/test_llm_reasoner.py` and a real live single-position LLM backend probe (Validation 103).
