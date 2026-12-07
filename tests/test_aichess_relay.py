@@ -464,3 +464,76 @@ def test_accounts_routes_server_paths_and_emails_never_reach_the_public(rl):
         assert secret not in served
     data = json.loads(served)
     assert data["players"][0]["memoryFolder"] == "claude" and data["players"][1]["provider"] == "uci"
+
+
+def test_human_seat_token_is_scrubbed_from_public_state(rl):
+    payload = state_payload(human_seat_token="secret-seat-tok-999")
+    payload["games"]["r1b1"]["human_seat_token"] = "secret-seat-tok-nested"
+    assert rl.ingest("/ingest/state", json.dumps(payload).encode())[0] == 200
+    _, _, body = rl.get("/api/tournament")
+    served = body.decode()
+    assert "human_seat_token" not in served
+    assert "secret-seat-tok" not in served
+
+
+def test_human_seat_and_move_roundtrip_and_guards(rl):
+    seat_tok = "seat-secret-abcdef123456"
+    # No active seat -> dummy POST /api/human-move returns 403 invalid_seat_token
+    st, _, raw = rl.request(rl.pub_port, "POST", "/api/human-move",
+                            json.dumps({"game_id": "g1", "ply": 0, "uci": "e2e4", "token": "bad"}).encode(),
+                            {"Content-Type": "application/json"})
+    assert st == 403 and json.loads(raw)["error"] == "invalid_seat_token"
+
+    # Register seat requires ingest token and stays off public port
+    seat_body = json.dumps({"game_id": "g1", "token": seat_tok, "ply": 0,
+                            "legal_moves": ["e2e4", "d2d4", "e7e8q"], "side": "white"}).encode()
+    assert rl.request(rl.pub_port, "POST", "/ingest/human-seat", seat_body, {"X-Ingest-Token": TOKEN})[0] == 404
+    assert rl.ingest("/ingest/human-seat", seat_body, token="wrong")[0] == 403
+    assert rl.ingest("/ingest/human-seat", seat_body)[0] == 200
+
+    # Poll before move requires ingest token and reports ready=False
+    assert rl.request(rl.ing_port, "GET", "/ingest/human-move?game=g1&ply=0")[0] == 403
+    assert rl.get("/ingest/human-move?game=g1&ply=0")[0] == 404
+    st, _, raw = rl.request(rl.ing_port, "GET", "/ingest/human-move?game=g1&ply=0",
+                            headers={"X-Ingest-Token": TOKEN})
+    assert st == 200 and json.loads(raw) == {"ok": True, "ready": False}
+
+    # Wrong token, stale ply, illegal move, oversized body, wrong path/method
+    def post_move(obj, method="POST", path="/api/human-move"):
+        raw_bytes = json.dumps(obj).encode() if isinstance(obj, dict) else obj
+        return rl.request(rl.pub_port, method, path, raw_bytes, {"Content-Type": "application/json"})
+
+    assert post_move({"game_id": "g1", "ply": 0, "uci": "e2e4", "token": "wrong"})[0] == 403
+    st, _, raw = post_move({"game_id": "g1", "ply": 2, "uci": "e2e4", "token": seat_tok})
+    assert st == 409 and json.loads(raw) == {"error": "stale_ply", "expected_ply": 0}
+    st, _, raw = post_move({"game_id": "g1", "ply": 0, "uci": "e2e5", "token": seat_tok})
+    assert st == 400 and json.loads(raw)["error"] == "illegal_move"
+    assert post_move(b"x" * 4097)[0] == 413
+    assert post_move({"game_id": "g1"}, path="/api/tournament")[0] == 404
+    assert post_move({"game_id": "g1"}, method="PUT")[0] == 404
+    assert rl.get("/api/human-move")[0] == 404
+
+    # Valid move succeeds, same move is idempotent, conflicting move is 409 already_moved
+    st, _, raw = post_move({"game_id": "g1", "ply": 0, "uci": "e2e4", "action": "move", "token": seat_tok})
+    assert st == 200 and json.loads(raw) == {"ok": True, "game_id": "g1", "ply": 0, "uci": "e2e4", "action": "move"}
+    st, _, raw = post_move({"game_id": "g1", "ply": 0, "uci": "e2e4", "token": seat_tok})
+    assert st == 200 and json.loads(raw)["ok"] is True
+    st, _, raw = post_move({"game_id": "g1", "ply": 0, "uci": "d2d4", "token": seat_tok})
+    assert st == 409 and json.loads(raw)["error"] == "already_moved"
+
+    # Ingest poll sees the move
+    st, _, raw = rl.request(rl.ing_port, "GET", "/ingest/human-move?game=g1&ply=0",
+                            headers={"X-Ingest-Token": TOKEN})
+    assert st == 200 and json.loads(raw) == {"ok": True, "ready": True, "uci": "e2e4", "action": "move"}
+
+    # Advance seat to ply 2 -> clears older moves, accepts resign, clear removes seat
+    assert rl.ingest("/ingest/human-seat", json.dumps({"game_id": "g1", "token": seat_tok, "ply": 2,
+                                                       "legal_moves": ["g1f3"], "side": "white"}).encode())[0] == 200
+    st, _, raw = rl.request(rl.ing_port, "GET", "/ingest/human-move?game=g1&ply=0",
+                            headers={"X-Ingest-Token": TOKEN})
+    assert st == 200 and json.loads(raw)["ready"] is False
+    st, _, raw = post_move({"game_id": "g1", "ply": 2, "uci": "", "action": "resign", "token": seat_tok})
+    assert st == 200 and json.loads(raw)["action"] == "resign"
+    assert rl.ingest("/ingest/human-seat", json.dumps({"game_id": "g1", "clear": True}).encode())[0] == 200
+    assert post_move({"game_id": "g1", "ply": 2, "uci": "", "action": "resign", "token": seat_tok})[0] == 403
+    assert not any(seat_tok in line for line in rl.logs)

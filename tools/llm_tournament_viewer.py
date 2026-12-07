@@ -150,6 +150,15 @@ body.stream .side > .card, body.stream .boards { transform-origin: top left; }
 .sq { position: relative; display: flex; align-items: center; justify-content: center; container-type: size; min-width: 0; min-height: 0; overflow: hidden; }
 .sq.l { background: var(--sq-light); } .sq.d { background: var(--sq-dark); }
 .sq.hl::after { content: ""; position: absolute; inset: 0; background: var(--hl); }
+.sq.sq-selected::after { content: ""; position: absolute; inset: 0; background: rgba(52, 199, 123, .42); z-index: 1; pointer-events: none; }
+.sq.sq-legal::before { content: ""; position: absolute; width: 28%; height: 28%; border-radius: 50%; background: rgba(18, 22, 28, .44); z-index: 2; pointer-events: none; }
+.sq.sq-legal-cap::before { content: ""; position: absolute; width: 82%; height: 82%; border-radius: 50%; border: 4px solid rgba(18, 22, 28, .46); background: transparent; box-sizing: border-box; z-index: 2; pointer-events: none; }
+.board.human-interactive .sq.sq-from, .board.human-interactive .sq.sq-legal, .board.human-interactive .sq.sq-legal-cap { cursor: pointer; }
+.board.human-interactive .sq { touch-action: none; }
+.sq.sq-dragging .pc { opacity: .3; }
+.drag-ghost { position: fixed; z-index: 9999; pointer-events: none; transform: translate(-50%, -50%); font-size: 44px; line-height: 1; font-family: "Segoe UI Symbol", "DejaVu Sans", sans-serif; filter: drop-shadow(0 4px 10px rgba(0, 0, 0, .55)); }
+.drag-ghost.w { color: #fff; text-shadow: 0 0 2px #000, 1px 1px 0 #000, -1px -1px 0 #000; }
+.drag-ghost.b { color: #111; }
 .pc { font-size: 80cqh; line-height: 1; position: relative; z-index: 1; font-family: "Segoe UI Symbol", "DejaVu Sans", sans-serif; }
 .pc.w { color: #fff; text-shadow: 0 0 1px #000, 0 0 1px #000, 0 0 2px #000, 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000; }
 .pc.b { color: #111; }
@@ -652,6 +661,25 @@ body:not(.stream) .topbracket:not([hidden]) { display: block; }
 .hosted-banner.final .dot { background: #f5b942; }
 .hosted-banner.final b { color: #ffd479; }
 .hosted-banner .hear { margin-left: 8px; padding: 2px 10px; border-radius: 999px; border: 1px solid rgba(245, 185, 66, .6); color: #ffd479; font-weight: 600; cursor: pointer; }
+/* ---- interactive human player banner & promotion picker ---- */
+.human-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 6px 0; padding: 7px 10px; border-radius: 10px; background: #141b26; border: 1px solid rgba(91, 157, 255, .35); font-size: 13px; color: var(--text); }
+.human-bar[hidden] { display: none; }
+.human-bar.your-turn { border-color: rgba(52, 199, 123, .75); background: rgba(52, 199, 123, .12); }
+.human-bar.sending { border-color: rgba(245, 185, 66, .65); background: rgba(245, 185, 66, .1); }
+.human-bar.err { border-color: rgba(255, 93, 93, .75); background: rgba(255, 93, 93, .12); }
+.human-bar .hb-msg { font-weight: 600; flex: 1 1 180px; min-width: 0; }
+.human-bar .hb-err { color: #ff8e8e; font-size: 12px; font-weight: 600; flex-basis: 100%; }
+.human-bar .hb-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.human-bar .seat-input { background: #0e1116; color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 3px 8px; font: inherit; font-size: 12px; width: 150px; }
+.linkbtn.danger { border-color: rgba(255, 93, 93, .6); color: #ff8e8e; }
+.linkbtn.danger:hover { border-color: var(--bad); background: rgba(255, 93, 93, .16); }
+.promo-pick { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: rgba(10, 12, 15, .84); border-radius: 6px; padding: 12px; }
+.promo-pick[hidden] { display: none; }
+.promo-pick .pp-title { font-size: 13px; font-weight: 700; color: var(--text); }
+.promo-pick .pp-btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.promo-pick .pp-btn { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 62px; padding: 8px 10px; border-radius: 10px; background: var(--panel-2); color: var(--text); border: 1px solid rgba(91, 157, 255, .55); cursor: pointer; font: inherit; font-size: 12px; font-weight: 600; }
+.promo-pick .pp-btn:hover { background: rgba(91, 157, 255, .2); border-color: var(--accent); }
+.promo-pick .pp-glyph { font-size: 28px; line-height: 1; font-family: "Segoe UI Symbol", "DejaVu Sans", sans-serif; }
 /* ---- local page: is this tournament published to the hosted page? ---- */
 a.chip.pub { text-decoration: none; }
 .chip.pub.live { color: var(--ok); border-color: rgba(52, 199, 123, .45); }
@@ -820,6 +848,27 @@ let selected = null;          // game id pinned by a click (replay); null = foll
 let replayPly = null;         // ply shown for the selected game (null = last)
 let focusId = null;           // game shown alone and large (#focus=<id>)
 const params = new URLSearchParams(location.search);
+const PLAY_KEY = "aichess_play_token";
+let playTokenMem = "";
+function getPlayToken() {
+  try { const v = sessionStorage.getItem(PLAY_KEY); if (v) return v; } catch (e) { /* ignore */ }
+  return playTokenMem || "";
+}
+function setPlayToken(v) {
+  const t = String(v || "").trim();
+  playTokenMem = t;
+  try { if (t) sessionStorage.setItem(PLAY_KEY, t); else sessionStorage.removeItem(PLAY_KEY); } catch (e) { /* ignore */ }
+}
+(function capturePlayToken() {
+  const tok = params.get("play");
+  if (!tok) return;
+  setPlayToken(tok);
+  params.delete("play");
+  const qs = params.toString();
+  const clean = location.pathname + (qs ? "?" + qs : "") + location.hash;
+  try { history.replaceState(null, "", clean); } catch (e) { /* ignore */ }
+})();
+function isGameLive(game) { return !!game && (game.status === "live" || game.status === "running"); }
 // An earlier tournament picked from the header list (or opened by ?id=): null = the live one. Such a state
 // carries "archived": it is loaded once, shown as it ended, with no commentary, no auto-focus and no shows.
 let archiveId = params.get("id") || null;
@@ -1256,19 +1305,27 @@ function applyUci(sq, uci) {
   b[ty][tx] = pc; b[fy][fx] = null;
   return b;
 }
-function boardHtml(squares, last, flipped) {
+function boardHtml(squares, last, flipped, humanUi) {
   const from = last ? last.slice(0, 2) : "", to = last ? last.slice(2, 4) : "";
+  const selSq = humanUi ? humanUi.selectedSq : "";
+  const legalTargets = humanUi ? humanUi.legalTargets : null;
+  const fromSquares = humanUi ? humanUi.fromSquares : null;
   let html = "";
   for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
     const y = flipped ? 7 - r : r;
     const x = flipped ? 7 - c : c;
     const name = String.fromCharCode(97 + x) + (8 - y);
     const pc = squares[y][x];
-    const cls = ((x + y) % 2 ? "d" : "l") + (name === from || name === to ? " hl" : "");
+    const target = legalTargets && legalTargets.get(name);
+    const cls = ((x + y) % 2 ? "d" : "l")
+      + (name === from || name === to ? " hl" : "")
+      + (selSq === name ? " sq-selected" : "")
+      + (fromSquares && fromSquares.has(name) ? " sq-from" : "")
+      + (target ? (target.capture ? " sq-legal sq-legal-cap" : " sq-legal") : "");
     const piece = pc ? `<span class="pc ${pc === pc.toUpperCase() ? "w" : "b"}">${GLYPH[pc.toLowerCase()]}</span>` : "";
     const coordF = r === 7 ? `<span class="coord f">${name[0]}</span>` : "";
     const coordR = c === 0 ? `<span class="coord r">${8 - y}</span>` : "";
-    html += `<div class="sq ${cls}">${piece}${coordF}${coordR}</div>`;
+    html += `<div class="sq ${cls}" data-sq="${name}">${piece}${coordF}${coordR}</div>`;
   }
   return html;
 }
@@ -1289,6 +1346,8 @@ function boardFlipKey(game) {
 }
 function defaultBoardFlipped(game) {
   if (!game) return false;
+  if (game.human_side === "black") return true;
+  if (game.human_side === "white") return false;
   return isSf19Name(game.white) && !isSf19Name(game.black);
 }
 function isBoardFlipped(game) {
@@ -1375,12 +1434,17 @@ function cardFor(id) {
   el.innerHTML = `<div class="game-head" data-focus-head></div>
     <div class="boardcol"><div class="pbar" data-part="top"></div>
       <div class="board-wrap" data-part="wrap"><div class="evalbar unknown" data-part="evalbar" title="Stockfish evaluation, White at the bottom"><div class="white" data-part="evalwhite"></div><div class="mid"></div></div><div class="board-box"><div class="board" data-part="board"></div><div class="bwin" data-part="boardwin" hidden></div></div></div>
-      <div class="pbar" data-part="bottom"></div><div class="caption" data-part="caption" style="display:none"></div><div class="lb lb-under" data-part="lbunder"></div></div>
+      <div class="human-bar" data-part="humanbar" hidden></div><div class="pbar" data-part="bottom"></div><div class="caption" data-part="caption" style="display:none"></div><div class="lb lb-under" data-part="lbunder"></div></div>
     <div class="vsplit" data-part="vsplit" role="separator" aria-orientation="vertical" aria-label="Resize the analysis panel and the board beside it" title="Drag left for a bigger board or right for a wider panel. Double-click to reset." tabindex="0"></div>
     <div class="infocol"><div class="lstrip" data-part="strip"><div data-part="striphead"></div><div class="ls-grid" data-part="stripgrid"></div></div><div class="eng-toggle" data-part="engtoggle" role="group" aria-label="Engine evaluation and thinking view"></div><div class="evalline" data-part="evalline"></div><div class="comment" data-part="comment"></div>
       <div class="comment" data-part="result" style="display:none"></div><div class="moves" data-part="moves"></div><div class="nav" data-part="nav"></div>
       <div class="thinking" data-part="thinking"><button type="button" class="think-head" data-part="thinkhead" data-think-toggle aria-expanded="false"></button><div class="think-body" data-part="thinkbody" hidden></div></div></div>
     <div class="lb lb-side" data-part="lbside"></div>`;
+  const pp = document.createElement("div");
+  pp.className = "promo-pick";
+  pp.dataset.part = "promopick";
+  pp.hidden = true;
+  el.querySelector(".board-box").appendChild(pp);
   const parts = { head: el.querySelector("[data-focus-head]") };
   el.querySelectorAll("[data-part]").forEach(n => { parts[n.dataset.part] = n; });
   if (parts.vsplit) wireSplitter(parts.vsplit);
@@ -1400,7 +1464,7 @@ function cardFor(id) {
   return c;
 }
 function updateBar(el, game, side, now, engMode) {
-  const live = game.status === "live";
+  const live = isGameLive(game);
   const name = game[side];
   const s = standingRow(name);
   const toMove = (game.fen || "").split(" ")[1] === "b" ? "black" : "white";
@@ -1774,9 +1838,168 @@ function commentHtmlForView(game, moves, ply, total, ann, engMode) {
     + (shownMove.hurried ? ` - thinking stopped at the cap` : "") : "No moves yet";
   return `<div class="who">${commentWho}</div>${esc(shownMove ? shownMove.comment : "")}`;
 }
+function isCaptureSquare(squares, fromSq, toSq) {
+  if (!squares || !fromSq || !toSq) return false;
+  const f = ch => ch.charCodeAt(0) - 97, r = ch => 8 - (+ch);
+  const fx = f(fromSq[0]), fy = r(fromSq[1]), tx = f(toSq[0]), ty = r(toSq[1]);
+  if (squares[ty] && squares[ty][tx]) return true;
+  const pc = squares[fy] && squares[fy][fx];
+  return !!(pc && pc.toLowerCase() === "p" && fx !== tx);
+}
+function humanStateFor(c, game, ply, total, squares) {
+  if (c.humanMoveGameId !== game.id) {
+    c.humanMoveGameId = game.id;
+    c.humanSelectedSq = "";
+    c.humanPromo = null;
+    c.humanResignConfirm = false;
+    c.humanError = "";
+    c.humanSubmitting = false;
+    c.humanPendingPly = undefined;
+    c.humanPendingUci = "";
+  }
+  if (c.humanPendingPly !== undefined && c.humanPendingPly !== total) {
+    c.humanSubmitting = false;
+    c.humanPendingPly = undefined;
+    c.humanPendingUci = "";
+    c.humanError = "";
+    c.humanResignConfirm = false;
+    c.humanPromo = null;
+    c.humanSelectedSq = "";
+  }
+  const humanSide = game && (game.human_side === "white" || game.human_side === "black") ? game.human_side : "";
+  const isLive = isGameLive(game) && !gameOver(game) && !isArchive();
+  const token = getPlayToken();
+  const isLivePly = ply >= total;
+  const legalMoves = Array.isArray(game && game.legal_moves) ? game.legal_moves : [];
+  const canMove = !!(humanSide && isLive && game.human_turn === true && isLivePly && token && !c.humanSubmitting && !STREAM);
+  if (!canMove) {
+    c.humanSelectedSq = "";
+    c.humanPromo = null;
+    if (!(humanSide && isLive && game.human_turn === true && isLivePly && token)) c.humanResignConfirm = false;
+    return { humanSide, isLive, token, isLivePly, legalMoves, canMove: false, selectedSq: "", fromSquares: null, legalTargets: null };
+  }
+  const fromSquares = new Set(legalMoves.map(u => String(u).slice(0, 2)));
+  if (c.humanSelectedSq && !fromSquares.has(c.humanSelectedSq)) c.humanSelectedSq = "";
+  let legalTargets = null;
+  if (c.humanSelectedSq) {
+    legalTargets = new Map();
+    for (const uci of legalMoves) {
+      if (String(uci).slice(0, 2) === c.humanSelectedSq) {
+        const toSq = String(uci).slice(2, 4);
+        if (!legalTargets.has(toSq)) legalTargets.set(toSq, { capture: isCaptureSquare(squares, c.humanSelectedSq, toSq) });
+      }
+    }
+  }
+  return { humanSide, isLive, token, isLivePly, legalMoves, canMove: true, selectedSq: c.humanSelectedSq || "", fromSquares, legalTargets };
+}
+function updateHumanUi(c, game, hs) {
+  const bar = c.parts.humanbar;
+  const pp = c.parts.promopick;
+  if (!bar || !pp) return;
+  if (!hs.humanSide || !hs.isLive || STREAM) {
+    bar.hidden = true;
+    pp.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  const sideLabel = hs.humanSide === "white" ? "White" : "Black";
+  const oppLabel = hs.humanSide === "white" ? "Black" : "White";
+  bar.classList.toggle("your-turn", hs.canMove);
+  bar.classList.toggle("sending", !!c.humanSubmitting);
+  bar.classList.toggle("err", !!c.humanError && !c.humanSubmitting);
+  if (!hs.token) {
+    setHTML(bar, c.humanSeatInputOpen
+      ? `<span class="hb-msg">Enter seat token</span><span class="hb-acts"><input type="password" class="seat-input" data-human-seat-input placeholder="Seat token" autocomplete="off"><button type="button" class="linkbtn small" data-human-seat-save>Join</button><button type="button" class="linkbtn small" data-human-seat-cancel>Cancel</button></span>`
+      : `<span class="hb-msg">Human seat (${sideLabel})</span><span class="hb-acts"><button type="button" class="linkbtn small" data-human-seat-open>Play seat</button></span>`);
+  } else if (!hs.isLivePly) {
+    setHTML(bar, `<span class="hb-msg">Viewing replay - return to live ply to move</span><span class="hb-acts"><button type="button" class="linkbtn small" data-nav="last">Jump to live</button></span>`);
+  } else if (c.humanSubmitting) {
+    setHTML(bar, `<span class="hb-msg">Move sent: ${esc(c.humanPendingUci || "resign")} - waiting for AI...</span>`);
+  } else if (game.human_turn === true) {
+    const resignActs = c.humanResignConfirm
+      ? `<button type="button" class="linkbtn small danger" data-human-resign-yes>Confirm Resign?</button><button type="button" class="linkbtn small" data-human-resign-no>Cancel</button>`
+      : `<button type="button" class="linkbtn small danger" data-human-resign>Resign</button>`;
+    const errLine = c.humanError ? `<div class="hb-err">${esc(c.humanError)}</div>` : "";
+    setHTML(bar, `<span class="hb-msg">Your turn (${sideLabel}) - click a piece to move</span><span class="hb-acts">${resignActs}</span>${errLine}`);
+  } else {
+    const errLine = c.humanError ? `<div class="hb-err">${esc(c.humanError)}</div>` : "";
+    setHTML(bar, `<span class="hb-msg">Waiting for AI (${oppLabel})...</span>${errLine}`);
+  }
+  if (hs.canMove && c.humanPromo && c.humanPromo.moves && c.humanPromo.moves.length) {
+    const labels = { q: "Queen", r: "Rook", b: "Bishop", n: "Knight" };
+    const btns = c.humanPromo.moves.map(uci => {
+      const p = String(uci).slice(4, 5).toLowerCase();
+      return `<button type="button" class="pp-btn" data-human-promo="${esc(uci)}"><span class="pp-glyph">${GLYPH[p] || p}</span><span>${labels[p] || p}</span></button>`;
+    }).join("");
+    setHTML(pp, `<div class="pp-title">Promote pawn on ${esc(c.humanPromo.to)}</div><div class="pp-btns">${btns}</div><button type="button" class="linkbtn small" data-human-promo-cancel>Cancel</button>`);
+    pp.hidden = false;
+  } else {
+    pp.hidden = true;
+  }
+}
+function legalMovesForPair(game, fromSq, toSq) {
+  const moves = Array.isArray(game && game.legal_moves) ? game.legal_moves : [];
+  return moves.filter(u => String(u).slice(0, 4) === fromSq + toSq);
+}
+function handleHumanDestination(c, game, fromSq, toSq) {
+  const matches = legalMovesForPair(game, fromSq, toSq);
+  if (!matches.length) return false;
+  if (matches.length === 1) {
+    submitHumanMove(c, game, matches[0], "move");
+    return true;
+  }
+  c.humanPromo = { from: fromSq, to: toSq, moves: matches };
+  c.humanError = "";
+  render();
+  return true;
+}
+async function submitHumanMove(c, game, uci, action) {
+  const token = getPlayToken();
+  if (!token || c.humanSubmitting) return;
+  const ply = (game.moves || []).length;
+  c.humanSubmitting = true;
+  c.humanPendingPly = ply;
+  c.humanPendingUci = action === "resign" ? "resign" : uci;
+  c.humanError = "";
+  c.humanSelectedSq = "";
+  c.humanPromo = null;
+  c.humanResignConfirm = false;
+  render();
+  try {
+    const res = await fetch(`${API_BASE}/api/human-move`, {
+      method: "POST".toString(),
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify({ game_id: game.id, ply, uci: uci || "", action: action || "move", token }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      c.humanSubmitting = false;
+      c.humanPendingPly = undefined;
+      c.humanPendingUci = "";
+      c.humanError = body && body.error ? `Move rejected: ${body.error}` : `Move failed (HTTP ${res.status})`;
+      render();
+      return;
+    }
+    await poll();
+    const latest = data && data.games && data.games[game.id];
+    if (latest && ((latest.moves || []).length > ply || latest.human_turn === false || gameOver(latest))) {
+      c.humanSubmitting = false;
+      c.humanPendingPly = undefined;
+      c.humanPendingUci = "";
+    }
+    render();
+  } catch (e) {
+    c.humanSubmitting = false;
+    c.humanPendingPly = undefined;
+    c.humanPendingUci = "";
+    c.humanError = "Network error sending move - please try again";
+    render();
+  }
+}
 function updateCard(c, game, now) {
   const p = c.parts;
-  const live = game.status === "live";
+  const live = isGameLive(game);
   const pinned = selected === game.id;
   const focused = focusId === game.id;
   const moves = game.moves || [];
@@ -1812,12 +2035,16 @@ function updateCard(c, game, now) {
   const lb = focused ? leaderboardHtml(game) : "";   // CSS shows it beside the board (wide) or under it
   setHTML(p.lbside, lb);
   setHTML(p.lbunder, lb);
-  const boardKey = `${total}|${ply}|${game.fen}|${flipped ? 1 : 0}`;
+  const pos = ply < total ? fenAt(game, ply) : { squares: fenBoard(game.fen), last: total ? moves[total - 1].uci : null };
+  const hs = humanStateFor(c, game, ply, total, pos.squares);
+  const hBoardKey = hs.canMove ? `1|${hs.selectedSq}|${hs.legalMoves.length}` : "0";
+  const boardKey = `${total}|${ply}|${game.fen}|${flipped ? 1 : 0}|${hBoardKey}`;
+  p.board.classList.toggle("human-interactive", hs.canMove);
   if (c.boardKey !== boardKey) {
     c.boardKey = boardKey;
-    const pos = ply < total ? fenAt(game, ply) : { squares: fenBoard(game.fen), last: total ? moves[total - 1].uci : null };
-    p.board.innerHTML = boardHtml(pos.squares, pos.last, flipped);
+    p.board.innerHTML = boardHtml(pos.squares, pos.last, flipped, hs.canMove ? hs : null);
   }
+  updateHumanUi(c, game, hs);
   // A finished game shows its winner in the middle of the board (until the viewer replays an earlier move).
   const won = ply >= total && gameOver(game) ? resultCard(game) : null;
   p.boardwin.hidden = !won;
@@ -1847,7 +2074,7 @@ function shownGames() {
   if (focusId) return games[focusId] ? [games[focusId]] : [];
   const rnd = (data.rounds || []).find(r => r.round === data.current_round);
   let shown = rnd ? rnd.pairings.map(p => games[p.game_id]).filter(Boolean) : [];
-  if (selected && games[selected] && !shown.some(g => g.id === selected)) shown = [games[selected]].concat(shown.filter(g => g.status === "live"));
+  if (selected && games[selected] && !shown.some(g => g.id === selected)) shown = [games[selected]].concat(shown.filter(g => isGameLive(g)));
   return shown;
 }
 function renderBoards() {
@@ -3180,9 +3407,156 @@ function wireSplitter(el) {
 }
 
 // ---- input --------------------------------------------------------------------------------
+let suppressBoardClickUntil = 0;
+document.addEventListener("pointerdown", ev => {
+  if (ev.button !== 0 && ev.pointerType === "mouse") return;
+  const sqEl = ev.target && ev.target.closest ? ev.target.closest(".board.human-interactive .sq[data-sq]") : null;
+  if (!sqEl) return;
+  const cardEl = sqEl.closest("[data-game]");
+  const game = cardEl && data && data.games && data.games[cardEl.dataset.game];
+  const c = game ? cards.get(game.id) : null;
+  if (!c || !game) return;
+  const moves = game.moves || [];
+  const total = moves.length;
+  const ply = selected === game.id && replayPly !== null ? Math.min(replayPly, total) : total;
+  const pos = ply < total ? fenAt(game, ply) : { squares: fenBoard(game.fen) };
+  const hs = humanStateFor(c, game, ply, total, pos.squares);
+  const fromSq = sqEl.dataset.sq;
+  if (!hs.canMove || !hs.fromSquares || !hs.fromSquares.has(fromSq)) return;
+  const pcEl = sqEl.querySelector(".pc");
+  if (!pcEl) return;
+  const startX = ev.clientX, startY = ev.clientY;
+  let dragging = false;
+  let ghost = null;
+  const onMove = mv => {
+    if (!dragging && Math.hypot(mv.clientX - startX, mv.clientY - startY) > 6) {
+      dragging = true;
+      c.humanSelectedSq = fromSq;
+      c.humanPromo = null;
+      c.humanError = "";
+      render();
+      const curSq = c.parts.board.querySelector(`.sq[data-sq="${fromSq}"]`);
+      if (curSq) curSq.classList.add("sq-dragging");
+      ghost = document.createElement("div");
+      ghost.className = "drag-ghost " + (pcEl.classList.contains("w") ? "w" : "b");
+      ghost.textContent = pcEl.textContent;
+      document.body.appendChild(ghost);
+    }
+    if (dragging && ghost) {
+      ghost.style.left = mv.clientX + "px";
+      ghost.style.top = mv.clientY + "px";
+    }
+  };
+  const cleanup = () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onCancel);
+    if (ghost) { ghost.remove(); ghost = null; }
+    const curSq = c.parts.board.querySelector(`.sq[data-sq="${fromSq}"]`);
+    if (curSq) curSq.classList.remove("sq-dragging");
+  };
+  const onCancel = () => cleanup();
+  const onUp = up => {
+    const wasDragging = dragging;
+    cleanup();
+    if (!wasDragging) return;
+    suppressBoardClickUntil = Date.now() + 250;
+    const under = document.elementFromPoint(up.clientX, up.clientY);
+    const targetEl = under && under.closest ? under.closest(".sq[data-sq]") : null;
+    if (!targetEl || !c.parts.board.contains(targetEl)) return;
+    const toSq = targetEl.dataset.sq;
+    if (toSq && toSq !== fromSq) handleHumanDestination(c, game, fromSq, toSq);
+  };
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onCancel);
+});
 document.addEventListener("click", ev => {
   unlockAudio();
   if (needGesture) { needGesture = false; playNextClip(); }
+  if (ev.target.closest("[data-human-seat-open]")) {
+    const card = ev.target.closest("[data-game]");
+    const c = card && cards.get(card.dataset.game);
+    if (c) { c.humanSeatInputOpen = true; render(); const inp = c.parts.humanbar.querySelector("[data-human-seat-input]"); if (inp) inp.focus(); }
+    return;
+  }
+  if (ev.target.closest("[data-human-seat-cancel]")) {
+    const card = ev.target.closest("[data-game]");
+    const c = card && cards.get(card.dataset.game);
+    if (c) { c.humanSeatInputOpen = false; render(); }
+    return;
+  }
+  if (ev.target.closest("[data-human-seat-save]")) {
+    const card = ev.target.closest("[data-game]");
+    const c = card && cards.get(card.dataset.game);
+    if (c) {
+      const inp = c.parts.humanbar.querySelector("[data-human-seat-input]");
+      if (inp && inp.value.trim()) { setPlayToken(inp.value); c.humanSeatInputOpen = false; c.humanError = ""; render(); }
+    }
+    return;
+  }
+  if (ev.target.closest("[data-human-resign]")) {
+    const card = ev.target.closest("[data-game]");
+    const c = card && cards.get(card.dataset.game);
+    if (c) { c.humanResignConfirm = true; render(); }
+    return;
+  }
+  if (ev.target.closest("[data-human-resign-no]")) {
+    const card = ev.target.closest("[data-game]");
+    const c = card && cards.get(card.dataset.game);
+    if (c) { c.humanResignConfirm = false; render(); }
+    return;
+  }
+  if (ev.target.closest("[data-human-resign-yes]")) {
+    const card = ev.target.closest("[data-game]");
+    const game = card && data && data.games && data.games[card.dataset.game];
+    const c = game ? cards.get(game.id) : null;
+    if (c && game) submitHumanMove(c, game, "", "resign");
+    return;
+  }
+  const promoBtn = ev.target.closest("[data-human-promo]");
+  if (promoBtn) {
+    const card = promoBtn.closest("[data-game]");
+    const game = card && data && data.games && data.games[card.dataset.game];
+    const c = game ? cards.get(game.id) : null;
+    if (c && game) submitHumanMove(c, game, promoBtn.dataset.humanPromo, "move");
+    return;
+  }
+  if (ev.target.closest("[data-human-promo-cancel]")) {
+    const card = ev.target.closest("[data-game]");
+    const c = card && cards.get(card.dataset.game);
+    if (c) { c.humanPromo = null; c.humanSelectedSq = ""; render(); }
+    return;
+  }
+  const sqEl = ev.target.closest(".board.human-interactive .sq[data-sq]");
+  if (sqEl) {
+    if (Date.now() < suppressBoardClickUntil) return;
+    const card = sqEl.closest("[data-game]");
+    const game = card && data && data.games && data.games[card.dataset.game];
+    const c = game ? cards.get(game.id) : null;
+    if (c && game) {
+      const moves = game.moves || [];
+      const total = moves.length;
+      const ply = selected === game.id && replayPly !== null ? Math.min(replayPly, total) : total;
+      const pos = ply < total ? fenAt(game, ply) : { squares: fenBoard(game.fen) };
+      const hs = humanStateFor(c, game, ply, total, pos.squares);
+      if (hs.canMove) {
+        const sqName = sqEl.dataset.sq;
+        if (c.humanSelectedSq) {
+          if (sqName === c.humanSelectedSq) { c.humanSelectedSq = ""; c.humanPromo = null; render(); return; }
+          if (handleHumanDestination(c, game, c.humanSelectedSq, sqName)) return;
+        }
+        if (hs.fromSquares && hs.fromSquares.has(sqName)) {
+          c.humanSelectedSq = sqName;
+          c.humanPromo = null;
+          c.humanError = "";
+          render();
+          return;
+        }
+        if (c.humanSelectedSq) { c.humanSelectedSq = ""; c.humanPromo = null; render(); return; }
+      }
+    }
+  }
   if (ev.target.closest("[data-intro]")) { hideIntro(); return; }
   if (ev.target.closest("[data-rcard]")) { hideRoundCard(); return; }
   if (ev.target.closest("[data-close-champion]")) { hideChampion(); return; }
@@ -4408,6 +4782,10 @@ class Handler(BaseHTTPRequestHandler):
     analyzer: Analyzer | None = None
     annotator: Annotator | None = None
     commentator = None
+    human_move_handler = None
+    human_lock = threading.Lock()
+    human_seats: dict = {}
+    human_moves: dict = {}
 
     @classmethod
     def current_state(cls) -> Path | None:
@@ -4432,8 +4810,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         url = urlparse(self.path)
-        length = int(self.headers.get("Content-Length") or 0)
-        if length:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if url.path == "/api/human-move":
+            if length < 0:
+                self._json({"error": "Content-Length required"}, 411)
+                return
+            if length > 4096:
+                self._json({"error": "body too large"}, 413)
+                return
+            raw = self.rfile.read(length) if length else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._json({"error": "invalid_json"}, 400)
+                return
+            if not isinstance(payload, dict):
+                self._json({"error": "invalid_json"}, 400)
+                return
+            if self.human_move_handler is not None:
+                code, resp = self.human_move_handler(payload)
+                self._json(resp, code)
+                return
+            self._handle_local_human_move(payload)
+            return
+        if length > 0:
             self.rfile.read(min(length, 65536))
         if url.path == "/api/commentary/focus":
             self._commentary_focus(url)
@@ -4451,6 +4854,50 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"enabled": True, "tour": on})
         else:
             self._send(404, b"not found", "text/plain")
+
+    def _handle_local_human_move(self, rec: dict) -> None:
+        import hmac as _hmac
+        game_id = rec.get("game_id")
+        token = rec.get("token")
+        action = "move" if rec.get("action") is None else rec.get("action")
+        uci = rec.get("uci")
+        ply = rec.get("ply")
+        with self.human_lock:
+            seat = self.human_seats.get(game_id) if isinstance(game_id, str) else None
+            expected_tok = seat["token"] if seat is not None else ""
+            tok_ok = isinstance(token, str) and len(token) > 0 and _hmac.compare_digest(token, expected_tok)
+            if seat is None or not tok_ok:
+                self._json({"error": "invalid_seat_token"}, 403)
+                return
+            if action not in ("move", "resign"):
+                self._json({"error": "invalid_action"}, 400)
+                return
+            if isinstance(ply, bool) or ply is None:
+                self._json({"error": "invalid_ply"}, 400)
+                return
+            try:
+                ply_int = int(ply)
+            except (TypeError, ValueError):
+                self._json({"error": "invalid_ply"}, 400)
+                return
+            if ply_int != int(seat["ply"]):
+                self._json({"error": "stale_ply", "expected_ply": seat["ply"]}, 409)
+                return
+            if action == "move":
+                if not isinstance(uci, str) or uci not in seat["legal_moves"]:
+                    self._json({"error": "illegal_move"}, 400)
+                    return
+            else:
+                uci = str(uci or "")
+            existing = self.human_moves.get((game_id, ply_int))
+            if existing is not None:
+                if existing["action"] == action and (action == "resign" or existing["uci"] == uci):
+                    self._json({"ok": True, "game_id": game_id, "ply": ply_int, "uci": uci, "action": action}, 200)
+                    return
+                self._json({"error": "already_moved"}, 409)
+                return
+            self.human_moves[(game_id, ply_int)] = {"uci": uci, "action": action}
+            self._json({"ok": True, "game_id": game_id, "ply": ply_int, "uci": uci, "action": action}, 200)
 
     def _commentary_focus(self, url) -> None:
         game = (parse_qs(url.query).get("game") or [""])[0]

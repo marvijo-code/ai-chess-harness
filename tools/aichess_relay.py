@@ -48,7 +48,9 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 CLIP_NAME = re.compile(r"clip-\d{1,9}\.wav")
 SAFE_ID = re.compile(r"[A-Za-z0-9-]{1,80}")
+SAFE_GAME_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 MAX_BODY = 12 * 1024 * 1024          # any ingest body
+MAX_HUMAN_MOVE_BODY = 4096           # public POST /api/human-move cap
 MAX_WAV = 4 * 1024 * 1024            # one clip
 MAX_STATE_JSON = 64 * 1024 * 1024    # decompressed state (gzip bomb guard)
 CLIPS_DISK_CAP = 400 * 1024 * 1024   # oldest WAVs are pruned beyond this
@@ -90,7 +92,7 @@ def strip_key(obj, key: str):
     return obj
 
 
-PRIVATE_KEYS = ("pgn_path", "route", "toolsDir")   # route names the paid account behind a player
+PRIVATE_KEYS = ("pgn_path", "route", "toolsDir", "human_seat_token")   # private fields stripped before serving public state
 PRIVATE_PLAYER_KEYS = ("path",)                      # server file paths in a player's engine config
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
@@ -215,6 +217,8 @@ class Store:
         self.version = "relay"
         self.archive: dict[str, dict] = {}  # tournament id -> summary
         self.memory: bytes | None = None    # the /api/memory JSON body
+        self.human_seats: dict[str, dict] = {}          # game_id -> {token, ply, legal_moves, side, updated_ms}
+        self.human_moves: dict[tuple[str, int], dict] = {}  # (game_id, ply) -> {uci, action, received_ms}
         (self.dir / "clips").mkdir(parents=True, exist_ok=True)
         (self.dir / "thinking").mkdir(parents=True, exist_ok=True)
         (self.dir / "archive").mkdir(parents=True, exist_ok=True)
@@ -451,6 +455,95 @@ class Store:
     def memory_response(self) -> bytes:
         return self.memory or b'{"players":[]}'
 
+    # ----- human player seat and moves
+
+    def set_human_seat(self, rec) -> dict:
+        if not isinstance(rec, dict):
+            raise ValueError("human seat must be a JSON object")
+        game_id = rec.get("game_id")
+        if not isinstance(game_id, str) or not SAFE_GAME_ID.fullmatch(game_id):
+            raise ValueError("bad game_id")
+        if rec.get("clear"):
+            with self.lock:
+                self.human_seats.pop(game_id, None)
+                for key in [k for k in self.human_moves if k[0] == game_id]:
+                    del self.human_moves[key]
+            return {"ok": True}
+        token = rec.get("token")
+        if not isinstance(token, str) or not (1 <= len(token) <= 256):
+            raise ValueError("bad token")
+        ply = rec.get("ply")
+        if not isinstance(ply, int) or isinstance(ply, bool) or ply < 0:
+            raise ValueError("bad ply")
+        legal_moves = rec.get("legal_moves")
+        if not isinstance(legal_moves, list) or not all(isinstance(m, str) and 4 <= len(m) <= 6 for m in legal_moves):
+            raise ValueError("bad legal_moves")
+        side = rec.get("side")
+        if side not in ("white", "black"):
+            raise ValueError("bad side")
+        now_ms = int(self.clock() * 1000)
+        with self.lock:
+            prev = self.human_seats.get(game_id)
+            reset_all = prev is not None and (prev["token"] != token or ply < prev["ply"])
+            self.human_seats[game_id] = {
+                "token": token,
+                "ply": ply,
+                "legal_moves": set(legal_moves),
+                "side": side,
+                "updated_ms": now_ms,
+            }
+            for key in [k for k in self.human_moves if k[0] == game_id and (reset_all or k[1] < ply)]:
+                del self.human_moves[key]
+        return {"ok": True}
+
+    def get_human_move(self, game_id: str, ply: int) -> dict:
+        with self.lock:
+            rec = self.human_moves.get((game_id, ply))
+        if rec is None:
+            return {"ok": True, "ready": False}
+        return {"ok": True, "ready": True, "uci": rec["uci"], "action": rec["action"]}
+
+    def submit_human_move(self, rec) -> tuple[int, dict]:
+        if not isinstance(rec, dict):
+            return 400, {"error": "invalid_json"}
+        game_id = rec.get("game_id")
+        token = rec.get("token")
+        action = "move" if rec.get("action") is None else rec.get("action")
+        uci = rec.get("uci")
+        ply = rec.get("ply")
+        with self.lock:
+            seat = self.human_seats.get(game_id) if isinstance(game_id, str) else None
+            expected_tok = seat["token"] if seat is not None else ""
+            tok_ok = isinstance(token, str) and len(token) > 0 and hmac.compare_digest(token, expected_tok)
+            if seat is None or not tok_ok:
+                return 403, {"error": "invalid_seat_token"}
+            if action not in ("move", "resign"):
+                return 400, {"error": "invalid_action"}
+            if isinstance(ply, bool) or ply is None:
+                return 400, {"error": "invalid_ply"}
+            try:
+                ply_int = int(ply)
+            except (TypeError, ValueError):
+                return 400, {"error": "invalid_ply"}
+            if ply_int != int(seat["ply"]):
+                return 409, {"error": "stale_ply", "expected_ply": seat["ply"]}
+            if action == "move":
+                if not isinstance(uci, str) or uci not in seat["legal_moves"]:
+                    return 400, {"error": "illegal_move"}
+            else:
+                uci = str(uci or "")
+            existing = self.human_moves.get((game_id, ply_int))
+            if existing is not None:
+                if existing["action"] == action and (action == "resign" or existing["uci"] == uci):
+                    return 200, {"ok": True, "game_id": game_id, "ply": ply_int, "uci": uci, "action": action}
+                return 409, {"error": "already_moved"}
+            self.human_moves[(game_id, ply_int)] = {
+                "uci": uci,
+                "action": action,
+                "received_ms": int(self.clock() * 1000),
+            }
+            return 200, {"ok": True, "game_id": game_id, "ply": ply_int, "uci": uci, "action": action}
+
     # ----- clips
 
     def ingest_clip_audio(self, name: str, data: bytes) -> dict:
@@ -685,11 +778,37 @@ class PublicHandler(BaseHandler):
 
     do_HEAD = do_GET
 
-    def do_POST(self) -> None:  # noqa: N802
+    def _reject_method(self) -> None:
         self.close_connection = True
         self._not_found()
 
-    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_POST
+    def do_POST(self) -> None:  # noqa: N802
+        url = urlparse(self.path)
+        if url.path != "/api/human-move":
+            self._reject_method()
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or -1)
+        except ValueError:
+            length = -1
+        if length < 0:
+            self.close_connection = True
+            self._json({"error": "Content-Length required"}, 411)
+            return
+        if length > MAX_HUMAN_MOVE_BODY:
+            self.close_connection = True
+            self._json({"error": "body too large"}, 413)
+            return
+        body = self.rfile.read(length)
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._json({"error": "invalid_json"}, 400)
+            return
+        code, resp = self.store.submit_human_move(payload)
+        self._json(resp, code)
+
+    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _reject_method
 
     def _route(self) -> None:
         url = urlparse(self.path)
@@ -761,19 +880,40 @@ class PublicHandler(BaseHandler):
 class IngestHandler(BaseHandler):
     token: bytes = b""
 
+    def _authorized(self) -> bool:
+        given = (self.headers.get("X-Ingest-Token") or "").encode("utf-8")
+        return bool(self.token) and hmac.compare_digest(given, self.token)
+
     def do_GET(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path
+        url = urlparse(self.path)
+        path = url.path
         if path == "/healthz":
             self._json(self.store.health())
         elif path == "/ingest/archive-index":
             self._json(self.store.archive_index())
+        elif path == "/ingest/human-move":
+            if not self._authorized():
+                self.close_connection = True
+                self._json({"error": "bad token"}, 403)
+                self.log(f"ingest {path} refused: bad token")
+                return
+            query = parse_qs(url.query)
+            game = (query.get("game") or [""])[0]
+            ply_raw = (query.get("ply") or [""])[0]
+            try:
+                ply = int(ply_raw)
+            except ValueError:
+                ply = -1
+            if not SAFE_GAME_ID.fullmatch(game) or ply < 0:
+                self._json({"error": "bad game or ply"}, 400)
+                return
+            self._json(self.store.get_human_move(game, ply))
         else:
             self._not_found()
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
-        given = (self.headers.get("X-Ingest-Token") or "").encode("utf-8")
-        if not self.token or not hmac.compare_digest(given, self.token):
+        if not self._authorized():
             self.close_connection = True
             self._json({"error": "bad token"}, 403)
             self.log(f"ingest {path} refused: bad token")
@@ -811,6 +951,8 @@ class IngestHandler(BaseHandler):
                 result = store.ingest_archive(body)
             elif path == "/ingest/memory":
                 result = store.ingest_memory(body)
+            elif path == "/ingest/human-seat":
+                result = store.set_human_seat(json.loads(self._plain(body)))
             else:
                 self._not_found()
                 return
