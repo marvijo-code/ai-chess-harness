@@ -304,3 +304,5 @@
 - [x] Focused tool, gate, facts and series tests green: 82 passed, 1 skipped (Validation 94).
 - [x] Tool gate refuses only on reasons that say material is lost or mate; contract text updated (PRD 199).
 - [x] Focused gate and tool tests green: 54 passed; v8 game replay keeps the 4 real refusals and drops the 2 false ones (Validation 95).
+- [x] Add `docker/chess-runner/Dockerfile` (multi-stage `lc0` `v0.32.1`, `sf_19`, `LD2.pb.gz`, `/opt/chess/venv` with CPU `torch` + `maia2` `rapid` & `blitz` pre-cached) and `.github/workflows/chess-runner-image.yml` to smoke-test and push `ghcr.io/marvijo-code/ai-chess-runner:latest` (PRD 200).
+- [ ] Validate `tests/test_chess_runner_docker.py` and confirm the GitHub Actions GHCR build + smoke test + push passes green (Validation 96).
