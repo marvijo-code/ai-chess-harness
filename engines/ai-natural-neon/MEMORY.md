@@ -7,3 +7,57 @@ Core first-principles human thinking standards for ai_natural_neon:
 - In winning positions (+0.8 pawns or more), refuse needless threefold repetitions and actively trade pieces while keeping pawns.
 - Push passed pawns supported by king and rooks in the endgame, and centralize the king as soon as queens come off.
 - Never return an illegal move or fallback move; trust verified concrete variations and verification tool gates.
+
+## Recent Mistake Patterns
+- [D4 king_exposure] Pushed castled king pawn shield (h3) with queens still on the board.
+- [D4 hung_piece] Eval dropped by 316cp after Rc7.
+- [D4 hung_piece] Hung rook on e7 for ~180cp net loss after Rxe7.
+- [D4 tactical_fork_pin] Walked into opponent queen to b4 forks loose queen on a4 and loose rook on e7 after Kh1.
+- [D4 opening_development_lag] Moved bishop multiple times in opening (Bb4) while lagging development.
+- [D4 tactical_fork_pin] Walked into opponent knight to e7 forks bishop on c8 and king on g8 after Rxd8.
+- [D4 hung_piece] Hung pawn on c6 for ~100cp net loss after Kf8.
+- [D4 hung_piece] Hung pawn on e3 for ~100cp net loss after Ra4.
+- [D4 hung_piece] Hung pawn on c3 for ~100cp net loss after Raa7.
+- [D5 hung_piece] Hung rook on d1 for ~200cp net loss after Rxd1+.
+- [D5 hung_piece] Hung pawn on a6 for ~100cp net loss after Kc1.
+- [D5 tactical_fork_pin] Walked into pinned bishop on h7 against king after Bh7.
+- [D5 endgame_conversion_stall] Drew (insufficient material) after holding +900cp advantage with winning material.
+- [D5 hung_piece] Hung knight on c6 for ~200cp net loss after e4.
+- [D5 tactical_fork_pin] Walked into pinned queen on e7 against king after exf3.
+- [D5 opening_development_lag] Moved bishop multiple times in opening (Bf6) while lagging development.
+- [D5 hung_piece] Eval dropped by 593cp after Bxc3+.
+- [D5 tactical_fork_pin] Walked into opponent knight to b3 forks king on c1 and rook on d4 after Rd4.
+- [D5 hung_piece] Hung pawn on a6 for ~100cp net loss after Rf1.
+- [D5 tactical_fork_pin] Walked into pinned bishop on f2 against king after Rf1.
+- [D5 hung_piece] Hung pawn on d5 for ~100cp net loss after h6.
+- [D6 tactical_fork_pin] Walked into opponent pawn to b5 forks queen on a4 and bishop on c4 after Ba3.
+- [D6 opening_development_lag] Moved queen multiple times in opening (Qb3) while lagging development.
+- [D6 tactical_fork_pin] Walked into opponent knight to a5 forks queen on b3 and bishop on c4 after Rae1.
+- [D6 king_exposure] Pushed castled king pawn shield (g3) with queens still on the board.
+- [D6 opening_development_lag] Moved bishop multiple times in opening (Bb6) while lagging development.
+- [D6 king_exposure] Pushed castled king pawn shield (f6) with queens still on the board.
+- [D6 hung_piece] Eval dropped by 200cp after a5.
+- [D6 hung_piece] Eval dropped by 218cp after Kh8.
+- [D6 opening_development_lag] Moved knight multiple times in opening (Nf3) while lagging development.
+- [D6 hung_piece] Hung pawn on b2 for ~100cp net loss after Kd2.
+- [D6 tactical_fork_pin] Walked into pinned bishop on b3 against king after Ra7.
+- [D6 hung_piece] Hung rook on c6 for ~180cp net loss after Rxc6+.
+- [D6 opening_development_lag] Moved queen multiple times in opening (Qf4) while lagging development.
+- [D6 hung_piece] Hung pawn on e6 for ~100cp net loss after e6.
+- [D6 hung_piece] Hung pawn on e6 for ~100cp net loss after Bf4.
+- [D6 tactical_fork_pin] Walked into opponent queen to d6 forks loose bishop on f4 and loose queen on c6 after Qxc6.
+- [D6 tactical_fork_pin] Walked into pinned knight on c6 against king after d5.
+- [D6 hung_piece] Eval dropped by 238cp after Nh8.
+- [D6 hung_piece] Eval dropped by 343cp after Re8.
+- [D6 opening_development_lag] Moved bishop multiple times in opening (Be5) while lagging development.
+- [D6 tactical_fork_pin] Walked into opponent queen to d6 forks loose bishop on e5 and loose bishop on e6 after Bxe6.
+- [D6 king_exposure] Pushed castled king pawn shield (h3) with queens still on the board.
+- [D6 hung_piece] Hung pawn on f4 for ~100cp net loss after Kh3.
+- [D7 opening_development_lag] Moved bishop multiple times in opening (Bh4) while lagging development.
+- [D7 hung_piece] Hung rook on d3 for ~180cp net loss after Be2.
+- [D7 hung_piece] Hung pawn on g5 for ~100cp net loss after Bc2.
+- [D7 hung_piece] Hung knight on e3 for ~300cp net loss after Ra2.
+- [D7 tactical_fork_pin] Walked into pinned queen on e7 against king after cxd5.
+- [D7 tactical_fork_pin] Walked into pinned bishop on e6 against king after c5.
+- [D7 tactical_fork_pin] Walked into pinned bishop on e6 against king after g6.
+- [D7 tactical_fork_pin] Walked into pinned bishop on e6 against king after dxc4.
