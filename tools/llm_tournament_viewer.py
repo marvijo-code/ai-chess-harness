@@ -154,7 +154,7 @@ body.stream .side > .card, body.stream .boards { transform-origin: top left; }
 .sq.sq-legal::before { content: ""; position: absolute; width: 28%; height: 28%; border-radius: 50%; background: rgba(18, 22, 28, .44); z-index: 2; pointer-events: none; }
 .sq.sq-legal-cap::before { content: ""; position: absolute; width: 82%; height: 82%; border-radius: 50%; border: 4px solid rgba(18, 22, 28, .46); background: transparent; box-sizing: border-box; z-index: 2; pointer-events: none; }
 .board.human-interactive .sq.sq-from, .board.human-interactive .sq.sq-legal, .board.human-interactive .sq.sq-legal-cap { cursor: pointer; }
-.board.human-interactive .sq { touch-action: none; }
+.board.human-interactive, .board.human-interactive .sq, .board.human-interactive .pc { user-select: none; -webkit-user-select: none; -webkit-user-drag: none; touch-action: none; }
 .sq.sq-dragging .pc { opacity: .3; }
 .drag-ghost { position: fixed; z-index: 9999; pointer-events: none; transform: translate(-50%, -50%); font-size: 44px; line-height: 1; font-family: "Segoe UI Symbol", "DejaVu Sans", sans-serif; filter: drop-shadow(0 4px 10px rgba(0, 0, 0, .55)); }
 .drag-ghost.w { color: #fff; text-shadow: 0 0 2px #000, 1px 1px 0 #000, -1px -1px 0 #000; }
@@ -1856,15 +1856,20 @@ function humanStateFor(c, game, ply, total, squares) {
     c.humanSubmitting = false;
     c.humanPendingPly = undefined;
     c.humanPendingUci = "";
+    c.humanOptimisticMove = null;
   }
   if (c.humanPendingPly !== undefined && c.humanPendingPly !== total) {
     c.humanSubmitting = false;
     c.humanPendingPly = undefined;
     c.humanPendingUci = "";
+    c.humanOptimisticMove = null;
     c.humanError = "";
     c.humanResignConfirm = false;
     c.humanPromo = null;
     c.humanSelectedSq = "";
+  }
+  if (c.humanOptimisticMove && (total > c.humanOptimisticMove.ply || gameOver(game))) {
+    c.humanOptimisticMove = null;
   }
   const humanSide = game && (game.human_side === "white" || game.human_side === "black") ? game.human_side : "";
   const isLive = isGameLive(game) && !gameOver(game) && !isArchive();
@@ -1960,6 +1965,7 @@ async function submitHumanMove(c, game, uci, action) {
   c.humanSubmitting = true;
   c.humanPendingPly = ply;
   c.humanPendingUci = action === "resign" ? "resign" : uci;
+  c.humanOptimisticMove = action === "move" && uci ? { ply, uci } : null;
   c.humanError = "";
   c.humanSelectedSq = "";
   c.humanPromo = null;
@@ -1977,22 +1983,29 @@ async function submitHumanMove(c, game, uci, action) {
       c.humanSubmitting = false;
       c.humanPendingPly = undefined;
       c.humanPendingUci = "";
+      c.humanOptimisticMove = null;
       c.humanError = body && body.error ? `Move rejected: ${body.error}` : `Move failed (HTTP ${res.status})`;
       render();
       return;
     }
-    await poll();
-    const latest = data && data.games && data.games[game.id];
-    if (latest && ((latest.moves || []).length > ply || latest.human_turn === false || gameOver(latest))) {
-      c.humanSubmitting = false;
-      c.humanPendingPly = undefined;
-      c.humanPendingUci = "";
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await poll();
+      const latest = data && data.games && data.games[game.id];
+      if (latest && ((latest.moves || []).length > ply || latest.human_turn === false || gameOver(latest))) {
+        c.humanSubmitting = false;
+        c.humanPendingPly = undefined;
+        c.humanPendingUci = "";
+        if ((latest.moves || []).length > ply || gameOver(latest)) c.humanOptimisticMove = null;
+        break;
+      }
+      await new Promise(r => setTimeout(r, 250));
     }
     render();
   } catch (e) {
     c.humanSubmitting = false;
     c.humanPendingPly = undefined;
     c.humanPendingUci = "";
+    c.humanOptimisticMove = null;
     c.humanError = "Network error sending move - please try again";
     render();
   }
@@ -2035,10 +2048,14 @@ function updateCard(c, game, now) {
   const lb = focused ? leaderboardHtml(game) : "";   // CSS shows it beside the board (wide) or under it
   setHTML(p.lbside, lb);
   setHTML(p.lbunder, lb);
-  const pos = ply < total ? fenAt(game, ply) : { squares: fenBoard(game.fen), last: total ? moves[total - 1].uci : null };
+  let pos = ply < total ? fenAt(game, ply) : { squares: fenBoard(game.fen), last: total ? moves[total - 1].uci : null };
+  if (c.humanOptimisticMove && ply >= total && total === c.humanOptimisticMove.ply && !gameOver(game)) {
+    pos = { squares: applyUci(pos.squares, c.humanOptimisticMove.uci), last: c.humanOptimisticMove.uci.slice(0, 4) };
+  }
   const hs = humanStateFor(c, game, ply, total, pos.squares);
+  const optKey = c.humanOptimisticMove ? c.humanOptimisticMove.uci : "";
   const hBoardKey = hs.canMove ? `1|${hs.selectedSq}|${hs.legalMoves.length}` : "0";
-  const boardKey = `${total}|${ply}|${game.fen}|${flipped ? 1 : 0}|${hBoardKey}`;
+  const boardKey = `${total}|${ply}|${game.fen}|${flipped ? 1 : 0}|${hBoardKey}|${optKey}`;
   p.board.classList.toggle("human-interactive", hs.canMove);
   if (c.boardKey !== boardKey) {
     c.boardKey = boardKey;
@@ -3408,6 +3425,9 @@ function wireSplitter(el) {
 
 // ---- input --------------------------------------------------------------------------------
 let suppressBoardClickUntil = 0;
+document.addEventListener("dragstart", ev => {
+  if (ev.target && ev.target.closest && ev.target.closest(".board.human-interactive")) ev.preventDefault();
+});
 document.addEventListener("pointerdown", ev => {
   if (ev.button !== 0 && ev.pointerType === "mouse") return;
   const sqEl = ev.target && ev.target.closest ? ev.target.closest(".board.human-interactive .sq[data-sq]") : null;
@@ -3425,11 +3445,12 @@ document.addEventListener("pointerdown", ev => {
   if (!hs.canMove || !hs.fromSquares || !hs.fromSquares.has(fromSq)) return;
   const pcEl = sqEl.querySelector(".pc");
   if (!pcEl) return;
+  ev.preventDefault();
   const startX = ev.clientX, startY = ev.clientY;
   let dragging = false;
   let ghost = null;
   const onMove = mv => {
-    if (!dragging && Math.hypot(mv.clientX - startX, mv.clientY - startY) > 6) {
+    if (!dragging && Math.hypot(mv.clientX - startX, mv.clientY - startY) > 4) {
       dragging = true;
       c.humanSelectedSq = fromSq;
       c.humanPromo = null;
@@ -3933,8 +3954,15 @@ async function poll() {
   try { const ro = new ResizeObserver(set); ro.observe(hdr); ro.observe(tick); ro.observe(arch); if (ban) ro.observe(ban); if (top) ro.observe(top); } catch (e) { window.addEventListener("resize", set); }
   set();
 })();
-poll();
-setInterval(poll, HOSTED ? 2000 : 1000);
+function hasLiveHumanGame() {
+  if (isArchive() || !data || !data.games) return false;
+  return Object.values(data.games).some(g => g && isGameLive(g) && !gameOver(g) && (g.human_side === "white" || g.human_side === "black"));
+}
+async function pollLoop() {
+  await poll();
+  setTimeout(pollLoop, (!HOSTED || hasLiveHumanGame()) ? 1000 : 2000);
+}
+pollLoop();
 setInterval(render, 500);   // clocks tick between polls; unchanged parts are not touched
 setInterval(autoTick, 500);   // the dwell limits hold to half a second, also when a poll is slow
 if (HOSTED) setInterval(renderBanner, 1000);   // the age grows between answers, also with no data at all
