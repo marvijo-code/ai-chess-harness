@@ -47,6 +47,37 @@ def iso_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def compute_depth_movetime_ms(
+    base_movetime_ms: int,
+    depth: int,
+    *,
+    start_depth: int = 4,
+    step_ms: int = 0,
+    cap_ms: int = 10000,
+) -> int:
+    """Compute depth-scaled movetime in ms, capped sensibly for higher depths."""
+    base = max(1, int(base_movetime_ms))
+    if step_ms <= 0:
+        return base
+    delta_depths = max(0, int(depth) - int(start_depth))
+    effective_cap = max(base, int(cap_ms))
+    return min(effective_cap, base + delta_depths * int(step_ms))
+
+
+def _append_climb_log(climb_dir: Path, event: str, **fields: object) -> None:
+    """Append a structured milestone line to climb.log and flush immediately."""
+    climb_dir.mkdir(parents=True, exist_ok=True)
+    log_path = climb_dir / "climb.log"
+    parts = [f"[{iso_now()}]", event]
+    for k, v in fields.items():
+        val_str = str(v).replace("\n", " ").strip()
+        parts.append(f"{k}={val_str}")
+    line = " ".join(parts) + "\n"
+    with log_path.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(line)
+        fh.flush()
+
+
 def evaluate_bo3_match(wins: int, draws: int, losses: int) -> str:
     """Evaluate Best-of-3 No-Loss match status.
 
@@ -403,6 +434,9 @@ def run_bo3_match(
         "config": {
             "timeControlMs": init_clock,
             "incrementMs": inc_ms,
+            "maxAttempts": 1,
+            "startElo": 1500,
+            "eloK": 32,
             "rounds": 3,
             "forever": {"memoryRepo": str(memory_repo.resolve())},
         },
@@ -426,6 +460,15 @@ def run_bo3_match(
     reflections: list[dict] = []
 
     try:
+        _append_climb_log(
+            climb_dir,
+            "attempt_start",
+            depth=depth,
+            attempt=attempt,
+            match_number=match_number,
+            movetime_ms=movetime_ms,
+            slug=slug,
+        )
         neon_first_white = (attempt % 2 == 1)
         for game_idx in range(1, 4):
             gid = f"r{game_idx}b1"
@@ -458,6 +501,16 @@ def run_bo3_match(
             }
             state["games"][gid] = game_dict
             _save_state(live_dir, state_path, state)
+            _append_climb_log(
+                climb_dir,
+                "game_start",
+                depth=depth,
+                attempt=attempt,
+                game_id=gid,
+                round=game_idx,
+                white=white_name,
+                black=black_name,
+            )
 
             neon.new_game()
             sf.new_game()
@@ -559,6 +612,18 @@ def run_bo3_match(
 
             state["ladder"]["players"][NEON_NAME]["streak"] = wins
             _save_state(live_dir, state_path, state)
+            _append_climb_log(
+                climb_dir,
+                "game_finish",
+                depth=depth,
+                attempt=attempt,
+                game_id=gid,
+                result=res,
+                termination=game_dict["termination"],
+                wins=wins,
+                draws=draws,
+                losses=losses,
+            )
 
             pgn_str = _game_to_pgn(game_dict, title)
             pgn_chunks.append(pgn_str)
@@ -601,6 +666,17 @@ def run_bo3_match(
         matches_dir.mkdir(parents=True, exist_ok=True)
         match_pgn_path = matches_dir / f"{slug}.pgn"
         match_pgn_path.write_text("\n\n".join(pgn_chunks) + "\n", encoding="utf-8")
+        _append_climb_log(
+            climb_dir,
+            "attempt_finish",
+            depth=depth,
+            attempt=attempt,
+            gate=gate_status,
+            wins=wins,
+            draws=draws,
+            losses=losses,
+            slug=slug,
+        )
 
         return {
             "slug": slug,
@@ -638,6 +714,19 @@ def run_climb(args: argparse.Namespace) -> int:
     current_depth = max(args.start_depth, int(climb_state.get("current_depth", args.start_depth)))
     while current_depth <= args.target_depth:
         passed_depth = False
+        effective_movetime_ms = compute_depth_movetime_ms(
+            args.movetime_ms,
+            current_depth,
+            start_depth=args.start_depth,
+            step_ms=args.depth_movetime_step_ms,
+        )
+        _append_climb_log(
+            climb_dir,
+            "depth_start",
+            depth=current_depth,
+            movetime_ms=effective_movetime_ms,
+            max_attempts=args.max_attempts_per_depth,
+        )
         for attempt in range(1, args.max_attempts_per_depth + 1):
             climb_state["match_number"] = int(climb_state.get("match_number", 0)) + 1
             summary = run_bo3_match(
@@ -651,7 +740,7 @@ def run_climb(args: argparse.Namespace) -> int:
                 matches_dir=args.matches_dir,
                 climb_dir=climb_dir,
                 memory_repo=args.memory_repo,
-                movetime_ms=args.movetime_ms,
+                movetime_ms=effective_movetime_ms,
                 clock_ms=args.clock_ms,
                 inc_ms=args.inc_ms,
                 max_plies=args.max_plies,
@@ -666,6 +755,13 @@ def run_climb(args: argparse.Namespace) -> int:
                 )
                 climb_state["current_depth"] = current_depth + 1
                 atomic_write_json(climb_state_path, climb_state)
+                _append_climb_log(
+                    climb_dir,
+                    "depth_finish",
+                    depth=current_depth,
+                    status="PASSED",
+                    attempt=attempt,
+                )
                 if args.telegram:
                     send_telegram_milestone(
                         f"ai_natural_neon PASSED Stockfish 19 Depth {current_depth} Bo3 "
@@ -675,6 +771,13 @@ def run_climb(args: argparse.Namespace) -> int:
                 break
 
             if args.stop_on_depth_fail:
+                _append_climb_log(
+                    climb_dir,
+                    "depth_finish",
+                    depth=current_depth,
+                    status="FAILED",
+                    attempt=attempt,
+                )
                 if args.telegram:
                     send_telegram_milestone(
                         f"ai_natural_neon FAILED Stockfish 19 Depth {current_depth} Bo3 attempt {attempt} "
@@ -683,6 +786,13 @@ def run_climb(args: argparse.Namespace) -> int:
                 return 2
 
         if not passed_depth:
+            _append_climb_log(
+                climb_dir,
+                "depth_finish",
+                depth=current_depth,
+                status="FAILED",
+                attempt=args.max_attempts_per_depth,
+            )
             return 2
         current_depth += 1
 
@@ -704,6 +814,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--climb-dir", type=Path, default=DEFAULT_CLIMB_DIR)
     parser.add_argument("--memory-repo", type=Path, default=DEFAULT_MEMORY_REPO)
     parser.add_argument("--movetime-ms", type=int, default=3000)
+    parser.add_argument(
+        "--depth-movetime-step-ms",
+        type=int,
+        default=0,
+        help="Optional per-depth movetime increment above --start-depth (default 0)",
+    )
     parser.add_argument("--clock-ms", type=int, default=None)
     parser.add_argument("--inc-ms", type=int, default=0)
     parser.add_argument("--max-plies", type=int, default=300)

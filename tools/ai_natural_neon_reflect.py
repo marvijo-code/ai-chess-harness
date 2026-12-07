@@ -686,6 +686,54 @@ UPGRADE_HINTS = {
 }
 
 
+SHARPEN_KEYWORDS = {
+    "hung_piece": ("hang", "blunder", "capture", "see", "tactic", "piece"),
+    "missed_mate_or_backrank": ("mate", "backrank", "check", "king"),
+    "king_exposure": ("king", "shield", "exposure", "safety", "castl"),
+    "tactical_fork_pin": ("fork", "pin", "tactic", "double"),
+    "endgame_conversion_stall": ("endgame", "repetition", "passed", "pawn", "conversion"),
+    "opening_development_lag": ("opening", "develop", "passed", "pawn"),
+}
+
+
+def _find_best_matching_tool(existing_own: dict[str, Path], mistake_class: str) -> Path | None:
+    """Pick the best-matching existing tool to sharpen when at the MAX_TOOL_FILES cap."""
+    keywords = SHARPEN_KEYWORDS.get(mistake_class, ())
+    if not keywords or not existing_own:
+        return None
+    best_path: Path | None = None
+    best_score = 0
+    for stem, path in sorted(existing_own.items()):
+        stem_l = stem.lower()
+        try:
+            body_l = path.read_text(encoding="utf-8", errors="replace").lower()
+        except OSError:
+            body_l = ""
+        score = sum(3 for kw in keywords if kw in stem_l) + sum(1 for kw in keywords if kw in body_l)
+        if score > best_score:
+            best_score = score
+            best_path = path
+    return best_path if best_score > 0 else None
+
+
+def _sharpen_existing_tool(target: Path, mistake_class: str) -> tuple[str, str]:
+    """Append a non-destructive sharpening note to an existing tool within tool caps."""
+    try:
+        current = target.read_text(encoding="utf-8")
+    except OSError:
+        return "skipped", target.name
+    marker = f"# sharpened_for: {mistake_class}"
+    if marker in current:
+        return "skipped", target.name
+    hint = UPGRADE_HINTS.get(mistake_class, mistake_class)
+    candidate = current.rstrip() + f"\n{marker} - {hint}\n"
+    ok, _reason = player_tools.validate_tool_edit(f"tools/{target.name}", candidate, lint=True)
+    if not ok:
+        return "skipped", target.name
+    target.write_text(candidate, encoding="utf-8", newline="\n")
+    return "updated", target.name
+
+
 def create_or_update_tool(tools_dir: Path, mistake_class: str) -> tuple[str, str]:
     """Create or update a pure python-chess tool for `mistake_class`.
 
@@ -699,6 +747,9 @@ def create_or_update_tool(tools_dir: Path, mistake_class: str) -> tuple[str, str
     target = tools_dir / filename
     existing_own = player_tools._tool_files(tools_dir)
     if target.stem not in existing_own and len(existing_own) >= player_tools.MAX_TOOL_FILES:
+        match_path = _find_best_matching_tool(existing_own, mistake_class)
+        if match_path is not None:
+            return _sharpen_existing_tool(match_path, mistake_class)
         return "skipped", filename
 
     rel_path = f"tools/{filename}"
