@@ -856,3 +856,186 @@ class StateClassClashTest(unittest.TestCase):
         self.assertIn(".chip.btn.gesture {", page)
         self.assertNotIn(".chip.btn.wait", page)
         self.assertIn('cls = feedFailed ? "off" : "connecting";', page)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class EvalBarAndSingleEngineTest(unittest.TestCase):
+    """Regression tests for eval bar POV/flip stability, single-line .pbar names, and single-engine .infocol lock."""
+
+    def run_eval_js(self, body: str):
+        page = viewer.PAGE
+        src = page[page.index("// EVAL-BAR-START"):page.index("// EVAL-BAR-END")]
+        # Provide minimal stubs for globals referenced inside eval helpers.
+        stub = (
+            "let data = {analysis_engine: null, annotation_engine: null, eval_track: {}, analysis: {}};\n"
+            "let analysisOn = true, replayEval = {}, replayFetchAt = 0, liveEvalHold = {};\n"
+            "const API_BASE = '', archiveId = '';\n"
+            "function esc(s){ return String(s || ''); }\n"
+            "function pn(s){ return String(s || ''); }\n"
+        )
+        script = stub + src + "\n" + body
+        return subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+
+    def test_tournament8_side_pov_plies_never_flip_sign(self):
+        js = r"""
+        const r1b2 = { id: "r1b2", white: "Leela (Lc0)", black: "Maia-2 (Strong)", moves: [
+          { ply: 70, side: "black", eval_cp: -482, comment: "Engine: Maia-2 Strong\nEval: -482 cp" },
+          { ply: 71, side: "white", eval_cp: 2625, comment: "Engine: Leela Chess Zero\nEval: +26.25 pawns (+2625 cp)" },
+          { ply: 75, side: "white", eval_cp: 10000, mate: 2, comment: "Engine: Leela Chess Zero\nEval: Mate in 2" },
+          { ply: 76, side: "black", eval_cp: -502, comment: "Engine: Maia-2 Strong\nEval: -502 cp" },
+          { ply: 77, side: "white", eval_cp: 10000, mate: 1, comment: "Engine: Leela Chess Zero\nEval: Mate in 1" },
+        ]};
+        const r2b1 = { id: "r2b1", white: "Stockfish 19 (D4)", black: "ai_natural_neon (Kotov)", moves: [
+          { ply: 36, side: "black", eval_cp: -1390, comment: "Engine: ai_natural_neon (Kotov)\nEval: -1390 cp" },
+          { ply: 37, side: "white", eval_cp: 684, comment: "Engine: Stockfish 19\nEval: +6.84 pawns (+684 cp)" },
+        ]};
+        const r1b1 = { id: "r1b1", white: "ai_natural_neon (Kotov)", black: "Stockfish 19 (D4)", moves: [
+          { ply: 176, side: "black", eval_cp: 710, comment: "Engine: Stockfish 19\nEval: +7.10 pawns (+710 cp)" },
+          { ply: 177, side: "white", eval_cp: -3897, comment: "Intuition: -3897 cp\nEval: -3897 cp" },
+          { ply: 178, side: "black", eval_cp: 695, comment: "Engine: Stockfish 19\nEval: +6.95 pawns (+695 cp)" },
+        ]};
+        const r2b2 = { id: "r2b2", white: "Maia-2 (Strong)", black: "Leela (Lc0)", moves: [
+          { ply: 21, side: "white", eval_cp: -74, comment: "Engine: Maia-2 Strong\nEval: -74 cp" },
+          { ply: 22, side: "black", eval_cp: 275, comment: "Engine: Leela Chess Zero\nEval: +275 cp" },
+          { ply: 44, side: "black", eval_cp: 10000, mate: 3, comment: "Engine: Leela Chess Zero\nEval: Mate in 3" },
+        ]};
+        const whiteLegacy = { id: "old", white: "LLM A", black: "LLM B", moves: [
+          { ply: 2, side: "black", eval_cp: 180, comment: "I develop the knight." },
+          { ply: 4, side: "black", eval_cp: 220, eval_pov: "white", comment: "Engine: Custom\nEval: +220 cp" },
+          { ply: 6, side: "black", eval_cp: 250, eval_pov: "side", comment: "plain comment" },
+        ]};
+        const sfMateNeg = parseThinkingEval("Engine: Stockfish 19\nEval: Mate in -1", "white", "Stockfish 19");
+        console.log(JSON.stringify({
+          r1b2_70: moveEval(r1b2, r1b2.moves[0]).cp,
+          r1b2_71: moveEval(r1b2, r1b2.moves[1]).cp,
+          r1b2_75_share: whiteShare(moveEval(r1b2, r1b2.moves[2])),
+          r1b2_76: moveEval(r1b2, r1b2.moves[3]).cp,
+          r2b1_36: moveEval(r2b1, r2b1.moves[0]).cp,
+          r2b1_37: moveEval(r2b1, r2b1.moves[1]).cp,
+          r1b1_176: moveEval(r1b1, r1b1.moves[0]).cp,
+          r1b1_177: moveEval(r1b1, r1b1.moves[1]).cp,
+          r1b1_178: moveEval(r1b1, r1b1.moves[2]).cp,
+          r2b2_21: moveEval(r2b2, r2b2.moves[0]).cp,
+          r2b2_22: moveEval(r2b2, r2b2.moves[1]).cp,
+          r2b2_44_mate: moveEval(r2b2, r2b2.moves[2]).mate,
+          r2b2_44_share: whiteShare(moveEval(r2b2, r2b2.moves[2])),
+          legacy_plain: moveEval(whiteLegacy, whiteLegacy.moves[0]).cp,
+          legacy_white_pov: moveEval(whiteLegacy, whiteLegacy.moves[1]).cp,
+          explicit_side_pov: moveEval(whiteLegacy, whiteLegacy.moves[2]).cp,
+          sf_mate_neg: sfMateNeg.mate,
+          sf_mate_neg_share: whiteShare(sfMateNeg),
+        }));
+        """
+        res = json.loads(self.run_eval_js(js))
+        self.assertEqual(res["r1b2_70"], 482)
+        self.assertEqual(res["r1b2_71"], 2625)
+        self.assertEqual(res["r1b2_75_share"], 100)
+        self.assertEqual(res["r1b2_76"], 502)
+        self.assertEqual(res["r2b1_36"], 1390)
+        self.assertEqual(res["r2b1_37"], 684)
+        self.assertEqual(res["r1b1_176"], -710)
+        self.assertEqual(res["r1b1_177"], -3897)
+        self.assertEqual(res["r1b1_178"], -695)
+        self.assertEqual(res["r2b2_21"], -74)
+        self.assertEqual(res["r2b2_22"], -275)
+        self.assertEqual(res["r2b2_44_mate"], -3)
+        self.assertEqual(res["r2b2_44_share"], 0)
+        self.assertEqual(res["legacy_plain"], 180)
+        self.assertEqual(res["legacy_white_pov"], 220)
+        self.assertEqual(res["explicit_side_pov"], -250)
+        self.assertEqual(res["sf_mate_neg"], -1)
+        self.assertEqual(res["sf_mate_neg_share"], 0)
+
+    def test_fetch_thinking_preserves_flipped_evalbar(self):
+        self.assertIn("paintEval(c, c.game, ev, t.mode, isBoardFlipped(c.game));", viewer.PAGE)
+
+    def test_playwright_evalbar_flip_and_pbar_single_engine_lock(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except Exception:
+            self.skipTest("playwright python package not installed")
+        exe = next(Path(r"C:\Users\marvi\AppData\Local\ms-playwright").glob("chromium_headless_shell-*/chrome-headless-shell-win64/chrome-headless-shell.exe"), None)
+        launch_kw = {"executable_path": str(exe), "headless": True} if exe and exe.exists() else {"headless": True}
+
+        state = {
+            "id": "evalbar-ui-test",
+            "title": "Eval Bar & Single Engine Lock Test",
+            "format": "drr",
+            "players": [{"name": "Stockfish 19 (D4)"}, {"name": "ai_natural_neon (Kotov)"}],
+            "standings": [
+                {"name": "Stockfish 19 (D4)", "points": 1.0, "played": 1, "wins": 1, "draws": 0, "losses": 0, "elo": 2600, "rank": 1},
+                {"name": "ai_natural_neon (Kotov)", "points": 0.0, "played": 1, "wins": 0, "draws": 0, "losses": 1, "elo": 1800, "rank": 2},
+            ],
+            "current_round": 1,
+            "rounds": [{"round": 1, "label": "Round 1", "status": "live", "pairings": [{"game_id": "r2b1", "label": "R2B1"}]}],
+            "games": {
+                "r2b1": {
+                    "id": "r2b1",
+                    "round": 1,
+                    "board": 1,
+                    "white": "Stockfish 19 (D4)",
+                    "black": "ai_natural_neon (Kotov)",
+                    "status": "live",
+                    "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+                    "moves": [
+                        {"ply": 1, "side": "white", "san": "e4", "uci": "e2e4", "eval_cp": 684, "elapsed_ms": 1000,
+                         "comment": "Engine: Stockfish 19 (sf_19)\nEval: +6.84 pawns (+684 cp)\nPV: e4 e5\nDecision: e4 (e2e4)"},
+                        {"ply": 2, "side": "black", "san": "e5", "uci": "e7e5", "eval_cp": -1390, "elapsed_ms": 2000,
+                         "comment": "Engine: ai_natural_neon (Kotov)\nEval: -1390 cp\nPV: e5\nDecision: e5 (e7e5)"},
+                    ],
+                    "thinking": {"side": "white", "since_epoch_ms": 1700000000000},
+                }
+            },
+        }
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / f"{state['id']}-tournament.json"
+        path.write_text(json.dumps(state), encoding="utf-8")
+
+        class H(viewer.Handler):
+            pass
+
+        H.state_path, H.live_dir = path, Path(tmp.name)
+        H.analyzer = H.annotator = H.commentator = None
+        server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(**launch_kw)
+            try:
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                page.goto(base, wait_until="domcontentloaded")
+                card = page.locator('[data-game="r2b1"]')
+                card.wait_for(state="visible")
+                # Flipped by default (Stockfish 19 White, ai_natural_neon Black at bottom): .evalbar.flipped -> white fill at top: 0
+                evalbar = card.locator('[data-part="evalbar"]')
+                self.assertIn("flipped", evalbar.get_attribute("class") or "")
+                top_val = card.locator('[data-part="evalwhite"]').evaluate("el => getComputedStyle(el).top")
+                self.assertEqual(top_val, "0px")
+                # .pbar .name single-line ellipsis
+                name_ws = card.locator('.pbar .name').first.evaluate("el => getComputedStyle(el).whiteSpace")
+                self.assertEqual(name_ws, "nowrap")
+
+                # Click Black's .pbar -> locks entire .infocol to Black only
+                card.locator('.pbar[data-eng-side="black"]').click()
+                self.assertIn("eng-selected", card.locator('.pbar[data-eng-side="black"]').get_attribute("class") or "")
+                self.assertIn("ai_natural_neon (Kotov)", card.locator('[data-part="comment"]').inner_text())
+                self.assertNotIn("Stockfish 19", card.locator('[data-part="comment"]').inner_text())
+                self.assertIn("ai_natural_neon (Kotov)", card.locator('[data-part="thinkhead"]').inner_text())
+                self.assertNotIn("Stockfish 19", card.locator('[data-part="thinkhead"]').inner_text())
+                self.assertEqual(card.locator('[data-eng-view="black"]').get_attribute("aria-pressed"), "true")
+
+                # Click Black's .pbar again -> toggles back to Running
+                card.locator('.pbar[data-eng-side="black"]').click()
+                self.assertEqual(card.locator('[data-eng-view="running"]').get_attribute("aria-pressed"), "true")
+
+                # Click White's .pbar -> locks entire .infocol to White only
+                card.locator('.pbar[data-eng-side="white"]').click()
+                self.assertIn("Stockfish 19 (D4)", card.locator('[data-part="comment"]').inner_text())
+                self.assertNotIn("ai_natural_neon", card.locator('[data-part="comment"]').inner_text())
+            finally:
+                browser.close()
+
