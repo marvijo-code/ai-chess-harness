@@ -1,0 +1,740 @@
+#!/usr/bin/env python3
+"""Stockfish 19 Depth 4 -> 9 Best-of-3 No-Loss Ladder Runner for ai_natural_neon.
+
+Plays ai_natural_neon against Stockfish 19 at fixed depths from --start-depth
+up to --target-depth using a strict Best-of-3 No-Loss gate, emits live
+marvijo.com/ai-chess tournament state + ThinkingFile streams after every move,
+archives match PGNs, and runs post-game reflection via ai_natural_neon_reflect.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+import chess
+import chess.pgn
+
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import ai_natural_neon_reflect as reflector  # noqa: E402
+
+ROOT = TOOLS_DIR.parent
+DEFAULT_ENGINE_CMD_WIN = ROOT / "engines" / "ai-natural-neon" / "ai-natural-neon.cmd"
+DEFAULT_ENGINE_CMD_SH = ROOT / "engines" / "ai-natural-neon" / "ai-natural-neon.sh"
+DEFAULT_LIVE_DIR = ROOT / "out" / "live"
+DEFAULT_MATCHES_DIR = ROOT / "out" / "ai-natural-neon-matches"
+DEFAULT_CLIMB_DIR = ROOT / "out" / "ai-natural-neon-climb"
+DEFAULT_MEMORY_REPO = ROOT / "out" / "ai-natural-neon-memory"
+TELEGRAM_SCRIPT = Path(r"C:\dev\ai-tools\agent-skills\telegram-notify\scripts\send_telegram.py")
+
+NEON_NAME = "ai_natural_neon"
+SF_NAME = "Stockfish 19"
+
+
+def iso_now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def evaluate_bo3_match(wins: int, draws: int, losses: int) -> str:
+    """Evaluate Best-of-3 No-Loss match status.
+
+    - Any loss fails immediately ("FAILED").
+    - Two wins with zero losses clinches immediately ("PASSED").
+    - After 3 games, passes iff losses == 0 and wins > 0 ("PASSED"), else "FAILED".
+    - Otherwise "IN_PROGRESS".
+    """
+    if losses > 0:
+        return "FAILED"
+    if wins >= 2:
+        return "PASSED"
+    if wins + draws + losses >= 3:
+        return "PASSED" if wins > 0 else "FAILED"
+    return "IN_PROGRESS"
+
+
+def resolve_engine_cmd(explicit: str | None) -> list[str]:
+    if explicit:
+        return shlex.split(explicit, posix=(os.name != "nt"))
+    if os.name == "nt" and DEFAULT_ENGINE_CMD_WIN.is_file():
+        return [str(DEFAULT_ENGINE_CMD_WIN)]
+    if DEFAULT_ENGINE_CMD_SH.is_file():
+        return [str(DEFAULT_ENGINE_CMD_SH)]
+    return [str(DEFAULT_ENGINE_CMD_WIN if os.name == "nt" else DEFAULT_ENGINE_CMD_SH)]
+
+
+def resolve_sf_path(explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    candidates = [
+        ROOT / "out" / "sf19" / "sf19-path.txt",
+        Path(r"C:\dev\chess-harness-codex\out\sf19\sf19-path.txt"),
+    ]
+    for cfg_path in candidates:
+        if cfg_path.is_file():
+            raw = cfg_path.read_text(encoding="utf-8").strip()
+            if raw and Path(raw).is_file():
+                return raw
+    return "stockfish"
+
+
+def atomic_write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    data = json.dumps(payload, indent=1)
+    tmp.write_text(data, encoding="utf-8", newline="\n")
+    for _ in range(20):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    path.write_text(data, encoding="utf-8", newline="\n")
+
+
+def write_pointer(live_dir: Path, state_path: Path, state: dict) -> Path:
+    pointer = live_dir / "current.json"
+    payload = {
+        "state_path": str(Path(state_path).resolve()),
+        "id": state["id"],
+        "number": state.get("number"),
+        "title": state.get("title"),
+        "updated_epoch_ms": int(time.time() * 1000),
+    }
+    atomic_write_json(pointer, payload)
+    return pointer
+
+
+def send_telegram_milestone(message: str) -> None:
+    if not TELEGRAM_SCRIPT.is_file():
+        return
+    try:
+        subprocess.run(
+            [sys.executable, str(TELEGRAM_SCRIPT), message],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+class UciClient:
+    """Minimal synchronous UCI process wrapper with ThinkingFile & eval parsing."""
+
+    def __init__(self, cmd: list[str], name: str, is_sf: bool = False) -> None:
+        self.cmd = cmd
+        self.name = name
+        self.is_sf = is_sf
+        self.proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        self._handshake()
+
+    def send(self, line: str) -> None:
+        if self.proc.stdin is None or self.proc.poll() is not None:
+            raise RuntimeError(f"UCI process {self.name} is not running")
+        self.proc.stdin.write(line + "\n")
+        self.proc.stdin.flush()
+
+    def _read_until(self, token: str, timeout: float = 30.0) -> list[str]:
+        lines: list[str] = []
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.proc.stdout is None:
+                break
+            line = self.proc.stdout.readline()
+            if not line:
+                if self.proc.poll() is not None:
+                    break
+                continue
+            line = line.rstrip("\r\n")
+            lines.append(line)
+            if line == token or line.startswith(token + " "):
+                return lines
+        raise TimeoutError(f"{self.name} timed out waiting for {token}")
+
+    def _handshake(self) -> None:
+        self.send("uci")
+        self._read_until("uciok", timeout=20.0)
+        if self.is_sf:
+            self.send("setoption name Threads value 1")
+            self.send("setoption name Hash value 128")
+        self.send("isready")
+        self._read_until("readyok", timeout=20.0)
+
+    def new_game(self) -> None:
+        self.send("ucinewgame")
+        self.send("isready")
+        self._read_until("readyok", timeout=20.0)
+
+    def set_thinking_file(self, path: Path) -> None:
+        if not self.is_sf:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.send(f"setoption name ThinkingFile value {path}")
+
+    def go(self, fen: str, moves_uci: list[str], go_cmd: str, timeout: float = 60.0) -> tuple[str, int | None, str]:
+        """Run position + go; returns (bestmove_uci, eval_cp, info_comment)."""
+        if moves_uci:
+            self.send(f"position fen {fen} moves {' '.join(moves_uci)}")
+        else:
+            self.send(f"position fen {fen}")
+        self.send(go_cmd)
+        lines = self._read_until("bestmove", timeout=timeout)
+        bestmove = ""
+        eval_cp: int | None = None
+        notes: list[str] = []
+        for ln in lines:
+            if ln.startswith("info "):
+                parts = ln.split()
+                if "score" in parts:
+                    idx = parts.index("score")
+                    if idx + 2 < len(parts):
+                        kind, val = parts[idx + 1], parts[idx + 2]
+                        try:
+                            if kind == "cp":
+                                eval_cp = int(val)
+                            elif kind == "mate":
+                                mval = int(val)
+                                eval_cp = 10000 if mval > 0 else -10000
+                        except ValueError:
+                            pass
+                if ln.startswith("info string "):
+                    notes.append(ln[len("info string "):].strip())
+            elif ln.startswith("bestmove "):
+                tokens = ln.split()
+                if len(tokens) >= 2:
+                    bestmove = tokens[1]
+        return bestmove, eval_cp, " | ".join(notes[-2:])
+
+    def close(self) -> None:
+        try:
+            if self.proc.poll() is None:
+                self.send("quit")
+                self.proc.wait(timeout=3.0)
+        except Exception:
+            try:
+                self.proc.kill()
+            except Exception:
+                pass
+
+
+def default_engine_factory(cmd: list[str], name: str, is_sf: bool = False) -> UciClient:
+    return UciClient(cmd, name=name, is_sf=is_sf)
+
+
+def _points_for(result: str) -> tuple[float, float]:
+    if result == "1-0":
+        return 1.0, 0.0
+    if result == "0-1":
+        return 0.0, 1.0
+    if result == "1/2-1/2":
+        return 0.5, 0.5
+    return 0.0, 0.0
+
+
+def _build_standings(games: dict[str, dict]) -> list[dict]:
+    table: dict[str, dict] = {}
+    for name in (NEON_NAME, SF_NAME):
+        table[name] = {
+            "name": name,
+            "points": 0.0,
+            "played": 0,
+            "wins": 0,
+            "draws": 0,
+            "losses": 0,
+            "elo": 1500,
+            "elo_delta": 0,
+            "forfeits": 0,
+            "flags": 0,
+            "invalid_attempts": 0,
+        }
+    for game in games.values():
+        if game.get("status") != "finished":
+            continue
+        w, b = game["white"], game["black"]
+        wpts, bpts = _points_for(game.get("result", "*"))
+        for side_name, pts in ((w, wpts), (b, bpts)):
+            row = table[side_name]
+            row["played"] += 1
+            row["points"] += pts
+            if pts == 1.0:
+                row["wins"] += 1
+            elif pts == 0.5:
+                row["draws"] += 1
+            else:
+                row["losses"] += 1
+    ordered = sorted(table.values(), key=lambda r: (-r["points"], -r["wins"], r["name"]))
+    return [{**row, "rank": idx} for idx, row in enumerate(ordered, start=1)]
+
+
+def _read_thinking_tail(path: Path, limit: int = 400) -> str:
+    if not path.is_file():
+        return ""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    if len(text) <= limit:
+        return text
+    return text[-limit:].strip()
+
+
+def _save_state(live_dir: Path, state_path: Path, state: dict) -> None:
+    state["standings"] = _build_standings(state["games"])
+    state["updated_at"] = iso_now()
+    state["updated_epoch_ms"] = int(time.time() * 1000)
+    atomic_write_json(state_path, state)
+    write_pointer(live_dir, state_path, state)
+
+
+def _game_to_pgn(game_dict: dict, event: str) -> str:
+    pgn_game = chess.pgn.Game()
+    pgn_game.headers["Event"] = event
+    pgn_game.headers["Site"] = "Local Bo3 Ladder"
+    pgn_game.headers["Date"] = datetime.now(timezone.utc).strftime("%Y.%m.%d")
+    pgn_game.headers["Round"] = str(game_dict.get("round", 1))
+    pgn_game.headers["White"] = game_dict["white"]
+    pgn_game.headers["Black"] = game_dict["black"]
+    pgn_game.headers["Result"] = game_dict.get("result", "*")
+    if game_dict.get("termination"):
+        pgn_game.headers["Termination"] = game_dict["termination"]
+    if game_dict.get("stockfish_depth"):
+        pgn_game.headers["StockfishDepth"] = str(game_dict["stockfish_depth"])
+    node = pgn_game
+    board = chess.Board()
+    for m in game_dict.get("moves") or []:
+        move = chess.Move.from_uci(m["uci"])
+        node = node.add_variation(move)
+        if m.get("comment"):
+            node.comment = m["comment"]
+        board.push(move)
+    exporter = chess.pgn.StringExporter(headers=True, variations=False, comments=True)
+    return pgn_game.accept(exporter)
+
+
+def _dead_draw_or_gameover(board: chess.Board) -> tuple[bool, str, str]:
+    """Check FIDE game-over conditions. Returns (over, result, termination)."""
+    if board.is_checkmate():
+        result = "0-1" if board.turn == chess.WHITE else "1-0"
+        return True, result, "checkmate"
+    if board.is_stalemate():
+        return True, "1/2-1/2", "stalemate"
+    if board.is_insufficient_material():
+        return True, "1/2-1/2", "insufficient material"
+    if board.can_claim_threefold_repetition() or board.is_fivefold_repetition():
+        return True, "1/2-1/2", "threefold repetition"
+    if board.can_claim_fifty_moves() or board.is_seventyfive_moves():
+        return True, "1/2-1/2", "fifty-move rule"
+    return False, "*", ""
+
+
+def run_bo3_match(
+    *,
+    depth: int,
+    attempt: int,
+    match_number: int,
+    target_depth: int,
+    engine_cmd: list[str],
+    sf_path: str,
+    live_dir: Path = DEFAULT_LIVE_DIR,
+    matches_dir: Path = DEFAULT_MATCHES_DIR,
+    climb_dir: Path = DEFAULT_CLIMB_DIR,
+    memory_repo: Path = DEFAULT_MEMORY_REPO,
+    engine_dir: Path = reflector.DEFAULT_ENGINE_DIR,
+    movetime_ms: int = 3000,
+    clock_ms: int | None = None,
+    inc_ms: int = 0,
+    max_plies: int = 300,
+    steps_history: list[dict] | None = None,
+    engine_factory: Callable[..., UciClient] = default_engine_factory,
+    run_reflect: bool = True,
+) -> dict:
+    """Play a Best-of-3 no-loss match at `depth` against Stockfish 19."""
+    ts = int(time.time())
+    slug = f"aichess-neon-d{depth}-a{attempt}-{ts}"
+    state_path = live_dir / f"{slug}-tournament.json"
+    title = f"{NEON_NAME} vs {SF_NAME} - Depth {depth} (Bo3 Attempt {attempt})"
+
+    init_clock = int(clock_ms) if clock_ms is not None else 600000
+    state: dict = {
+        "id": slug,
+        "number": match_number,
+        "title": title,
+        "format": "match",
+        "players": [
+            {"name": NEON_NAME, "provider": "neon", "model": NEON_NAME},
+            {"name": SF_NAME, "provider": "uci", "model": "stockfish-19"},
+        ],
+        "standings": [],
+        "ladder": {
+            "player": SF_NAME,
+            "start_depth": depth,
+            "wins_to_step": 2,
+            "players": {
+                NEON_NAME: {
+                    "depth": depth,
+                    "streak": 0,
+                    "target": target_depth,
+                    "steps": list(steps_history or []),
+                }
+            },
+        },
+        "config": {
+            "timeControlMs": init_clock,
+            "incrementMs": inc_ms,
+            "rounds": 3,
+            "forever": {"memoryRepo": str(memory_repo.resolve())},
+        },
+        "current_round": 1,
+        "rounds": [],
+        "games": {},
+        "games_total": 3,
+        "finished": False,
+        "winner": None,
+        "created_at": iso_now(),
+        "updated_at": iso_now(),
+        "updated_epoch_ms": int(time.time() * 1000),
+    }
+
+    neon = engine_factory(engine_cmd, NEON_NAME, is_sf=False)
+    sf = engine_factory([sf_path], SF_NAME, is_sf=True)
+
+    wins = draws = losses = 0
+    gate_status = "IN_PROGRESS"
+    pgn_chunks: list[str] = []
+    reflections: list[dict] = []
+
+    try:
+        neon_first_white = (attempt % 2 == 1)
+        for game_idx in range(1, 4):
+            gid = f"r{game_idx}b1"
+            neon_is_white = neon_first_white if (game_idx % 2 == 1) else (not neon_first_white)
+            white_name = NEON_NAME if neon_is_white else SF_NAME
+            black_name = SF_NAME if neon_is_white else NEON_NAME
+
+            state["current_round"] = game_idx
+            state["rounds"].append(
+                {
+                    "round": game_idx,
+                    "status": "live",
+                    "pairings": [{"game_id": gid, "white": white_name, "black": black_name}],
+                }
+            )
+            game_dict: dict = {
+                "id": gid,
+                "board": 1,
+                "round": game_idx,
+                "white": white_name,
+                "black": black_name,
+                "status": "live",
+                "result": "*",
+                "termination": "",
+                "fen": chess.STARTING_FEN,
+                "moves": [],
+                "clocks": {"white": init_clock, "black": init_clock},
+                "start": iso_now(),
+                "stockfish_depth": depth,
+            }
+            state["games"][gid] = game_dict
+            _save_state(live_dir, state_path, state)
+
+            neon.new_game()
+            sf.new_game()
+
+            board = chess.Board()
+            moves_uci: list[str] = []
+            clocks = {"white": init_clock, "black": init_clock}
+
+            for ply in range(1, max_plies + 1):
+                over, res, term = _dead_draw_or_gameover(board)
+                if over:
+                    game_dict["result"] = res
+                    game_dict["termination"] = term
+                    break
+
+                side_str = "white" if board.turn == chess.WHITE else "black"
+                is_neon_turn = (board.turn == chess.WHITE and neon_is_white) or (
+                    board.turn == chess.BLACK and not neon_is_white
+                )
+                mover = neon if is_neon_turn else sf
+
+                think_file = live_dir / f"{slug}-{gid}-ply{ply}.thinking.txt"
+                if is_neon_turn:
+                    neon.set_thinking_file(think_file)
+                    if clock_ms is not None:
+                        go_cmd = f"go wtime {clocks['white']} btime {clocks['black']} winc {inc_ms} binc {inc_ms}"
+                    else:
+                        go_cmd = f"go movetime {movetime_ms}"
+                else:
+                    go_cmd = f"go depth {depth}"
+
+                t0 = time.monotonic()
+                try:
+                    best_uci, eval_cp, info_comment = mover.go(chess.STARTING_FEN, moves_uci, go_cmd, timeout=120.0)
+                    elapsed_ms = int((time.monotonic() - t0) * 1000)
+                except Exception as exc:
+                    elapsed_ms = int((time.monotonic() - t0) * 1000)
+                    game_dict["result"] = "0-1" if side_str == "white" else "1-0"
+                    game_dict["termination"] = f"engine error ({exc})"
+                    break
+
+                try:
+                    move = chess.Move.from_uci(best_uci)
+                except ValueError:
+                    move = chess.Move.null()
+
+                if move not in board.legal_moves:
+                    game_dict["result"] = "0-1" if side_str == "white" else "1-0"
+                    game_dict["termination"] = f"illegal move {best_uci!r}"
+                    break
+
+                if clock_ms is not None:
+                    clocks[side_str] = max(0, clocks[side_str] - elapsed_ms + inc_ms)
+                    game_dict["clocks"] = dict(clocks)
+
+                san = board.san(move)
+                board.push(move)
+                moves_uci.append(best_uci)
+
+                thought = _read_thinking_tail(think_file) if is_neon_turn else ""
+                comment = thought or info_comment
+                if eval_cp is not None and side_str == "black":
+                    eval_cp = -eval_cp
+
+                game_dict["moves"].append(
+                    {
+                        "ply": ply,
+                        "side": side_str,
+                        "san": san,
+                        "uci": best_uci,
+                        "tries": 1,
+                        "elapsed_ms": elapsed_ms,
+                        "comment": comment,
+                        "eval_cp": eval_cp,
+                    }
+                )
+                game_dict["fen"] = board.fen()
+                _save_state(live_dir, state_path, state)
+            else:
+                game_dict["result"] = "1/2-1/2"
+                game_dict["termination"] = "max plies reached"
+
+            if game_dict["result"] == "*":
+                over, res, term = _dead_draw_or_gameover(board)
+                game_dict["result"] = res if over else "1/2-1/2"
+                game_dict["termination"] = term or "adjudicated draw"
+
+            game_dict["status"] = "finished"
+            game_dict["end"] = iso_now()
+            state["rounds"][-1]["status"] = "finished"
+
+            res = game_dict["result"]
+            if (res == "1-0" and neon_is_white) or (res == "0-1" and not neon_is_white):
+                wins += 1
+            elif res == "1/2-1/2":
+                draws += 1
+            else:
+                losses += 1
+
+            state["ladder"]["players"][NEON_NAME]["streak"] = wins
+            _save_state(live_dir, state_path, state)
+
+            pgn_str = _game_to_pgn(game_dict, title)
+            pgn_chunks.append(pgn_str)
+
+            if run_reflect:
+                rep_path = climb_dir / f"{slug}-{gid}-reflect.json"
+                rep = reflector.reflect_on_game(
+                    pgn_str,
+                    game_id=gid,
+                    telemetry_moves=game_dict["moves"],
+                    engine_side="white" if neon_is_white else "black",
+                    termination=game_dict["termination"],
+                    result=res,
+                    depth=depth,
+                    engine_dir=engine_dir,
+                    memory_repo=memory_repo,
+                    report_path=rep_path,
+                )
+                reflections.append(
+                    {
+                        "game_id": gid,
+                        "weaknesses": len(rep.weaknesses),
+                        "tools_created": rep.tools_created,
+                        "tools_updated": rep.tools_updated,
+                        "report_path": str(rep_path),
+                    }
+                )
+
+            gate_status = evaluate_bo3_match(wins, draws, losses)
+            if gate_status != "IN_PROGRESS":
+                break
+
+        state["finished"] = True
+        if gate_status == "PASSED":
+            state["winner"] = NEON_NAME
+        elif gate_status == "FAILED":
+            state["winner"] = SF_NAME
+        _save_state(live_dir, state_path, state)
+
+        matches_dir.mkdir(parents=True, exist_ok=True)
+        match_pgn_path = matches_dir / f"{slug}.pgn"
+        match_pgn_path.write_text("\n\n".join(pgn_chunks) + "\n", encoding="utf-8")
+
+        return {
+            "slug": slug,
+            "depth": depth,
+            "attempt": attempt,
+            "wins": wins,
+            "draws": draws,
+            "losses": losses,
+            "gate": gate_status,
+            "state_path": str(state_path),
+            "pgn_path": str(match_pgn_path),
+            "reflections": reflections,
+        }
+    finally:
+        neon.close()
+        sf.close()
+
+
+def run_climb(args: argparse.Namespace) -> int:
+    engine_cmd = resolve_engine_cmd(args.engine_cmd)
+    sf_path = resolve_sf_path(args.sf_path)
+    climb_dir: Path = args.climb_dir
+    climb_state_path = climb_dir / "climb-state.json"
+
+    if climb_state_path.is_file():
+        climb_state = json.loads(climb_state_path.read_text(encoding="utf-8"))
+    else:
+        climb_state = {
+            "current_depth": args.start_depth,
+            "match_number": 0,
+            "steps": [],
+            "history": [],
+        }
+
+    current_depth = max(args.start_depth, int(climb_state.get("current_depth", args.start_depth)))
+    while current_depth <= args.target_depth:
+        passed_depth = False
+        for attempt in range(1, args.max_attempts_per_depth + 1):
+            climb_state["match_number"] = int(climb_state.get("match_number", 0)) + 1
+            summary = run_bo3_match(
+                depth=current_depth,
+                attempt=attempt,
+                match_number=climb_state["match_number"],
+                target_depth=args.target_depth,
+                engine_cmd=engine_cmd,
+                sf_path=sf_path,
+                live_dir=args.live_dir,
+                matches_dir=args.matches_dir,
+                climb_dir=climb_dir,
+                memory_repo=args.memory_repo,
+                movetime_ms=args.movetime_ms,
+                clock_ms=args.clock_ms,
+                inc_ms=args.inc_ms,
+                max_plies=args.max_plies,
+                steps_history=climb_state.get("steps"),
+            )
+            climb_state.setdefault("history", []).append(summary)
+            atomic_write_json(climb_state_path, climb_state)
+
+            if summary["gate"] == "PASSED":
+                climb_state.setdefault("steps", []).append(
+                    {"depth": current_depth, "attempt": attempt, "wins": summary["wins"], "draws": summary["draws"]}
+                )
+                climb_state["current_depth"] = current_depth + 1
+                atomic_write_json(climb_state_path, climb_state)
+                if args.telegram:
+                    send_telegram_milestone(
+                        f"ai_natural_neon PASSED Stockfish 19 Depth {current_depth} Bo3 "
+                        f"({summary['wins']}W-{summary['draws']}D-{summary['losses']}L)"
+                    )
+                passed_depth = True
+                break
+
+            if args.stop_on_depth_fail:
+                if args.telegram:
+                    send_telegram_milestone(
+                        f"ai_natural_neon FAILED Stockfish 19 Depth {current_depth} Bo3 attempt {attempt} "
+                        f"({summary['wins']}W-{summary['draws']}D-{summary['losses']}L); paused for inspection"
+                    )
+                return 2
+
+        if not passed_depth:
+            return 2
+        current_depth += 1
+
+    if args.telegram:
+        send_telegram_milestone(f"ai_natural_neon COMPLETED Stockfish 19 ladder up to Depth {args.target_depth}!")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--start-depth", type=int, default=4)
+    parser.add_argument("--target-depth", type=int, default=9)
+    parser.add_argument("--max-attempts-per-depth", type=int, default=3)
+    parser.add_argument("--stop-on-depth-fail", action="store_true")
+    parser.add_argument("--engine-cmd", default=None)
+    parser.add_argument("--sf-path", default=None)
+    parser.add_argument("--live-dir", type=Path, default=DEFAULT_LIVE_DIR)
+    parser.add_argument("--matches-dir", type=Path, default=DEFAULT_MATCHES_DIR)
+    parser.add_argument("--climb-dir", type=Path, default=DEFAULT_CLIMB_DIR)
+    parser.add_argument("--memory-repo", type=Path, default=DEFAULT_MEMORY_REPO)
+    parser.add_argument("--movetime-ms", type=int, default=3000)
+    parser.add_argument("--clock-ms", type=int, default=None)
+    parser.add_argument("--inc-ms", type=int, default=0)
+    parser.add_argument("--max-plies", type=int, default=300)
+    parser.add_argument("--telegram", action="store_true")
+    parser.add_argument("--dry-run-match", action="store_true", help="Run a single Bo3 match at --start-depth and exit")
+    args = parser.parse_args(argv)
+
+    if args.dry_run_match:
+        engine_cmd = resolve_engine_cmd(args.engine_cmd)
+        sf_path = resolve_sf_path(args.sf_path)
+        summary = run_bo3_match(
+            depth=args.start_depth,
+            attempt=1,
+            match_number=1,
+            target_depth=args.target_depth,
+            engine_cmd=engine_cmd,
+            sf_path=sf_path,
+            live_dir=args.live_dir,
+            matches_dir=args.matches_dir,
+            climb_dir=args.climb_dir,
+            memory_repo=args.memory_repo,
+            movetime_ms=args.movetime_ms,
+            clock_ms=args.clock_ms,
+            inc_ms=args.inc_ms,
+            max_plies=args.max_plies,
+        )
+        print(json.dumps(summary, indent=2))
+        return 0 if summary["gate"] == "PASSED" else 2
+
+    return run_climb(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
