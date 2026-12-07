@@ -112,7 +112,25 @@ def _parse_position_cmd(line: str) -> tuple[chess.Board, list[str], str]:
     return board, history, line
 
 
-def _parse_go_cmd(line: str, default_movetime_ms: int) -> tuple[dict, str, int]:
+def _resolve_max_move_ms(override: int | None = None) -> int:
+    if override is not None:
+        return max(300, min(120000, int(override)))
+    raw = os.environ.get("NEON_KOTOV_MAX_MOVE_MS", "").strip()
+    if raw:
+        try:
+            return max(300, min(120000, int(raw)))
+        except ValueError:
+            pass
+    return 6500
+
+
+def _parse_go_cmd(
+    line: str,
+    default_movetime_ms: int,
+    *,
+    board_turn: chess.Color = chess.WHITE,
+    max_move_ms_override: int | None = None,
+) -> tuple[dict, str, int]:
     tokens = line.split()
     go_args: dict[str, int] = {}
     i = 1
@@ -133,11 +151,32 @@ def _parse_go_cmd(line: str, default_movetime_ms: int) -> tuple[dict, str, int]:
         else:
             i += 1
     core_go = line if has_limit else f"go movetime {default_movetime_ms}"
+    max_move_cap = _resolve_max_move_ms(max_move_ms_override)
+
     if "movetime" in go_args:
-        budget_ms = go_args["movetime"]
+        budget_ms = max(50, go_args["movetime"])
+    elif "infinite" in go_args:
+        budget_ms = max(30000, max_move_cap)
     elif "wtime" in go_args or "btime" in go_args:
-        rem = min(go_args.get("wtime", 60000), go_args.get("btime", 60000))
-        budget_ms = max(250, min(default_movetime_ms, rem // 25))
+        own_rem = go_args.get("wtime" if board_turn == chess.WHITE else "btime")
+        own_inc = go_args.get("winc" if board_turn == chess.WHITE else "binc", 0)
+        if own_rem is None:
+            budget_ms = default_movetime_ms
+        else:
+            own_rem = max(0, own_rem)
+            own_inc = max(0, own_inc)
+            movestogo = go_args.get("movestogo", 0)
+            divisor = min(28, max(2, movestogo + 2)) if movestogo > 0 else 28
+            raw_budget = int(own_rem / divisor + 0.7 * own_inc)
+            if own_rem >= 15000:
+                budget_ms = max(300, min(max_move_cap, raw_budget))
+            else:
+                # Smoothly scale down under 15s remaining so Kotov never flags.
+                safe_cap = max(60, int(own_rem * 0.20))
+                if own_rem <= 1500:
+                    safe_cap = max(50, own_rem // 6)
+                floor_ms = min(120, max(50, own_rem // 8))
+                budget_ms = max(floor_ms, min(safe_cap, max_move_cap, raw_budget))
     else:
         budget_ms = default_movetime_ms
     return go_args, core_go, budget_ms
@@ -560,10 +599,15 @@ def run_uci_loop(
 
     lc0_path = os.environ.get("NEON_LC0_PATH", "").strip()
     weights_path = os.environ.get("NEON_LC0_WEIGHTS", "").strip()
-    lc0_threads = 2
+    lc0_threads = 1
     env_threads = os.environ.get("NEON_LC0_THREADS", "").strip()
     if env_threads.isdigit():
         lc0_threads = max(1, min(16, int(env_threads)))
+
+    lc0_workers = 1
+    env_workers = os.environ.get("NEON_LC0_WORKERS", "").strip()
+    if env_workers.isdigit():
+        lc0_workers = max(1, min(4, int(env_workers)))
 
     base_cfg = kotov_engine.KotovConfig.from_env()
     kotov_candidates = base_cfg.candidates_k
@@ -585,6 +629,7 @@ def run_uci_loop(
                 lc0_path or None,
                 weights_path or None,
                 threads=lc0_threads,
+                workers=lc0_workers,
             )
             oracle_dirty = False
         return oracle
@@ -634,6 +679,7 @@ def run_uci_loop(
                 emit("option name Lc0Path type string default ")
                 emit("option name WeightsFile type string default ")
                 emit(f"option name Lc0Threads type spin default {lc0_threads} min 1 max 16")
+                emit(f"option name Lc0Workers type spin default {lc0_workers} min 1 max 4")
                 emit(f"option name KotovCandidates type spin default {kotov_candidates} min 2 max 6")
                 emit(f"option name KotovDepth type spin default {kotov_depth} min 1 max 8")
                 emit(f"option name KotovMaxNodes type spin default {kotov_max_nodes} min 16 max 1000")
@@ -708,6 +754,12 @@ def run_uci_loop(
                             oracle_dirty = True
                         except ValueError:
                             pass
+                    elif key == "lc0workers":
+                        try:
+                            lc0_workers = max(1, min(4, int(opt_val)))
+                            oracle_dirty = True
+                        except ValueError:
+                            pass
                     elif key == "kotovcandidates":
                         try:
                             kotov_candidates = max(2, min(6, int(opt_val)))
@@ -755,7 +807,9 @@ def run_uci_loop(
                     emit("bestmove 0000", flush=True)
                     continue
 
-                go_args, core_go, budget_ms = _parse_go_cmd(line, move_time_ms)
+                go_args, core_go, budget_ms = _parse_go_cmd(
+                    line, move_time_ms, board_turn=board.turn
+                )
                 per_tool_timeout = min(
                     player_tools.RUN_TIMEOUT_SECONDS,
                     max(1.2, min(2.5, budget_ms / 1000.0 * 0.5 + 0.4)),

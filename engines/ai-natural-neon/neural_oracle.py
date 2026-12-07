@@ -8,8 +8,10 @@ so tests can inject MockNeuralOracle without requiring lc0 installed locally.
 
 from __future__ import annotations
 
+import concurrent.futures
 import math
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -18,7 +20,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Protocol, Sequence
 
 import chess
 
@@ -27,11 +29,14 @@ ENGINE_DIR = Path(__file__).resolve().parent
 DEFAULT_LC0_CANDIDATES = (
     Path.home() / "trackb" / "lc0" / "build" / "release" / "lc0",
     Path("/usr/local/bin/lc0"),
+    Path("/opt/chess/lc0"),
     Path("/usr/bin/lc0"),
 )
 DEFAULT_WEIGHTS_CANDIDATES = (
     Path.home() / "trackb" / "LD2.pb.gz",
     ENGINE_DIR / "LD2.pb.gz",
+    Path("/opt/chess/weights/LD2.pb.gz"),
+    Path("/opt/chess/LD2.pb.gz"),
     Path("/opt/lc0/LD2.pb.gz"),
 )
 
@@ -267,9 +272,10 @@ def resolve_lc0_path(explicit: str | Path | None = None) -> Path:
     candidates: list[Path] = []
     if explicit:
         candidates.append(Path(str(explicit)))
-    env_val = os.environ.get("NEON_LC0_PATH", "").strip()
-    if env_val:
-        candidates.append(Path(env_val))
+    for env_name in ("NEON_LC0_PATH", "LC0_BIN"):
+        env_val = os.environ.get(env_name, "").strip()
+        if env_val:
+            candidates.append(Path(env_val))
     which_lc0 = shutil.which("lc0")
     if which_lc0:
         candidates.append(Path(which_lc0))
@@ -288,9 +294,10 @@ def resolve_weights_path(explicit: str | Path | None = None) -> Path:
     candidates: list[Path] = []
     if explicit:
         candidates.append(Path(str(explicit)))
-    env_val = os.environ.get("NEON_LC0_WEIGHTS", "").strip()
-    if env_val:
-        candidates.append(Path(env_val))
+    for env_name in ("NEON_LC0_WEIGHTS", "LC0_LD2_WEIGHTS"):
+        env_val = os.environ.get(env_name, "").strip()
+        if env_val:
+            candidates.append(Path(env_val))
     candidates.extend(DEFAULT_WEIGHTS_CANDIDATES)
 
     for cand in candidates:
@@ -302,7 +309,7 @@ def resolve_weights_path(explicit: str | Path | None = None) -> Path:
 
 
 class Lc0NeuralOracle:
-    """Persistent lc0 subprocess running strict `go nodes 1` intuition queries."""
+    """Persistent lc0 subprocess pool running strict `go nodes 1` intuition queries."""
 
     def __init__(
         self,
@@ -310,6 +317,7 @@ class Lc0NeuralOracle:
         weights_path: str | Path | None = None,
         *,
         threads: int | None = None,
+        workers: int | None = None,
         max_cache_size: int = 16384,
         command_timeout_s: float = 15.0,
     ) -> None:
@@ -321,11 +329,21 @@ class Lc0NeuralOracle:
         elif env_threads.isdigit():
             self.threads = max(1, min(16, int(env_threads)))
         else:
-            self.threads = 2
+            self.threads = 1
+
+        env_workers = os.environ.get("NEON_LC0_WORKERS", "").strip()
+        if workers is not None:
+            self.workers = max(1, min(4, int(workers)))
+        elif env_workers.isdigit():
+            self.workers = max(1, min(4, int(env_workers)))
+        else:
+            self.workers = 1
+
         self.max_cache_size = max(64, int(max_cache_size))
         self.command_timeout_s = float(command_timeout_s)
 
         self.proc: subprocess.Popen[str] | None = None
+        self._extra_procs: list[subprocess.Popen[str]] = []
         self._lock = threading.Lock()
         self._cache: OrderedDict[str, OracleEval] = OrderedDict()
         self.cache_hits = 0
@@ -333,63 +351,79 @@ class Lc0NeuralOracle:
         self.resolved_lc0_path: Path | None = None
         self.resolved_weights_path: Path | None = None
 
+    def _spawn_worker_unlocked(self, lc0_bin: Path, weights_file: Path) -> subprocess.Popen[str]:
+        env = os.environ.copy()
+        env["OPENBLAS_NUM_THREADS"] = "1"
+        try:
+            proc = subprocess.Popen(
+                [str(lc0_bin)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception as exc:
+            raise NeuralOracleError(f"failed to launch lc0 ({lc0_bin}): {exc}") from exc
+
+        try:
+            self._send_to_proc(proc, "uci")
+            self._read_until_from_proc(proc, "uciok", timeout_s=self.command_timeout_s)
+            self._send_to_proc(proc, f"setoption name WeightsFile value {weights_file}")
+            self._send_to_proc(proc, f"setoption name Threads value {self.threads}")
+            self._send_to_proc(proc, "setoption name MinibatchSize value 1")
+            self._send_to_proc(proc, "setoption name NNCacheSize value 200000")
+            self._send_to_proc(proc, "setoption name SmartPruningFactor value 0")
+            self._send_to_proc(proc, "setoption name VerboseMoveStats value true")
+            self._send_to_proc(proc, "setoption name UCI_ShowWDL value true")
+            self._send_to_proc(proc, "isready")
+            self._read_until_from_proc(proc, "readyok", timeout_s=max(30.0, self.command_timeout_s))
+            return proc
+        except Exception as exc:
+            self._close_proc(proc)
+            if isinstance(exc, NeuralOracleError):
+                raise
+            raise NeuralOracleError(f"lc0 handshake failed: {exc}") from exc
+
     def start(self) -> None:
-        """Start or verify the persistent lc0 subprocess."""
+        """Start or verify the persistent lc0 subprocess (and optional worker pool)."""
         with self._lock:
-            if self.proc is not None and self.proc.poll() is None:
-                return
             lc0_bin = resolve_lc0_path(self.lc0_path_arg)
             weights_file = resolve_weights_path(self.weights_path_arg)
             self.resolved_lc0_path = lc0_bin
             self.resolved_weights_path = weights_file
 
-            env = os.environ.copy()
-            env["OPENBLAS_NUM_THREADS"] = "1"
-            try:
-                self.proc = subprocess.Popen(
-                    [str(lc0_bin)],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    bufsize=1,
-                    env=env,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-            except Exception as exc:
-                self.proc = None
-                raise NeuralOracleError(f"failed to launch lc0 ({lc0_bin}): {exc}") from exc
+            if self.proc is None or self.proc.poll() is not None:
+                self.proc = self._spawn_worker_unlocked(lc0_bin, weights_file)
 
-            try:
-                self._send_unlocked("uci")
-                self._read_until_unlocked("uciok", timeout_s=self.command_timeout_s)
-                self._send_unlocked(f"setoption name WeightsFile value {weights_file}")
-                self._send_unlocked(f"setoption name Threads value {self.threads}")
-                self._send_unlocked("setoption name VerboseMoveStats value true")
-                self._send_unlocked("setoption name UCI_ShowWDL value true")
-                self._send_unlocked("isready")
-                self._read_until_unlocked("readyok", timeout_s=max(30.0, self.command_timeout_s))
-            except Exception as exc:
-                self._close_unlocked()
-                if isinstance(exc, NeuralOracleError):
-                    raise
-                raise NeuralOracleError(f"lc0 handshake failed: {exc}") from exc
+            self._extra_procs = [p for p in self._extra_procs if p.poll() is None]
+            needed_extra = max(0, self.workers - 1 - len(self._extra_procs))
+            for _ in range(needed_extra):
+                self._extra_procs.append(self._spawn_worker_unlocked(lc0_bin, weights_file))
 
-    def _send_unlocked(self, line: str) -> None:
-        if self.proc is None or self.proc.stdin is None or self.proc.poll() is not None:
+    @staticmethod
+    def _send_to_proc(proc: subprocess.Popen[str] | None, line: str) -> None:
+        if proc is None or proc.stdin is None or proc.poll() is not None:
             raise NeuralOracleError("lc0 process is not running")
-        self.proc.stdin.write(line + "\n")
-        self.proc.stdin.flush()
+        proc.stdin.write(line + "\n")
+        proc.stdin.flush()
 
-    def _read_until_unlocked(self, prefix: str, timeout_s: float) -> list[str]:
-        if self.proc is None or self.proc.stdout is None:
+    @staticmethod
+    def _read_until_from_proc(
+        proc: subprocess.Popen[str] | None,
+        prefix: str,
+        timeout_s: float,
+    ) -> list[str]:
+        if proc is None or proc.stdout is None:
             raise NeuralOracleError("lc0 stdout unavailable")
         lines: list[str] = []
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
-            raw = self.proc.stdout.readline()
+            raw = proc.stdout.readline()
             if not raw:
                 tail = " | ".join(lines[-4:])
                 raise NeuralOracleError(f"lc0 exited unexpectedly waiting for {prefix}: {tail}")
@@ -398,6 +432,27 @@ class Lc0NeuralOracle:
             if stripped == prefix or stripped.startswith(prefix + " "):
                 return lines
         raise NeuralOracleError(f"lc0 timed out waiting for {prefix} after {timeout_s:.1f}s")
+
+    def _send_unlocked(self, line: str) -> None:
+        self._send_to_proc(self.proc, line)
+
+    def _read_until_unlocked(self, prefix: str, timeout_s: float) -> list[str]:
+        return self._read_until_from_proc(self.proc, prefix, timeout_s)
+
+    def _eval_on_proc(self, proc: subprocess.Popen[str], board: chess.Board) -> OracleEval:
+        self._send_to_proc(proc, f"position fen {board.fen()}")
+        self._send_to_proc(proc, "go nodes 1")
+        lines = self._read_until_from_proc(proc, "bestmove", timeout_s=self.command_timeout_s)
+        return parse_lc0_output(lines, board)
+
+    def peek_cached(self, board: chess.Board) -> OracleEval | None:
+        """Return cached evaluation or terminal eval without calling lc0 or changing counters."""
+        term = _terminal_eval(board)
+        if term is not None:
+            return term
+        key = position_cache_key(board)
+        with self._lock:
+            return self._cache.get(key)
 
     def evaluate(self, board: chess.Board) -> OracleEval:
         """Query 1 neural node (`go nodes 1`) for policy priors and value."""
@@ -424,46 +479,143 @@ class Lc0NeuralOracle:
                 return cached
 
             self.cache_misses += 1
+            assert self.proc is not None
             try:
-                self._send_unlocked(f"position fen {board.fen()}")
-                self._send_unlocked("go nodes 1")
-                lines = self._read_until_unlocked("bestmove", timeout_s=self.command_timeout_s)
+                result = self._eval_on_proc(self.proc, board)
             except Exception as exc:
                 self._close_unlocked()
                 if isinstance(exc, NeuralOracleError):
                     raise
                 raise NeuralOracleError(f"lc0 evaluation failed: {exc}") from exc
 
-            result = parse_lc0_output(lines, board)
             self._cache[key] = result
             if len(self._cache) > self.max_cache_size:
                 self._cache.popitem(last=False)
             return result
 
+    def evaluate_batch(self, boards: Sequence[chess.Board]) -> list[OracleEval]:
+        """Evaluate a sequence of boards, optionally across the persistent lc0 worker pool."""
+        board_list = list(boards)
+        if not board_list:
+            return []
+        if self.workers <= 1 or len(board_list) <= 1:
+            return [self.evaluate(b) for b in board_list]
+
+        results: list[OracleEval | None] = [None] * len(board_list)
+        uncached_by_key: dict[str, chess.Board] = {}
+        key_indices: dict[str, list[int]] = {}
+
+        with self._lock:
+            for idx, b in enumerate(board_list):
+                term = _terminal_eval(b)
+                if term is not None:
+                    results[idx] = term
+                    continue
+                key = position_cache_key(b)
+                cached = self._cache.get(key)
+                if cached is not None:
+                    self._cache.move_to_end(key)
+                    self.cache_hits += 1
+                    results[idx] = cached
+                else:
+                    if key not in uncached_by_key:
+                        uncached_by_key[key] = b.copy(stack=False)
+                    key_indices.setdefault(key, []).append(idx)
+
+        if not uncached_by_key:
+            return [r for r in results if r is not None]
+
+        self.start()
+        with self._lock:
+            pool: list[subprocess.Popen[str]] = []
+            if self.proc is not None and self.proc.poll() is None:
+                pool.append(self.proc)
+            pool.extend(p for p in self._extra_procs if p.poll() is None)
+            if not pool:
+                raise NeuralOracleError("lc0 worker pool unavailable")
+
+            # Re-check cache for any key populated while starting.
+            pending: list[tuple[str, chess.Board]] = []
+            for key, b in uncached_by_key.items():
+                cached = self._cache.get(key)
+                if cached is not None:
+                    self._cache.move_to_end(key)
+                    self.cache_hits += 1
+                    for idx in key_indices[key]:
+                        results[idx] = cached
+                else:
+                    pending.append((key, b))
+
+            if pending:
+                self.cache_misses += len(pending)
+                worker_q: queue.Queue[subprocess.Popen[str]] = queue.Queue()
+                for p in pool:
+                    worker_q.put(p)
+
+                def _run_one(item: tuple[str, chess.Board]) -> tuple[str, OracleEval]:
+                    k, brd = item
+                    proc = worker_q.get()
+                    try:
+                        return k, self._eval_on_proc(proc, brd)
+                    finally:
+                        worker_q.put(proc)
+
+                try:
+                    with concurrent.futures.ThreadPoolExecutor(
+                        max_workers=min(len(pool), len(pending)),
+                        thread_name_prefix="lc0-pool",
+                    ) as ex:
+                        evaluated = list(ex.map(_run_one, pending))
+                except Exception as exc:
+                    self._close_unlocked()
+                    if isinstance(exc, NeuralOracleError):
+                        raise
+                    raise NeuralOracleError(f"lc0 batch evaluation failed: {exc}") from exc
+
+                for key, ev in evaluated:
+                    self._cache[key] = ev
+                    if len(self._cache) > self.max_cache_size:
+                        self._cache.popitem(last=False)
+                    for idx in key_indices[key]:
+                        results[idx] = ev
+
+        return [r for r in results if r is not None]
+
     def new_game(self) -> None:
         with self._lock:
+            procs = []
             if self.proc is not None and self.proc.poll() is None:
+                procs.append(self.proc)
+            procs.extend(p for p in self._extra_procs if p.poll() is None)
+            for p in procs:
                 try:
-                    self._send_unlocked("ucinewgame")
-                    self._send_unlocked("isready")
-                    self._read_until_unlocked("readyok", timeout_s=self.command_timeout_s)
+                    self._send_to_proc(p, "ucinewgame")
+                    self._send_to_proc(p, "isready")
+                    self._read_until_from_proc(p, "readyok", timeout_s=self.command_timeout_s)
                 except Exception as exc:
                     self._close_unlocked()
                     raise NeuralOracleError(f"lc0 ucinewgame failed: {exc}") from exc
 
-    def _close_unlocked(self) -> None:
-        if self.proc is not None:
+    @staticmethod
+    def _close_proc(proc: subprocess.Popen[str] | None) -> None:
+        if proc is not None:
             try:
-                if self.proc.poll() is None and self.proc.stdin is not None:
-                    self.proc.stdin.write("quit\n")
-                    self.proc.stdin.flush()
-                self.proc.wait(timeout=2.0)
+                if proc.poll() is None and proc.stdin is not None:
+                    proc.stdin.write("quit\n")
+                    proc.stdin.flush()
+                proc.wait(timeout=2.0)
             except Exception:
                 try:
-                    self.proc.kill()
+                    proc.kill()
                 except Exception:
                     pass
-            self.proc = None
+
+    def _close_unlocked(self) -> None:
+        self._close_proc(self.proc)
+        self.proc = None
+        for p in self._extra_procs:
+            self._close_proc(p)
+        self._extra_procs = []
 
     def close(self) -> None:
         with self._lock:
@@ -497,6 +649,7 @@ class MockNeuralOracle:
         *,
         eval_fn: Callable[[chess.Board], OracleEval] | None = None,
         max_cache_size: int = 4096,
+        workers: int = 1,
     ) -> None:
         self._table: dict[str, OracleEval] = {}
         if table:
@@ -507,9 +660,16 @@ class MockNeuralOracle:
         self._eval_fn = eval_fn
         self._cache: OrderedDict[str, OracleEval] = OrderedDict()
         self.max_cache_size = max(64, int(max_cache_size))
+        self.workers = max(1, min(4, int(workers)))
         self.cache_hits = 0
         self.cache_misses = 0
         self.calls = 0
+
+    def peek_cached(self, board: chess.Board) -> OracleEval | None:
+        term = _terminal_eval(board)
+        if term is not None:
+            return term
+        return self._cache.get(position_cache_key(board))
 
     def evaluate(self, board: chess.Board) -> OracleEval:
         term = _terminal_eval(board)
@@ -547,6 +707,9 @@ class MockNeuralOracle:
         if len(self._cache) > self.max_cache_size:
             self._cache.popitem(last=False)
         return res
+
+    def evaluate_batch(self, boards: Sequence[chess.Board]) -> list[OracleEval]:
+        return [self.evaluate(b) for b in boards]
 
     def new_game(self) -> None:
         pass
