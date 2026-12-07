@@ -334,3 +334,6 @@
 - [x] Update `marvijo.com` Azure SWA proxy (`api/src/functions/aichess.js`, `api/src/aichess-core.js`, `api/test/aichess-core.test.js`) to forward `POST api/human-move` (`<= 4096` bytes) and reject other `POST` paths (`405`) or oversized bodies (`413`) (PRD 208d).
 - [x] Add token-gated interactive Human Player click/drag-to-move, legal-move highlighting, promotion picker, human-side orientation, and Resign confirmation to `tools/llm_tournament_viewer.py` and export to `marvijo.com/frontend/public/ai-chess/index.html` (PRD 208e).
 - [x] Validate syntax checks, PR/squash-merge both repos, deploy relay to `marvijo-free-vps`, and verify live `https://marvijo.com/ai-chess` (Validation 105).
+- [x] Add `engines/ai-natural-neon/train/prepare_sft_dataset.py` to convert `games.jsonl`, `coaching_corrections.jsonl`, and `COACHING_PLAYBOOK.md` into Qwen3 `<think>` SFT chat JSONL and DPO pairs with `python-chess` move validation (PRD 106).
+- [x] Add `engines/ai-natural-neon/train/train_qwen3_colab.py` resume-safe LoRA SFT + optional `--dpo` trainer for `Qwen/Qwen3-4B` on Colab Pro+ GPU with CPU-training guard (PRD 106).
+- [x] Add `engines/ai-natural-neon/train/serve_qwen3_http.py` OpenAI-compatible `/v1/chat/completions` server with `enable_thinking=True` and zero fallback moves, plus `engines/ai-natural-neon/train/README.md` runbook (PRD 106).
