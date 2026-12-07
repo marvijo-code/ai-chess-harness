@@ -170,6 +170,17 @@ body.stream .side > .card, body.stream .boards { transform-origin: top left; }
 .evalline.result .score { color: #ffd479; }
 .evalline.result .pv { color: var(--text); }
 .evalline.hold .score { opacity: .6; }   /* the score of the position before: the new one is on its way */
+.eng-toggle { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 8px; min-width: 0; }
+.eng-toggle[hidden] { display: none; }
+.eng-toggle .et-btn { background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
+  padding: 3px 10px; font: 600 12px/1.35 "Segoe UI", system-ui, sans-serif; cursor: pointer; max-width: 100%; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: border-color .15s ease, color .15s ease, background .15s ease; }
+.eng-toggle .et-btn:hover { color: var(--text); border-color: rgba(91, 157, 255, .5); }
+.eng-toggle .et-btn.on { color: var(--accent); background: rgba(91, 157, 255, .14); border-color: rgba(91, 157, 255, .6); }
+.eng-toggle .et-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.card.focused .infocol .eng-toggle { margin-top: 6px; }
+body.stream .eng-toggle { margin-top: 4px; gap: 4px; }
+body.stream .eng-toggle .et-btn { padding: 2px 8px; font-size: 11px; }
 .chip.btn { cursor: pointer; user-select: none; } .chip.btn.on { color: var(--accent); border-color: rgba(91, 157, 255, .5); }
 .chip.btn.gesture { color: var(--warn); border-color: rgba(245, 185, 66, .45); }
 .comment { margin-top: 10px; padding: 9px 11px; background: var(--panel-2); border-radius: 10px; font-size: 14px; min-height: 58px; overflow-wrap: anywhere; }
@@ -703,6 +714,11 @@ body.stream .hdr-links, body.stream .extras, body.stream .archive-bar { display:
   .rc-m .bd { grid-column: 1 / -1; white-space: nowrap; }
   .rc-m .how { grid-column: 1 / -1; margin-top: 0; }
   .rc-r { grid-template-columns: 30px minmax(min-content, 1fr) 76px 74px; }
+  .board-wrap { grid-template-columns: 12px minmax(0, 1fr); gap: 6px; }
+  .eng-toggle { gap: 5px; margin-top: 6px; }
+  .eng-toggle .et-btn { min-height: 34px; padding: 5px 10px; font-size: 12px; flex: 1 1 auto; }
+  .evalline { flex-wrap: wrap; gap: 4px 8px; padding: 6px 8px; font-size: 12px; }
+  .evalline .pv { flex: 1 1 100%; order: 2; }
 }
 @media (max-width: 520px) {
   .pbar .name { font-size: 15px; }
@@ -712,6 +728,8 @@ body.stream .hdr-links, body.stream .extras, body.stream .archive-bar { display:
   .rc-r { grid-template-columns: 20px minmax(min-content, 1fr) 58px 52px; gap: 6px; font-size: 14px; }
   .bk-semis { grid-template-columns: minmax(0, 1fr); }
   .pair { grid-template-columns: minmax(min-content, 1fr) 46px minmax(min-content, 1fr); }
+  .eng-toggle .et-btn { min-height: 34px; padding: 4px 8px; font-size: 11.5px; }
+  .evalline .score { font-size: 14px; min-width: 48px; }
 }
 </style>
 </head>
@@ -908,9 +926,95 @@ function trackEval(game, ply) {
   if (Math.abs(cp) >= 10000) { out.mate = cp > 0 ? 1 : -1; out.trackMate = true; } else out.cp = cp;
   return out;
 }
-function evalFor(game, ply, total) {
-  if (!analysisOn) return null;
-  if (ply >= total && gameOver(game)) return resultEval(game);   // the final position: the result, not a score
+function isSf19Name(name) { return /\bstockfish\b/i.test(String(name || "")); }
+function sf19SideOf(game) {
+  if (!game) return null;
+  if (isSf19Name(game.white)) return "white";
+  if (isSf19Name(game.black)) return "black";
+  return null;
+}
+function hasExternalAnalyzer() { return !!(data && data.analysis_engine); }
+function hasSf19Option(game) { return !!game && hasExternalAnalyzer() && !isSf19Name(game.white) && !isSf19Name(game.black); }
+function moveUsesSidePov(comment) {
+  const s = String(comment || "");
+  return /^\s*Engine:\s/m.test(s) || /Win prob \(side to move\):/i.test(s);
+}
+function parseThinkingEval(text, side, engineName) {
+  const s = String(text || "");
+  if (!s) return null;
+  const sign = side === "black" ? -1 : 1;
+  const pvM = s.match(/^\s*PV:\s*([^\r\n]+)/im);
+  const pv = pvM ? pvM[1].trim() : "";
+  const best = pv ? pv.split(/\s+/)[0] : "";
+  const dM = s.match(/\bdepth[=\s]+(\d+)/i);
+  const depth = dM ? Number(dM[1]) : 0;
+  let mate = null;
+  const mEval = s.match(/^\s*Eval:\s*([+-]?M\d+|#[+-]?\d+)/im) || s.match(/\bscore\s+mate\s+([+-]?\d+)/i);
+  if (mEval) {
+    const raw = mEval[1].replace(/[M#]/gi, "");
+    const n = parseInt(raw, 10);
+    if (Number.isFinite(n) && n !== 0) mate = n * sign;
+  } else {
+    const mIn = s.match(/\bmate\s+in\s+(\d+)\b/i);
+    if (mIn) {
+      const n = parseInt(mIn[1], 10);
+      if (Number.isFinite(n) && n > 0) mate = n * sign;
+    }
+  }
+  if (mate !== null) return { mate, depth, best, pv, engine: engineName || "" };
+  let rawCp = null;
+  let m = s.match(/^\s*Eval:[^\r\n]*?\(\s*([+-]?\d+)\s*cp\s*\)/im);
+  if (m) rawCp = parseInt(m[1], 10);
+  else if ((m = s.match(/^\s*Eval:\s*([+-]?\d+)\s*cp\b/im))) rawCp = parseInt(m[1], 10);
+  else if ((m = s.match(/approx\s*([+-]?\d+)\s*cp\b/i))) rawCp = parseInt(m[1], 10);
+  else if ((m = s.match(/^\s*Eval:\s*([+-]?\d+(?:\.\d+)?)\s*pawns?\b/im))) rawCp = Math.round(parseFloat(m[1]) * 100);
+  else if ((m = s.match(/\bscore\s+cp\s+([+-]?\d+)/i))) rawCp = parseInt(m[1], 10);
+  if (rawCp !== null && Number.isFinite(rawCp)) return { cp: rawCp * sign, depth, best, pv, engine: engineName || "" };
+  return null;
+}
+function moveEval(game, m) {
+  if (!m) return null;
+  const comment = String(m.comment || "");
+  const eng = (game && game[m.side]) || "";
+  const parsed = parseThinkingEval(comment, m.side, eng);
+  if (typeof m.eval_cp === "number" && Number.isFinite(m.eval_cp)) {
+    const sidePov = moveUsesSidePov(comment);
+    const signed = (sidePov && m.side === "black") ? -m.eval_cp : m.eval_cp;
+    const out = { depth: (parsed && parsed.depth) || 0, best: (parsed && parsed.best) || "", pv: (parsed && parsed.pv) || "",
+      engine: eng || (parsed && parsed.engine) || "", side: m.side, source: "move" };
+    if (parsed && typeof parsed.mate === "number") out.mate = parsed.mate;
+    else if (Math.abs(signed) >= 10000) { out.mate = signed > 0 ? 1 : -1; out.trackMate = true; }
+    else out.cp = signed;
+    return out;
+  }
+  if (parsed && hasScore(parsed)) return { ...parsed, engine: eng || parsed.engine || "", side: m.side, source: "move" };
+  return null;
+}
+function liveThinkingSide(game) {
+  if (!game || game.status !== "live") return null;
+  if (game.thinking && (game.thinking.side === "white" || game.thinking.side === "black")) return game.thinking.side;
+  const turn = String(game.fen || "").split(" ")[1];
+  if (turn === "b") return "black";
+  if (turn === "w") return "white";
+  return ((game.moves || []).length % 2) ? "black" : "white";
+}
+function sideMoveEval(game, side, maxPly, liveThink) {
+  if (!game || (side !== "white" && side !== "black")) return null;
+  if (liveThink && liveThink.live && liveThink.side === side && liveThink.text) {
+    const cur = parseThinkingEval(liveThink.text, side, game[side]);
+    if (hasScore(cur)) return { ...cur, engine: game[side] || cur.engine || "", side, source: "live-thinking" };
+  }
+  const moves = game.moves || [];
+  const limit = Math.min(moves.length, Math.max(0, maxPly | 0));
+  for (let i = limit - 1; i >= 0; i--) {
+    if (moves[i] && moves[i].side === side) {
+      const ev = moveEval(game, moves[i]);
+      if (hasScore(ev)) return ev;
+    }
+  }
+  return null;
+}
+function externalEvalFor(game, ply, total) {
   if (ply >= total && game.status === "live") {
     const cur = (data.analysis || {})[game.id];
     if (hasScore(cur)) { liveEvalHold[game.id] = cur; return cur; }
@@ -919,6 +1023,7 @@ function evalFor(game, ply, total) {
     const held = liveEvalHold[game.id];
     return hasScore(held) ? { ...held, best: "", pv: "", depth: 0, hold: true } : null;
   }
+  if (ply >= total && hasScore(game.eval)) return game.eval;
   const tracked = trackEval(game, ply);
   if (tracked !== undefined) return hasScore(tracked) ? tracked : null;
   if (analyzeOff) return undefined;
@@ -934,6 +1039,70 @@ function evalFor(game, ply, total) {
   }
   return hasScore(have) ? have : null;
 }
+function sf19FallbackEval(game, ply, total, liveThink) {
+  const ext = externalEvalFor(game, ply, total);
+  if (hasScore(ext)) return ext;
+  const sfSide = sf19SideOf(game);
+  if (sfSide) {
+    const ev = sideMoveEval(game, sfSide, ply, liveThink);
+    if (hasScore(ev)) return ev;
+  }
+  return null;
+}
+function hasAnyEval(game, think) {
+  if (!game) return false;
+  if (data && (data.analysis_engine || (data.eval_track && data.eval_track[game.id]) || (data.analysis && data.analysis[game.id]))) return true;
+  if (hasScore(game.eval) || sf19SideOf(game)) return true;
+  if (think && think.text && hasScore(parseThinkingEval(think.text, think.side, game[think.side]))) return true;
+  const moves = game.moves || [];
+  for (let i = 0; i < moves.length; i++) {
+    if (hasScore(moveEval(game, moves[i]))) return true;
+  }
+  return false;
+}
+function evalFor(game, ply, total, opts) {
+  if (!analysisOn) return null;
+  const o = opts || {};
+  const mode = o.mode || "running";
+  const liveThink = o.liveThink || null;
+  const moves = game.moves || [];
+  if (mode === "sf19") {
+    const ext = externalEvalFor(game, ply, total);
+    if (hasScore(ext)) return ext;
+    if (ply >= total && gameOver(game)) return resultEval(game);
+    return null;
+  }
+  if (mode === "white" || mode === "black") {
+    const own = sideMoveEval(game, mode, ply, liveThink);
+    if (hasScore(own)) return own;
+    const sf = sf19FallbackEval(game, ply, total, liveThink);
+    if (hasScore(sf)) return { ...sf, fallback: true, engine: sf.engine || data.analysis_engine || "Stockfish 19" };
+    return null;
+  }
+  if (ply >= total && gameOver(game)) return resultEval(game);   // the final position: the result, not a score
+  if (ply >= total && game.status === "live") {
+    const curSide = liveThinkingSide(game);
+    if (liveThink && liveThink.live && liveThink.side === curSide && liveThink.text) {
+      const curLive = parseThinkingEval(liveThink.text, curSide, game[curSide]);
+      if (hasScore(curLive)) return { ...curLive, engine: game[curSide] || curLive.engine || "", side: curSide, source: "live-thinking" };
+    }
+    const curOwn = sideMoveEval(game, curSide, total, null);
+    if (hasScore(curOwn)) return curOwn;
+    if (hasExternalAnalyzer()) return externalEvalFor(game, ply, total);
+    const sf = sf19FallbackEval(game, ply, total, liveThink);
+    if (hasScore(sf)) return { ...sf, fallback: true, engine: sf.engine || data.analysis_engine || "Stockfish 19" };
+    const ext = externalEvalFor(game, ply, total);
+    return ext === undefined ? null : ext;
+  }
+  if (ply > 0 && moves[ply - 1]) {
+    const mv = moveEval(game, moves[ply - 1]);
+    if (hasScore(mv)) return mv;
+  }
+  const sf = sf19FallbackEval(game, ply, total, liveThink);
+  if (hasScore(sf)) return sf;
+  const ext = externalEvalFor(game, ply, total);
+  return ext;
+}
 // The card over the board of a finished game: the score, the winner and why it ended (owner 2026-10-26).
 function resultCard(game) {
   const sc = gameScore(game);
@@ -945,18 +1114,23 @@ function resultCard(game) {
   return { draw: false, html: `<div class="k">Winner</div><div class="r">${score}</div><div class="n">${pn(winnerOf(game))}</div>${tail}` };
 }
 // The line beside the score: the best move while the game goes on, who won once it is decided.
-function evalPv(ev) {
-  if (!ev) return "analysing...";
+function evalPv(ev, mode) {
+  if (!ev) {
+    if (mode === "white" || mode === "black" || !hasExternalAnalyzer()) return "no eval yet";
+    return "analysing...";
+  }
   if (ev.result) return esc(ev.draw ? "Draw" : `${ev.winner || "the winner"} won`) + (ev.why ? " - " + esc(ev.why) : "");
   if (ev.over) return "position decided";
   if (ev.best) return "best " + esc(ev.best) + (ev.pv ? " - " + esc(ev.pv) : "");
-  if (ev.track) return "";
-  return "analysing...";
+  if (ev.track || ev.source) return "";
+  return hasExternalAnalyzer() ? "analysing..." : "no eval yet";
 }
 function evalEngine(ev) {
   if (ev && ev.result) return "result";
-  return esc((ev && ev.engine) || data.analysis_engine || "Stockfish")
-    + (ev && ev.depth && ev.depth < 99 ? " d" + ev.depth : "");
+  if (!ev) return esc(data.analysis_engine || "Stockfish");
+  return esc(ev.engine || data.analysis_engine || "Stockfish")
+    + (ev.depth && ev.depth < 99 ? " d" + ev.depth : "")
+    + (ev.fallback ? " (fallback)" : "");
 }
 // EVAL-BAR-END
 
@@ -1122,7 +1296,7 @@ function cardFor(id) {
       <div class="board-wrap" data-part="wrap"><div class="evalbar unknown" data-part="evalbar" title="Stockfish evaluation, White at the bottom"><div class="white" data-part="evalwhite"></div><div class="mid"></div></div><div class="board-box"><div class="board" data-part="board"></div><div class="bwin" data-part="boardwin" hidden></div></div></div>
       <div class="pbar" data-part="white"></div><div class="caption" data-part="caption" style="display:none"></div><div class="lb lb-under" data-part="lbunder"></div></div>
     <div class="vsplit" data-part="vsplit" role="separator" aria-orientation="vertical" aria-label="Resize the board and the panel beside it" title="Drag to make the board bigger or the panel wider. Double-click to reset." tabindex="0"></div>
-    <div class="infocol"><div class="lstrip" data-part="strip"><div data-part="striphead"></div><div class="ls-grid" data-part="stripgrid"></div></div><div class="evalline" data-part="evalline"></div><div class="comment" data-part="comment"></div>
+    <div class="infocol"><div class="lstrip" data-part="strip"><div data-part="striphead"></div><div class="ls-grid" data-part="stripgrid"></div></div><div class="eng-toggle" data-part="engtoggle" role="group" aria-label="Engine evaluation and thinking view"></div><div class="evalline" data-part="evalline"></div><div class="comment" data-part="comment"></div>
       <div class="comment" data-part="result" style="display:none"></div><div class="moves" data-part="moves"></div><div class="nav" data-part="nav"></div>
       <div class="thinking" data-part="thinking"><button type="button" class="think-head" data-part="thinkhead" data-think-toggle aria-expanded="false"></button><div class="think-body" data-part="thinkbody" hidden></div></div></div>
     <div class="lb lb-side" data-part="lbside"></div>`;
@@ -1195,13 +1369,141 @@ function updateMoves(c, game, ply, pinned, ann) {
 // ---- thinking panel: the text a model streams while it decides a move -------------------------
 const THINK_KEEP = 150000;    // characters kept per panel; older text is dropped from the top
 const thinkOpen = { grid: store("swissThinking.grid") === "open", focus: store("swissThinking.focus") !== "closed" };
+const engViewMem = {};
+function engViewMap() {
+  try {
+    const raw = store("swissEngView");
+    if (raw) {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === "object") return obj;
+    }
+  } catch (e) { /* ignore */ }
+  return { ...engViewMem };
+}
+function engViewKey(game) {
+  return `${(data && data.id) || "live"}:${game && game.id ? game.id : ""}`;
+}
+function engViewFor(game) {
+  if (!game || !game.id) return "running";
+  const m = engViewMap()[engViewKey(game)];
+  if (m === "white" || m === "black" || m === "running") return m;
+  if (m === "sf19" && hasSf19Option(game)) return "sf19";
+  return "running";
+}
+function setEngView(gameId, mode) {
+  const game = data && data.games ? data.games[gameId] : null;
+  const k = engViewKey(game || { id: gameId });
+  const m = engViewMap();
+  if (!mode || mode === "running") delete m[k];
+  else m[k] = mode;
+  const keys = Object.keys(m);
+  while (keys.length > 40) delete m[keys.shift()];
+  for (const key of Object.keys(engViewMem)) delete engViewMem[key];
+  Object.assign(engViewMem, m);
+  try { store("swissEngView", JSON.stringify(m)); } catch (e) { /* ignore */ }
+}
+function updateEngToggle(c, game) {
+  const el = c.parts.engtoggle;
+  if (!el) return;
+  const active = engViewFor(game);
+  const wName = String(game.white || "White");
+  const bName = String(game.black || "Black");
+  const opts = [
+    { id: "running", label: "Running", title: "Show the currently running engine's eval and thinking (default)" },
+    { id: "white", label: `White: ${wName}`, title: `Show White (${wName}) evaluation and thinking` },
+    { id: "black", label: `Black: ${bName}`, title: `Show Black (${bName}) evaluation and thinking` },
+  ];
+  if (hasSf19Option(game)) {
+    const sfLabel = isSf19Name(data.analysis_engine) ? "SF19" : String(data.analysis_engine || "SF19");
+    opts.push({ id: "sf19", label: sfLabel, title: `Show ${data.analysis_engine || "Stockfish 19"} evaluation and summary` });
+  }
+  const html = opts.map(o => `<button type="button" class="et-btn${active === o.id ? " on" : ""}" data-eng-view="${o.id}" aria-pressed="${active === o.id ? "true" : "false"}" title="${esc(o.title)}">${esc(o.label)}</button>`).join("");
+  el.hidden = false;
+  setHTML(el, html);
+}
 function thinkMode() { return focusId ? "focus" : "grid"; }
-function newThink(key) { return { key, ply: 0, live: false, name: "", text: "", since: 0, size: 0, exists: null, clipped: false, loaded: false, inflight: false, follow: true, top: 0 }; }
+function newThink(key) { return { key, ply: 0, live: false, mode: "running", side: null, name: "", text: "", since: 0, size: 0, exists: null, clipped: false, loaded: false, inflight: false, follow: true, top: 0, fallbackComment: "", emptyNote: "", skipFetch: false, sfSig: null }; }
 function sizeText(n) { return n < 1000 ? `${n} chars` : `${(n / 1000).toFixed(1)}k chars`; }
-function thinkTarget(game, ply, total) {
+function thinkTarget(game, ply, total, mode) {
+  const moves = game.moves || [];
+  const m = mode || "running";
+  if (m === "sf19") {
+    return { ply, live: false, mode: "sf19", side: null, name: (data && data.analysis_engine) || "Stockfish 19", fallbackComment: "", emptyNote: "", skipFetch: true };
+  }
+  if (m === "white" || m === "black") {
+    const liveSide = game.status === "live" && ply >= total ? liveThinkingSide(game) : null;
+    if (liveSide === m) {
+      return { ply: total + 1, live: true, mode: m, side: m, name: game[m] || m, fallbackComment: "", emptyNote: "", skipFetch: false };
+    }
+    const limit = Math.min(moves.length, Math.max(0, ply | 0));
+    for (let i = limit - 1; i >= 0; i--) {
+      if (moves[i] && moves[i].side === m) {
+        return { ply: i + 1, live: false, mode: m, side: m, name: game[m] || m, fallbackComment: String(moves[i].comment || ""), emptyNote: "", skipFetch: false };
+      }
+    }
+    return { ply: 0, live: false, mode: m, side: m, name: game[m] || m, fallbackComment: "", emptyNote: `No thinking recorded yet for ${game[m] || m}.`, skipFetch: true };
+  }
   // Following a live game: the side to move is thinking about ply total + 1 right now.
-  if (game.status === "live" && ply >= total) return { ply: total + 1, live: true };
-  return { ply, live: false };   // the thinking that produced move `ply` (0 = start position)
+  if (game.status === "live" && ply >= total) {
+    const curSide = liveThinkingSide(game);
+    return { ply: total + 1, live: true, mode: "running", side: curSide, name: curSide ? (game[curSide] || "") : "", fallbackComment: "", emptyNote: "", skipFetch: false };
+  }
+  const mv = ply > 0 && moves[ply - 1] ? moves[ply - 1] : null;
+  const mvSide = mv ? mv.side : (ply > 0 ? (ply % 2 ? "white" : "black") : null);
+  return { ply, live: false, mode: "running", side: mvSide, name: mvSide ? (game[mvSide] || "") : "", fallbackComment: mv ? String(mv.comment || "") : "", emptyNote: "", skipFetch: false };
+}
+function sf19SummaryText(game, ply, total) {
+  const ev = externalEvalFor(game, ply, total);
+  const eng = (ev && ev.engine) || (data && data.analysis_engine) || "Stockfish 19";
+  if (hasScore(ev)) {
+    const lines = [`Engine: ${eng}`, `Eval (White POV): ${evalText(ev)}`];
+    if (ev.depth) lines.push(`Depth: ${ev.depth}`);
+    if (ev.best) lines.push(`Best move: ${ev.best}`);
+    if (ev.pv) lines.push(`PV: ${ev.pv}`);
+    if (ev.hold) lines.push("Holding previous position eval while analysing new position.");
+    return lines.join("\n");
+  }
+  if (ply >= total && gameOver(game)) {
+    return `Game finished (${game.result || ""}${game.termination ? " - " + game.termination : ""}).`;
+  }
+  return `No ${eng} analysis recorded yet for this position.`;
+}
+function applyFallbackThinking(c, t) {
+  t.loaded = true;
+  if (t.fallbackComment && !t.live) {
+    t.exists = true;
+    t.text = t.fallbackComment;
+    t.size = t.fallbackComment.length;
+    t.since = t.size;
+    t.clipped = false;
+  } else {
+    t.exists = false;
+    t.text = "";
+    t.since = 0;
+    t.size = 0;
+    t.clipped = false;
+  }
+  paintThinking(c, null);
+  drawThinkHead(c);
+}
+function paintEval(c, game, ev, mode) {
+  const p = c.parts;
+  p.wrap.classList.toggle("no-eval", ev === undefined);
+  p.evalbar.style.display = ev === undefined ? "none" : "";
+  p.evalline.style.display = ev === undefined ? "none" : "";
+  if (ev !== undefined) {
+    const share = whiteShare(ev);
+    // No reading: a hatched bar, never a made up 50% (the middle reads as an even game).
+    p.evalbar.classList.toggle("unknown", share === null);
+    p.evalbar.classList.toggle("done", !!(ev && ev.result));
+    if (share !== null) {
+      const h = Math.max(0, Math.min(100, share)).toFixed(1) + "%";
+      if (p.evalwhite.style.height !== h) p.evalwhite.style.height = h;
+    }
+    p.evalline.classList.toggle("hold", !!(ev && ev.hold));
+    p.evalline.classList.toggle("result", !!(ev && ev.result));
+    setHTML(p.evalline, `<span class="score">${evalText(ev)}</span><span class="pv">${evalPv(ev, mode)}</span><span class="eng">${evalEngine(ev)}</span>`);
+  }
 }
 function drawThinkHead(c) {
   const t = c.think;
@@ -1217,7 +1519,8 @@ function restoreThinkScroll(c) {
 function paintThinking(c, chunk) {
   const t = c.think, box = c.parts.thinkbody;
   let note = "";
-  if (t.ply < 1) note = "Start position: pick a move to see the thinking behind it.";
+  if (t.emptyNote) note = t.emptyNote;
+  else if (t.ply < 1 && t.mode !== "sf19") note = "Start position: pick a move to see the thinking behind it.";
   else if (!t.loaded) note = "Loading...";
   else if (!t.exists) note = "No visible thinking for this move.";
   else if (!t.text) note = "Waiting for the first words...";
@@ -1252,20 +1555,29 @@ function paintThinking(c, chunk) {
 }
 async function fetchThinking(c) {
   const t = c.think;
-  if (t.inflight || t.ply < 1) return;
-  if (HOSTED && isArchive()) return;   // the relay keeps the thinking text of the live tournament only
+  if (t.inflight || t.skipFetch || t.ply < 1) return;
+  if (HOSTED && isArchive()) { applyFallbackThinking(c, t); return; }   // the relay keeps the thinking text of the live tournament only
   t.inflight = true;
   const q = archiveId ? `&id=${encodeURIComponent(archiveId)}` : "";
   try {
     const res = await fetch(`${API_BASE}/api/thinking?game=${encodeURIComponent(c.id)}&ply=${t.ply}&since=${t.since}${q}`, { cache: "no-store" });
     const j = res.ok ? await res.json() : null;
-    if (!j || c.think !== t) return;   // failed (retried next tick) or already on another move
+    if (c.think !== t) return;   // already on another move
+    if (!j) {
+      if (!t.loaded && t.fallbackComment && !t.live) applyFallbackThinking(c, t);
+      return;
+    }
     const firstLoad = !t.loaded;
     t.loaded = true;
     t.exists = !!j.exists;
     let chunk = null;
-    if (!j.exists) { t.text = ""; t.since = 0; t.size = 0; t.clipped = false; }
-    else {
+    if (!j.exists || (!j.text && !t.live && t.fallbackComment)) {
+      if (t.fallbackComment && !t.live) {
+        t.exists = true; t.text = t.fallbackComment; t.size = t.fallbackComment.length; t.since = t.size; t.clipped = false;
+      } else {
+        t.text = ""; t.since = 0; t.size = 0; t.clipped = false;
+      }
+    } else {
       if (!firstLoad && t.since > 0 && j.from === t.since && !j.truncated) { chunk = j.text; t.text += j.text; }
       else { t.text = j.text; t.clipped = !!j.truncated || j.from > 0; }
       t.size = j.size; t.since = j.size;
@@ -1273,36 +1585,76 @@ async function fetchThinking(c) {
     }
     if (firstLoad || chunk !== "") paintThinking(c, firstLoad ? null : chunk);
     drawThinkHead(c);
-  } catch (e) { /* try again next tick */ } finally { t.inflight = false; }
+    if (t.live && c.game && c.el.isConnected) {
+      const ev = analysisOn && (data.analysis_engine || c.won || hasAnyEval(c.game, t) || t.mode !== "running")
+        ? evalFor(c.game, c.ply, c.total, { mode: t.mode, liveThink: t }) : undefined;
+      paintEval(c, c.game, ev, t.mode);
+    }
+  } catch (e) {
+    if (c.think === t && !t.loaded && t.fallbackComment && !t.live) applyFallbackThinking(c, t);
+  } finally { t.inflight = false; }
 }
-function updateThinking(c, game, ply, total) {
+function updateThinking(c, game, ply, total, mode) {
   const p = c.parts;
-  const tg = thinkTarget(game, ply, total);
-  const key = `${game.id}|${tg.ply}`;
+  const tg = thinkTarget(game, ply, total, mode);
+  const key = `${game.id}|${tg.mode}|${tg.ply}`;
   if (c.think.key !== key) {
     c.think = newThink(key);
     c.think.ply = tg.ply;
-    c.think.name = tg.ply > 0 ? game[tg.ply % 2 ? "white" : "black"] : "";
+    c.think.mode = tg.mode;
+    c.think.side = tg.side;
+    c.think.name = tg.name;
+    c.think.fallbackComment = tg.fallbackComment || "";
+    c.think.emptyNote = tg.emptyNote || "";
+    c.think.skipFetch = !!tg.skipFetch;
     p.thinkbody._sig = null;
   }
   const t = c.think;
   t.live = tg.live;
+  t.fallbackComment = tg.fallbackComment || "";
+  t.emptyNote = tg.emptyNote || "";
+  t.skipFetch = !!tg.skipFetch;
+  if (tg.mode === "sf19") {
+    const sum = sf19SummaryText(game, ply, total);
+    if (t.sfSig !== sum) {
+      t.sfSig = sum;
+      t.loaded = true;
+      t.exists = true;
+      t.text = sum;
+      t.size = sum.length;
+      t.clipped = false;
+      p.thinkbody._sig = null;
+    }
+  } else if (t.emptyNote) {
+    t.loaded = true;
+    t.exists = false;
+  } else if (HOSTED && isArchive() && !t.loaded) {
+    t.loaded = true;
+    t.exists = !!t.fallbackComment;
+    t.text = t.fallbackComment || "";
+    t.size = t.text.length;
+    t.clipped = false;
+  }
   drawThinkHead(c);
   const open = thinkOpen[thinkMode()];
   p.thinking.classList.toggle("open", open);
   if (p.thinkhead.getAttribute("aria-expanded") !== String(open)) p.thinkhead.setAttribute("aria-expanded", String(open));
-  if (!open) { if (!p.thinkbody.hidden) p.thinkbody.hidden = true; return; }
+  if (!open) {
+    if (!p.thinkbody.hidden) p.thinkbody.hidden = true;
+    if (p.thinkbody._sig === null || p.thinkbody._sig === undefined) paintThinking(c, null);
+    return;
+  }
   const opened = p.thinkbody.hidden;
   if (opened) p.thinkbody.hidden = false;
   if (p.thinkbody._sig === null || p.thinkbody._sig === undefined) paintThinking(c, null);
   else if (opened) restoreThinkScroll(c);
-  if (!t.loaded) fetchThinking(c);
+  if (!t.loaded && !t.skipFetch) fetchThinking(c);
 }
 setInterval(() => {
   if (!thinkOpen[thinkMode()]) return;
   for (const c of cards.values()) {
     const t = c.think;
-    if (c.el.isConnected && t.ply >= 1 && (t.live || !t.loaded)) fetchThinking(c);
+    if (c.el.isConnected && !t.skipFetch && t.ply >= 1 && (t.live || !t.loaded)) fetchThinking(c);
   }
 }, HOSTED ? 2000 : 1000);
 
@@ -1355,23 +1707,11 @@ function updateCard(c, game, now) {
   }
   // undefined = analysis panel hidden; null = no number for this position (the bar keeps its last fill).
   // A finished game shows its result even when this page has no engine (an earlier tournament on marvijo.com).
-  const ev = analysisOn && (data.analysis_engine || won) ? evalFor(game, ply, total) : undefined;
-  p.wrap.classList.toggle("no-eval", ev === undefined);
-  p.evalbar.style.display = ev === undefined ? "none" : "";
-  p.evalline.style.display = ev === undefined ? "none" : "";
-  if (ev !== undefined) {
-    const share = whiteShare(ev);
-    // No reading: a hatched bar, never a made up 50% (the middle reads as an even game).
-    p.evalbar.classList.toggle("unknown", share === null);
-    p.evalbar.classList.toggle("done", !!(ev && ev.result));
-    if (share !== null) {
-      const h = Math.max(0, Math.min(100, share)).toFixed(1) + "%";
-      if (p.evalwhite.style.height !== h) p.evalwhite.style.height = h;
-    }
-    p.evalline.classList.toggle("hold", !!(ev && ev.hold));
-    p.evalline.classList.toggle("result", !!(ev && ev.result));
-    setHTML(p.evalline, `<span class="score">${evalText(ev)}</span><span class="pv">${evalPv(ev)}</span><span class="eng">${evalEngine(ev)}</span>`);
-  }
+  const engMode = engViewFor(game);
+  c.game = game; c.ply = ply; c.total = total; c.won = won;
+  updateEngToggle(c, game);
+  const ev = analysisOn && (data.analysis_engine || won || hasAnyEval(game, c.think) || engMode !== "running") ? evalFor(game, ply, total, { mode: engMode, liveThink: c.think }) : undefined;
+  paintEval(c, game, ev, engMode);
   const shownMove = ply > 0 ? moves[ply - 1] : null;
   const commentWho = shownMove ? `${esc(game[shownMove.side])} - ${Math.ceil(shownMove.ply / 2)}${shownMove.side === "white" ? "." : "..."} ${esc(shownMove.san)}${nagHtml(ann[ply])}`
     + (shownMove.tries > 1 ? ` (try ${shownMove.tries})` : "") + ` - ${((shownMove.elapsed_ms || 0) / 1000).toFixed(0)}s`
@@ -1383,7 +1723,7 @@ function updateCard(c, game, now) {
   p.caption.style.display = cap ? "" : "none";
   setHTML(p.caption, (cap && caption.tag ? `<span class="cap-on">${esc(caption.tag)}</span>` : "") + esc(cap));
   updateMoves(c, game, ply, pinned, ann);
-  updateThinking(c, game, ply, total);
+  updateThinking(c, game, ply, total, engMode);
   setHTML(p.nav, `<button data-nav="first" title="First position">|&lt;</button><button data-nav="prev" title="Previous move (Left arrow)">&lt;</button><button data-nav="next" title="Next move (Right arrow)">&gt;</button><button data-nav="last" title="Last move">&gt;|</button>`
     + (pinned ? `<button data-nav="close">Back to live</button>` : "") + `<span class="ply">ply ${ply} / ${total}</span>`);
 }
@@ -2747,6 +3087,15 @@ document.addEventListener("click", ev => {
     thinkOpen[mode] = !thinkOpen[mode];
     store(`swissThinking.${mode}`, thinkOpen[mode] ? "open" : "closed");
     render();
+    return;
+  }
+  const engBtn = ev.target.closest("[data-eng-view]");
+  if (engBtn) {
+    const card = engBtn.closest("[data-game]");
+    if (card) {
+      setEngView(card.dataset.game, engBtn.dataset.engView);
+      render();
+    }
     return;
   }
   if (ev.target.closest("[data-unfocus]")) { setFocus(null); return; }
