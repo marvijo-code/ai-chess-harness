@@ -166,6 +166,23 @@ class ClimbAndViewerTests(unittest.TestCase):
             self.assertEqual(state["ladder"]["players"]["ai_natural_neon"]["depth"], 4)
             self.assertEqual(state["ladder"]["players"]["ai_natural_neon"]["streak"], 2)
 
+            # Verify viewer header config keys (no undefined fields)
+            cfg = state["config"]
+            self.assertEqual(cfg["maxAttempts"], 1)
+            self.assertEqual(cfg["startElo"], 1500)
+            self.assertEqual(cfg["eloK"], 32)
+            self.assertEqual(cfg["timeControlMs"], 600000)
+            self.assertEqual(cfg["incrementMs"], 0)
+
+            # Verify persistent climb.log milestones
+            climb_log = climb_dir / "climb.log"
+            self.assertTrue(climb_log.is_file())
+            log_text = climb_log.read_text(encoding="utf-8")
+            self.assertIn("attempt_start", log_text)
+            self.assertIn("game_start", log_text)
+            self.assertIn("game_finish", log_text)
+            self.assertIn("attempt_finish", log_text)
+
             summary_row = viewer.tournament_summary(state)
             self.assertEqual(summary_row["champion"], "ai_natural_neon")
             self.assertTrue(summary_row["finished"])
@@ -179,6 +196,20 @@ class ClimbAndViewerTests(unittest.TestCase):
 
             # Verify PGN archive
             self.assertTrue(Path(summary["pgn_path"]).is_file())
+
+
+    def test_depth_scaled_movetime_helper(self):
+        # Default step_ms=0 preserves backward-compatible constant movetime
+        for d in range(4, 10):
+            self.assertEqual(climb.compute_depth_movetime_ms(2500, d, start_depth=4, step_ms=0), 2500)
+
+        # --movetime-ms 2500 --depth-movetime-step-ms 500 scales D4..D9 cleanly
+        expected = {4: 2500, 5: 3000, 6: 3500, 7: 4000, 8: 4500, 9: 5000}
+        for d, exp in expected.items():
+            self.assertEqual(climb.compute_depth_movetime_ms(2500, d, start_depth=4, step_ms=500), exp)
+
+        # Capped sensibly at high depths
+        self.assertEqual(climb.compute_depth_movetime_ms(2500, 30, start_depth=4, step_ms=500, cap_ms=10000), 10000)
 
 
 class ReflectorTests(unittest.TestCase):
@@ -230,6 +261,59 @@ class ReflectorTests(unittest.TestCase):
             self.assertEqual(ai_chess_memory.line_problems("MEMORY.md", mem_text, ""), [])
             mirrored_mem = memory_repo / "agents" / "ai-natural-neon" / "MEMORY.md"
             self.assertTrue(mirrored_mem.is_file())
+
+    def test_reflector_respects_8_tool_cap_and_sharpens_existing(self):
+        pgn = (
+            '[Event "Test"]\n'
+            '[White "ai_natural_neon"]\n'
+            '[Black "Stockfish 19"]\n'
+            '[Result "0-1"]\n\n'
+            '1. f3 e5 2. g4 Qh4# 0-1\n'
+        )
+        dummy_tool = (
+            '"""Custom tactical and king safety check."""\n'
+            'import json, sys, chess\n'
+            'def main():\n'
+            '    _ = json.loads(sys.stdin.read() or "{}")\n'
+            '    print("ok")\n'
+            'if __name__ == "__main__":\n'
+            '    main()\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine_dir = root / "engine"
+            tools_dir = engine_dir / "tools"
+            tools_dir.mkdir(parents=True, exist_ok=True)
+            for idx in range(player_tools.MAX_TOOL_FILES):
+                name = "custom-king-watch.py" if idx == 0 else f"custom-tool-{idx}.py"
+                (tools_dir / name).write_text(dummy_tool, encoding="utf-8")
+
+            memory_repo = root / "memory_repo"
+            report_path = root / "report.json"
+            report = reflector.reflect_on_game(
+                pgn,
+                game_id="r1b1",
+                engine_side="white",
+                termination="checkmate",
+                result="0-1",
+                depth=5,
+                engine_dir=engine_dir,
+                memory_repo=memory_repo,
+                report_path=report_path,
+            )
+
+            # Never exceed 8 tools
+            tool_files = list(tools_dir.glob("*.py"))
+            self.assertEqual(len(tool_files), player_tools.MAX_TOOL_FILES)
+            self.assertEqual(report.tools_created, [])
+            self.assertTrue(report.tools_updated or report.tools_skipped)
+            if report.tools_updated:
+                self.assertIn("custom-king-watch.py", report.tools_updated)
+                updated_text = (tools_dir / "custom-king-watch.py").read_text(encoding="utf-8")
+                ok, reason = player_tools.validate_tool_edit("tools/custom-king-watch.py", updated_text, lint=True)
+                self.assertTrue(ok, reason)
+            self.assertTrue(report.memory_updated)
+            self.assertTrue((memory_repo / "agents" / "ai-natural-neon" / "MEMORY.md").is_file())
 
     def test_neon_logo_present_in_sprite(self):
         self.assertIn("neon", logos.LABELS)
