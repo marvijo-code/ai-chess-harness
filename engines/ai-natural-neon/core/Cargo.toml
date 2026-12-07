@@ -1,0 +1,10 @@
+[package]
+name = "ai_natural_neon_core"
+version = "0.1.0"
+edition = "2021"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
