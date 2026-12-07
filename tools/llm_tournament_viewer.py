@@ -849,20 +849,48 @@ let replayPly = null;         // ply shown for the selected game (null = last)
 let focusId = null;           // game shown alone and large (#focus=<id>)
 const params = new URLSearchParams(location.search);
 const PLAY_KEY = "aichess_play_token";
+const PLAY_TID_KEY = "aichess_play_tid";
 let playTokenMem = "";
+let playTidMem = "";
 function getPlayToken() {
-  try { const v = sessionStorage.getItem(PLAY_KEY); if (v) return v; } catch (e) { /* ignore */ }
-  return playTokenMem || "";
+  let tok = "";
+  let tid = "";
+  try {
+    tok = sessionStorage.getItem(PLAY_KEY) || "";
+    tid = sessionStorage.getItem(PLAY_TID_KEY) || "";
+  } catch (e) { /* ignore */ }
+  if (!tok) tok = playTokenMem || "";
+  if (!tid) tid = playTidMem || "";
+  const curTid = data && data.id ? String(data.id) : "";
+  if (tok && curTid) {
+    if (tid && tid !== curTid) {
+      setPlayToken("");
+      return "";
+    }
+    if (!tid) setPlayToken(tok, curTid);
+  }
+  return tok;
 }
-function setPlayToken(v) {
+function setPlayToken(v, tidOverride) {
   const t = String(v || "").trim();
+  const tid = t ? String(tidOverride !== undefined ? tidOverride : (data && data.id ? data.id : "")) : "";
   playTokenMem = t;
-  try { if (t) sessionStorage.setItem(PLAY_KEY, t); else sessionStorage.removeItem(PLAY_KEY); } catch (e) { /* ignore */ }
+  playTidMem = tid;
+  try {
+    if (t) {
+      sessionStorage.setItem(PLAY_KEY, t);
+      if (tid) sessionStorage.setItem(PLAY_TID_KEY, tid);
+      else sessionStorage.removeItem(PLAY_TID_KEY);
+    } else {
+      sessionStorage.removeItem(PLAY_KEY);
+      sessionStorage.removeItem(PLAY_TID_KEY);
+    }
+  } catch (e) { /* ignore */ }
 }
 (function capturePlayToken() {
   const tok = params.get("play");
   if (!tok) return;
-  setPlayToken(tok);
+  setPlayToken(tok, "");
   params.delete("play");
   const qs = params.toString();
   const clean = location.pathname + (qs ? "?" + qs : "") + location.hash;
@@ -1600,6 +1628,14 @@ function thinkTarget(game, ply, total, mode) {
   // Following a live game: the side to move is thinking about ply total + 1 right now.
   if (game.status === "live" && ply >= total) {
     const curSide = liveThinkingSide(game);
+    if (curSide && curSide === game.human_side) {
+      if (total > 0) {
+        const oppSide = curSide === "white" ? "black" : "white";
+        const oppMv = moves[total - 1] || null;
+        return { ply: total, live: false, mode: "running", side: oppSide, name: game[oppSide] || "", fallbackComment: oppMv ? String(oppMv.comment || "") : "", emptyNote: "", skipFetch: false };
+      }
+      return { ply: 0, live: false, mode: "running", side: curSide, name: game[curSide] || "", fallbackComment: "", emptyNote: "Your turn - make a move.", skipFetch: true };
+    }
     return { ply: total + 1, live: true, mode: "running", side: curSide, name: curSide ? (game[curSide] || "") : "", fallbackComment: "", emptyNote: "", skipFetch: false };
   }
   const mv = ply > 0 && moves[ply - 1] ? moves[ply - 1] : null;
@@ -1913,9 +1949,13 @@ function updateHumanUi(c, game, hs) {
   bar.classList.toggle("sending", !!c.humanSubmitting);
   bar.classList.toggle("err", !!c.humanError && !c.humanSubmitting);
   if (!hs.token) {
-    setHTML(bar, c.humanSeatInputOpen
-      ? `<span class="hb-msg">Enter seat token</span><span class="hb-acts"><input type="password" class="seat-input" data-human-seat-input placeholder="Seat token" autocomplete="off"><button type="button" class="linkbtn small" data-human-seat-save>Join</button><button type="button" class="linkbtn small" data-human-seat-cancel>Cancel</button></span>`
-      : `<span class="hb-msg">Human seat (${sideLabel})</span><span class="hb-acts"><button type="button" class="linkbtn small" data-human-seat-open>Play seat</button></span>`);
+    const existingInput = bar.querySelector("[data-human-seat-input]");
+    if (existingInput && document.activeElement === existingInput) {
+      pp.hidden = true;
+      return;
+    }
+    const errLine = c.humanError ? `<div class="hb-err">${esc(c.humanError)}</div>` : "";
+    setHTML(bar, `<span class="hb-msg">Human seat (${sideLabel})</span><span class="hb-acts"><input type="text" inputmode="numeric" class="seat-input" data-human-seat-input placeholder="6-digit code" maxlength="32" autocomplete="off"><button type="button" class="linkbtn small" data-human-seat-save>Join</button></span>${errLine}`);
   } else if (!hs.isLivePly) {
     setHTML(bar, `<span class="hb-msg">Viewing replay - return to live ply to move</span><span class="hb-acts"><button type="button" class="linkbtn small" data-nav="last">Jump to live</button></span>`);
   } else if (c.humanSubmitting) {
@@ -1984,7 +2024,12 @@ async function submitHumanMove(c, game, uci, action) {
       c.humanPendingPly = undefined;
       c.humanPendingUci = "";
       c.humanOptimisticMove = null;
-      c.humanError = body && body.error ? `Move rejected: ${body.error}` : `Move failed (HTTP ${res.status})`;
+      if (res.status === 403 && body && body.error === "invalid_seat_token") {
+        setPlayToken("");
+        c.humanError = "Invalid or expired code - enter current match code";
+      } else {
+        c.humanError = body && body.error ? `Move rejected: ${body.error}` : `Move failed (HTTP ${res.status})`;
+      }
       render();
       return;
     }
@@ -3668,6 +3713,19 @@ document.addEventListener("click", ev => {
   render();
 });
 document.addEventListener("keydown", ev => {
+  if (ev.target && ev.target.matches && ev.target.matches("[data-human-seat-input]")) {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      const card = ev.target.closest("[data-game]");
+      const c = card && cards.get(card.dataset.game);
+      if (c && ev.target.value.trim()) {
+        setPlayToken(ev.target.value);
+        c.humanError = "";
+        render();
+      }
+    }
+    return;
+  }
   if ((ev.key === "Enter" || ev.key === " ") && ev.target && ev.target.closest) {
     const pbarBtn = ev.target.closest(".pbar[data-eng-side]");
     if (pbarBtn) {
@@ -3696,6 +3754,7 @@ document.addEventListener("keydown", ev => {
 // The pointer moved to the next tournament (forever runner): close the champion, drop the old boards
 // (game ids like r1b1 repeat in every tournament) and start the new one from a clean page.
 function newTournament() {
+  setPlayToken("");
   hideChampion();
   champSeen = null;
   cards.forEach(c => c.el.remove());
