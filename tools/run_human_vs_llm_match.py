@@ -104,12 +104,14 @@ class QueenHTTPPlayer:
         queen_token: str | None = None,
         timeout_seconds: float = 45.0,
         max_tokens: int = 900,
+        fast_stop: bool = True,
         dataset_path: Path | str | None = None,
     ) -> None:
         self.queen_url = queen_url.rstrip("/")
         self._token = (queen_token or "").strip() or None
         self.timeout_seconds = float(timeout_seconds)
         self.max_tokens = max(1, int(max_tokens))
+        self.fast_stop = bool(fast_stop)
         self.dataset_path = Path(dataset_path) if dataset_path is not None else None
         self.backend = "queen"
         self.model = QUEEN_MODEL_NAME
@@ -122,33 +124,11 @@ class QueenHTTPPlayer:
         with self.dataset_path.open("a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    def choose_move(
+    def _request_move_blocking(
         self,
-        board: chess.Board,
-        *,
-        game_id: str | None = None,
-        ply: int | None = None,
-        history_san: list[str] | None = None,
-        last_move_san: str | None = None,
-        fen_history: list[str] | None = None,
-        game_idx: int = 0,
-        record_dataset: bool = True,
-    ) -> MoveDecision:
-        del history_san, last_move_san
-        if board.is_game_over() or not any(board.legal_moves):
-            raise ReasoningLLMError("No legal moves available in current position")
-
-        t0 = time.monotonic()
-        payload = {
-            "fen": board.fen(),
-            "history": list(fen_history or []),
-            "game_id": int(game_idx),
-            "max_tokens": self.max_tokens,
-        }
-        raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
-        if self._token:
-            headers["X-Queen-Token"] = self._token
+        raw: bytes,
+        headers: dict[str, str],
+    ) -> dict[str, Any]:
         req = urllib.request.Request(
             f"{self.queen_url}/move", data=raw, method="POST", headers=headers
         )
@@ -161,9 +141,88 @@ class QueenHTTPPlayer:
             raise ReasoningLLMError(f"Queen HTTP {exc.code}: {detail}") from exc
         except (OSError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ReasoningLLMError(f"Queen request failed: {exc}") from exc
-
         if not isinstance(data, dict):
             raise ReasoningLLMError("Queen returned non-object JSON")
+        return data
+
+    def _request_move_stream(
+        self,
+        raw: bytes,
+        headers: dict[str, str],
+        on_thinking_delta: Callable[[str], None] | None,
+    ) -> dict[str, Any]:
+        req = urllib.request.Request(
+            f"{self.queen_url}/move-stream", data=raw, method="POST", headers=headers
+        )
+        data: dict[str, Any] | None = None
+        try:
+            with self._opener.open(req, timeout=self.timeout_seconds) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    event = json.loads(line)
+                    if not isinstance(event, dict):
+                        continue
+                    ev_type = event.get("type")
+                    if ev_type == "delta":
+                        delta_text = sanitize_no_dashes(str(event.get("text") or ""))
+                        if delta_text and on_thinking_delta is not None:
+                            on_thinking_delta(delta_text)
+                    elif ev_type == "done":
+                        status = int(event.get("status") or 200)
+                        payload = event.get("payload")
+                        if not isinstance(payload, dict):
+                            raise ReasoningLLMError("Queen stream done payload is non-object")
+                        if status >= 400:
+                            detail = json.dumps(payload, ensure_ascii=False)[:200]
+                            raise ReasoningLLMError(f"Queen HTTP {status}: {detail}")
+                        data = payload
+                        break
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return self._request_move_blocking(raw, headers)
+            detail = exc.read().decode("utf-8", errors="replace")[:200]
+            raise ReasoningLLMError(f"Queen HTTP {exc.code}: {detail}") from exc
+        except (OSError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ReasoningLLMError(f"Queen stream failed: {exc}") from exc
+
+        if data is None:
+            raise ReasoningLLMError("Queen stream ended without done event")
+        return data
+
+    def choose_move(
+        self,
+        board: chess.Board,
+        *,
+        game_id: str | None = None,
+        ply: int | None = None,
+        history_san: list[str] | None = None,
+        last_move_san: str | None = None,
+        fen_history: list[str] | None = None,
+        game_idx: int = 0,
+        record_dataset: bool = True,
+        on_thinking_delta: Callable[[str], None] | None = None,
+        fast_stop: bool | None = None,
+    ) -> MoveDecision:
+        del history_san, last_move_san
+        if board.is_game_over() or not any(board.legal_moves):
+            raise ReasoningLLMError("No legal moves available in current position")
+
+        t0 = time.monotonic()
+        use_fast_stop = self.fast_stop if fast_stop is None else bool(fast_stop)
+        payload = {
+            "fen": board.fen(),
+            "history": list(fen_history or []),
+            "game_id": int(game_idx),
+            "max_tokens": self.max_tokens,
+            "fast_stop": use_fast_stop,
+        }
+        raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if self._token:
+            headers["X-Queen-Token"] = self._token
+        data = self._request_move_stream(raw, headers, on_thinking_delta)
 
         move_source = str(data.get("move_source") or "").strip()
         if move_source == "random_legal_fallback":
@@ -703,6 +762,8 @@ def run_human_vs_llm_match(
                     game_dict["legal_moves"] = []
                     push_state()
 
+                    thinking_header = ""
+                    thinking_buf = ""
                     try:
                         choose_kwargs: dict[str, Any] = {
                             "game_id": f"{match_slug}-{gid}",
@@ -713,6 +774,33 @@ def run_human_vs_llm_match(
                         if getattr(player, "supports_fen_history", False):
                             choose_kwargs["fen_history"] = list(fen_history)
                             choose_kwargs["game_idx"] = game_idx
+                        if isinstance(player, QueenHTTPPlayer):
+                            thinking_header = f"Queen (pawn-8) analyzing ply {ply_idx}...\n"
+                            thinking_buf = thinking_header
+                            relay.post_json(
+                                "/ingest/thinking",
+                                {
+                                    "game": gid,
+                                    "ply": ply_idx,
+                                    "text": thinking_buf,
+                                    "done": False,
+                                },
+                            )
+
+                            def _on_queen_delta(delta: str) -> None:
+                                nonlocal thinking_buf
+                                thinking_buf += delta
+                                relay.post_json(
+                                    "/ingest/thinking",
+                                    {
+                                        "game": gid,
+                                        "ply": ply_idx,
+                                        "text": thinking_buf,
+                                        "done": False,
+                                    },
+                                )
+
+                            choose_kwargs["on_thinking_delta"] = _on_queen_delta
                         decision: MoveDecision = player.choose_move(board, **choose_kwargs)
                     except ReasoningLLMError as exc:
                         game_dict["result"] = "0-1" if side_str == "white" else "1-0"
@@ -720,12 +808,17 @@ def run_human_vs_llm_match(
                         push_state()
                         break
 
+                    final_thinking = (
+                        f"{thinking_header}{decision.reasoning}"
+                        if thinking_header
+                        else decision.reasoning
+                    )
                     relay.post_json(
                         "/ingest/thinking",
                         {
                             "game": gid,
                             "ply": ply_idx,
-                            "text": decision.reasoning,
+                            "text": final_thinking,
                             "done": True,
                         },
                     )
@@ -839,6 +932,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--http-url", default=None)
     parser.add_argument("--queen-url", default=None)
     parser.add_argument("--queen-token-file", type=Path, default=None)
+    parser.add_argument(
+        "--queen-fast-stop",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable Queen fast_stop at PROMISING_MOVES: (~2x faster).",
+    )
     parser.add_argument("--opponent-name", default=None)
     parser.add_argument("--tournament-number", type=int, default=11)
     parser.add_argument("--timeout", type=float, default=45.0)
@@ -872,6 +971,7 @@ def main(argv: list[str] | None = None) -> int:
             queen_url=queen_url,
             queen_token=queen_token,
             timeout_seconds=args.timeout,
+            fast_stop=args.queen_fast_stop,
             dataset_path=args.dataset,
         )
     else:
