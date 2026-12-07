@@ -275,8 +275,10 @@ class UciAndViewerCompatibilityTests(unittest.TestCase):
             self.assertEqual(len(b64_lines), 1)
             decoded = base64.b64decode(b64_lines[0].split(" ", 3)[3]).decode("utf-8")
             self.assertEqual(decoded, tf.read_text(encoding="utf-8"))
-            self.assertIn("Engine: ai_natural_neon (Kotov Neural - LD2 + Tree of Analysis)", decoded)
+            self.assertIn("Engine: ai_natural_neon (Kotov Neural v5 - LD2 + Selective Tree)", decoded)
             self.assertIn("Kotov Tree of Analysis:", decoded)
+            self.assertIn("cache_hits=", decoded)
+            self.assertIn("ab_cutoffs=", decoded)
             self.assertNotIn("\u2013", decoded)
             self.assertNotIn("\u2014", decoded)
 
