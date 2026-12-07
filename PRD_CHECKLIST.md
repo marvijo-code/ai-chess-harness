@@ -329,3 +329,4 @@
 - [x] Add `engines/ai-natural-neon/llm_reasoner.py` pure zero-Leela zero-Stockfish reasoning LLM player with ASCII board, objective `python-chess` facts, playbook hot-reload, strict retry + `ReasoningLLMError`, pluggable free/sub backends, and `games.jsonl` capture (PRD 207).
 - [x] Add `tools/run_human_vs_llm_match.py` interactive Human-vs-LLM relay match runner using `/ingest/human-seat`, `/ingest/state`, `/ingest/human-move`, `/ingest/thinking`, `/ingest/archive`, private `play-url.txt`, and optional post-move spectator-only Stockfish evals (PRD 207).
 - [x] Validate `tests/test_llm_reasoner.py` and a real live single-position LLM backend probe (Validation 103).
+- [x] Remove `neural_oracle.py` and `kotov_engine.py` from `engines/ai-natural-neon/` and strip all Leela/lc0/LD2/Kotov references from `ai_natural_neon_uci.py`, wiring UCI directly to `llm_reasoner.ReasoningLLMPlayer` with `bestmove 0000` on `ReasoningLLMError` (PRD 208, Validation 104).
