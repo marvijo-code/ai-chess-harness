@@ -29,6 +29,7 @@ import player_tools  # noqa: E402
 
 def _run_uci_session(commands: list[str], *, env_extra: dict[str, str] | None = None, timeout: float = 30.0) -> list[str]:
     env = os.environ.copy()
+    env.setdefault("NEON_ENGINE_MODE", "legacy")
     if env_extra:
         env.update(env_extra)
     payload = "\n".join(commands) + "\n"
