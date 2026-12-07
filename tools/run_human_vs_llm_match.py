@@ -45,6 +45,9 @@ from llm_reasoner import (  # noqa: E402
 
 HUMAN_NAME = "Marvin (Human)"
 LLM_NAME = "ai_natural_neon (Reasoning LLM)"
+QUEEN_MODEL_NAME = "princeton-nlp/queen_pawn-8"
+QUEEN_OPPONENT_NAME = "Queen (pawn-8)"
+DEFAULT_QUEEN_URL = "http://127.0.0.1:8787"
 DEFAULT_OUT_DIR = ROOT_DIR / "out" / "ai-natural-neon-orch" / "human-coaching"
 DEFAULT_PUBLIC_URL = "https://marvijo.com/ai-chess"
 
@@ -76,6 +79,153 @@ def load_ingest_token(token_file: Path | None) -> str:
     if env_val:
         return env_val
     raise ValueError("Missing ingest token: pass --token-file or set AICHESS_INGEST_TOKEN")
+
+
+def load_optional_queen_token(token_file: Path | None) -> str | None:
+    """Read optional Queen auth token from --queen-token-file or QUEEN_AUTH_TOKEN."""
+    if token_file is not None:
+        token = Path(token_file).read_text(encoding="utf-8").strip()
+        if not token:
+            raise ValueError(f"Queen token file is empty: {token_file}")
+        return token
+    env_val = os.environ.get("QUEEN_AUTH_TOKEN", "").strip()
+    return env_val or None
+
+
+class QueenHTTPPlayer:
+    """HTTP player calling queen_server.py POST /move with strict no-fallback validation."""
+
+    supports_fen_history = True
+
+    def __init__(
+        self,
+        *,
+        queen_url: str,
+        queen_token: str | None = None,
+        timeout_seconds: float = 45.0,
+        max_tokens: int = 900,
+        dataset_path: Path | str | None = None,
+    ) -> None:
+        self.queen_url = queen_url.rstrip("/")
+        self._token = (queen_token or "").strip() or None
+        self.timeout_seconds = float(timeout_seconds)
+        self.max_tokens = max(1, int(max_tokens))
+        self.dataset_path = Path(dataset_path) if dataset_path is not None else None
+        self.backend = "queen"
+        self.model = QUEEN_MODEL_NAME
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _append_dataset(self, record: dict[str, Any]) -> None:
+        if self.dataset_path is None:
+            return
+        self.dataset_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.dataset_path.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def choose_move(
+        self,
+        board: chess.Board,
+        *,
+        game_id: str | None = None,
+        ply: int | None = None,
+        history_san: list[str] | None = None,
+        last_move_san: str | None = None,
+        fen_history: list[str] | None = None,
+        game_idx: int = 0,
+        record_dataset: bool = True,
+    ) -> MoveDecision:
+        del history_san, last_move_san
+        if board.is_game_over() or not any(board.legal_moves):
+            raise ReasoningLLMError("No legal moves available in current position")
+
+        t0 = time.monotonic()
+        payload = {
+            "fen": board.fen(),
+            "history": list(fen_history or []),
+            "game_id": int(game_idx),
+            "max_tokens": self.max_tokens,
+        }
+        raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if self._token:
+            headers["X-Queen-Token"] = self._token
+        req = urllib.request.Request(
+            f"{self.queen_url}/move", data=raw, method="POST", headers=headers
+        )
+        try:
+            with self._opener.open(req, timeout=self.timeout_seconds) as resp:
+                raw_resp = resp.read().decode("utf-8")
+                data = json.loads(raw_resp) if raw_resp else {}
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:200]
+            raise ReasoningLLMError(f"Queen HTTP {exc.code}: {detail}") from exc
+        except (OSError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ReasoningLLMError(f"Queen request failed: {exc}") from exc
+
+        if not isinstance(data, dict):
+            raise ReasoningLLMError("Queen returned non-object JSON")
+
+        move_source = str(data.get("move_source") or "").strip()
+        if move_source == "random_legal_fallback":
+            raise ReasoningLLMError("Queen returned random_legal_fallback")
+
+        best_uci = str(data.get("best_move_uci") or "").strip().lower()
+        if not best_uci:
+            raise ReasoningLLMError("Queen returned empty best_move_uci")
+
+        try:
+            chosen_move = chess.Move.from_uci(best_uci)
+        except ValueError as exc:
+            raise ReasoningLLMError(f"Queen returned invalid UCI {best_uci!r}: {exc}") from exc
+
+        if chosen_move not in board.legal_moves:
+            raise ReasoningLLMError(f"Queen returned illegal move {best_uci!r}")
+
+        measured_ms = max(1, int((time.monotonic() - t0) * 1000))
+        elapsed_ms = max(1, int(data.get("elapsed_ms") or measured_ms))
+        decoded_text = sanitize_no_dashes(str(data.get("decoded_text") or ""))
+        critical_line = data.get("critical_line")
+        san = board.san(chosen_move)
+        uci = chosen_move.uci()
+        side = "white" if board.turn == chess.WHITE else "black"
+        comment = sanitize_no_dashes(f"Queen played {san}")
+        effective_gid = game_id or f"queen-g{game_idx}"
+        effective_ply = ply if ply is not None else (len(board.move_stack) + 1)
+
+        if record_dataset:
+            self._append_dataset(
+                {
+                    "ts": iso_now(),
+                    "game_id": effective_gid,
+                    "ply": effective_ply,
+                    "side": side,
+                    "fen": board.fen(),
+                    "backend": self.backend,
+                    "model": self.model,
+                    "reasoning": decoded_text,
+                    "critical_line": critical_line,
+                    "move_uci": uci,
+                    "move_san": san,
+                    "move_source": move_source or "structured",
+                    "elapsed_ms": elapsed_ms,
+                }
+            )
+
+        return MoveDecision(
+            move=chosen_move,
+            uci=uci,
+            san=san,
+            reasoning=decoded_text,
+            comment=comment,
+            playbook_hash="",
+            attempts=1,
+            elapsed_ms=elapsed_ms,
+            backend=self.backend,
+            model=self.model,
+            prompt="",
+            ascii_board="",
+            facts="",
+        )
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -233,9 +383,11 @@ def _points_for(result: str) -> tuple[float, float]:
     return 0.0, 0.0
 
 
-def build_standings(games: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+def build_standings(
+    games: dict[str, dict[str, Any]], opponent_name: str = LLM_NAME
+) -> list[dict[str, Any]]:
     table: dict[str, dict[str, Any]] = {}
-    for name in (HUMAN_NAME, LLM_NAME):
+    for name in (HUMAN_NAME, opponent_name):
         table[name] = {
             "name": name,
             "points": 0.0,
@@ -315,7 +467,7 @@ def _human_color_for_game(mode: str, game_idx: int) -> str:
 def run_human_vs_llm_match(
     *,
     relay: RelayClient,
-    player: ReasoningLLMPlayer,
+    player: ReasoningLLMPlayer | QueenHTTPPlayer,
     seat_token: str | None = None,
     games: int = 4,
     human_color: str = "alternate",
@@ -329,6 +481,8 @@ def run_human_vs_llm_match(
     spectator_sf_depth: int = 10,
     archive_at_end: bool = True,
     slug: str | None = None,
+    opponent_name: str = LLM_NAME,
+    tournament_number: int = 1,
     sleep_fn: Callable[[float], None] = time.sleep,
     clock_fn: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
@@ -342,16 +496,16 @@ def run_human_vs_llm_match(
     atomic_write_text(url_file, play_url + "\n")
 
     match_slug = slug or f"aichess-human-coaching-{int(time.time())}"
-    title = f"{HUMAN_NAME} vs {LLM_NAME}"
+    title = f"{HUMAN_NAME} vs {opponent_name}"
 
     state: dict[str, Any] = {
         "id": match_slug,
-        "number": 1,
+        "number": int(tournament_number),
         "title": title,
         "format": "match",
         "players": [
             {"name": HUMAN_NAME, "provider": "human", "model": "human"},
-            {"name": LLM_NAME, "provider": player.backend, "model": player.model},
+            {"name": opponent_name, "provider": player.backend, "model": player.model},
         ],
         "standings": [],
         "config": {
@@ -378,7 +532,7 @@ def run_human_vs_llm_match(
     pgn_chunks: list[str] = []
 
     def push_state() -> None:
-        state["standings"] = build_standings(state["games"])
+        state["standings"] = build_standings(state["games"], opponent_name=opponent_name)
         state["updated_at"] = iso_now()
         state["updated_epoch_ms"] = int(time.time() * 1000)
         relay.post_json("/ingest/state", state, compress=True)
@@ -388,8 +542,8 @@ def run_human_vs_llm_match(
             gid = f"r{game_idx}b1"
             human_side = _human_color_for_game(human_color, game_idx)
             human_is_white = human_side == "white"
-            white_name = HUMAN_NAME if human_is_white else LLM_NAME
-            black_name = LLM_NAME if human_is_white else HUMAN_NAME
+            white_name = HUMAN_NAME if human_is_white else opponent_name
+            black_name = opponent_name if human_is_white else HUMAN_NAME
 
             state["current_round"] = game_idx
             state["rounds"].append(
@@ -427,6 +581,7 @@ def run_human_vs_llm_match(
 
             board = chess.Board()
             history_san: list[str] = []
+            fen_history: list[str] = []
             last_move_san: str | None = None
             clocks = {"white": base_ms, "black": base_ms}
 
@@ -517,6 +672,7 @@ def run_human_vs_llm_match(
                     clocks[human_side] = max(0, start_clock_ms - elapsed_ms + inc_ms)
                     game_dict["clocks"] = dict(clocks)
                     san = board.san(chosen_move)
+                    fen_history.append(board.fen())
                     board.push(chosen_move)
                     history_san.append(san)
                     last_move_san = san
@@ -543,13 +699,16 @@ def run_human_vs_llm_match(
                     push_state()
 
                     try:
-                        decision: MoveDecision = player.choose_move(
-                            board,
-                            game_id=f"{match_slug}-{gid}",
-                            ply=ply_idx,
-                            history_san=history_san,
-                            last_move_san=last_move_san,
-                        )
+                        choose_kwargs: dict[str, Any] = {
+                            "game_id": f"{match_slug}-{gid}",
+                            "ply": ply_idx,
+                            "history_san": history_san,
+                            "last_move_san": last_move_san,
+                        }
+                        if getattr(player, "supports_fen_history", False):
+                            choose_kwargs["fen_history"] = list(fen_history)
+                            choose_kwargs["game_idx"] = game_idx
+                        decision: MoveDecision = player.choose_move(board, **choose_kwargs)
                     except ReasoningLLMError as exc:
                         game_dict["result"] = "0-1" if side_str == "white" else "1-0"
                         game_dict["termination"] = f"reasoning llm error: {exc}"
@@ -567,6 +726,7 @@ def run_human_vs_llm_match(
                     )
                     clocks[side_str] = max(0, clocks[side_str] - decision.elapsed_ms + inc_ms)
                     game_dict["clocks"] = dict(clocks)
+                    fen_history.append(board.fen())
                     board.push(decision.move)
                     history_san.append(decision.san)
                     last_move_san = decision.san
@@ -606,7 +766,7 @@ def run_human_vs_llm_match(
             pgn_chunks.append(_game_to_pgn(game_dict, title))
 
         state["finished"] = True
-        standings = build_standings(state["games"])
+        standings = build_standings(state["games"], opponent_name=opponent_name)
         state["standings"] = standings
         if len(standings) >= 2 and standings[0]["points"] > standings[1]["points"]:
             state["winner"] = standings[0]["name"]
@@ -664,10 +824,16 @@ def main(argv: list[str] | None = None) -> int:
         choices=("white", "black", "alternate"),
     )
     parser.add_argument("--time-control", default="900+10")
-    parser.add_argument("--backend", default=DEFAULT_BACKEND, choices=tuple(DEFAULT_MODELS))
+    parser.add_argument(
+        "--backend", default=DEFAULT_BACKEND, choices=tuple(DEFAULT_MODELS) + ("queen",)
+    )
     parser.add_argument("--model", default=None)
     parser.add_argument("--effort", default="low")
     parser.add_argument("--http-url", default=None)
+    parser.add_argument("--queen-url", default=None)
+    parser.add_argument("--queen-token-file", type=Path, default=None)
+    parser.add_argument("--opponent-name", default=None)
+    parser.add_argument("--tournament-number", type=int, default=11)
     parser.add_argument("--timeout", type=float, default=45.0)
     parser.add_argument("--playbook", type=Path, default=DEFAULT_PLAYBOOK_PATH)
     parser.add_argument("--dataset", type=Path, default=DEFAULT_OUT_DIR / "games.jsonl")
@@ -683,15 +849,34 @@ def main(argv: list[str] | None = None) -> int:
 
     token = load_ingest_token(args.token_file)
     relay = RelayClient(args.relay_ingest, token)
-    player = ReasoningLLMPlayer(
-        backend=args.backend,
-        model=args.model,
-        playbook_path=args.playbook,
-        dataset_path=args.dataset,
-        http_url=args.http_url,
-        timeout_seconds=args.timeout,
-        effort=args.effort,
+    opponent_name = args.opponent_name or (
+        QUEEN_OPPONENT_NAME if args.backend == "queen" else LLM_NAME
     )
+    player: ReasoningLLMPlayer | QueenHTTPPlayer
+    if args.backend == "queen":
+        queen_url = (
+            args.queen_url
+            or args.http_url
+            or os.environ.get("QUEEN_URL", "").strip()
+            or DEFAULT_QUEEN_URL
+        )
+        queen_token = load_optional_queen_token(args.queen_token_file)
+        player = QueenHTTPPlayer(
+            queen_url=queen_url,
+            queen_token=queen_token,
+            timeout_seconds=args.timeout,
+            dataset_path=args.dataset,
+        )
+    else:
+        player = ReasoningLLMPlayer(
+            backend=args.backend,
+            model=args.model,
+            playbook_path=args.playbook,
+            dataset_path=args.dataset,
+            http_url=args.http_url,
+            timeout_seconds=args.timeout,
+            effort=args.effort,
+        )
     url_file = args.play_url_file or (args.out_dir / "play-url.txt")
     print(f"Writing private human play URL to: {url_file}")
     summary = run_human_vs_llm_match(
@@ -709,6 +894,8 @@ def main(argv: list[str] | None = None) -> int:
         spectator_sf_bin=args.spectator_sf_bin,
         spectator_sf_depth=args.spectator_sf_depth,
         archive_at_end=not args.no_archive,
+        opponent_name=opponent_name,
+        tournament_number=args.tournament_number,
     )
     print(json.dumps(summary, indent=2))
     return 0

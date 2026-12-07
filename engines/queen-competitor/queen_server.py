@@ -8,6 +8,7 @@ Pure parsing/validation/response helpers are importable without torch/vLLM/GPU.
 from __future__ import annotations
 
 import argparse
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -253,8 +254,12 @@ class QueenModelRuntime:
         )
 
 
-def make_handler(runtime: Any) -> type[BaseHTTPRequestHandler]:
+def make_handler(
+    runtime: Any,
+    auth_token: str | None = None,
+) -> type[BaseHTTPRequestHandler]:
     """Create a ThreadingHTTPServer handler bound to the given Queen runtime."""
+    expected_token = (auth_token or "").strip()
 
     class QueenHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -271,7 +276,7 @@ def make_handler(runtime: Any) -> type[BaseHTTPRequestHandler]:
             sys.stderr.write(f"[queen_server] {format % args}\n")
 
         def do_GET(self) -> None:  # noqa: N802
-            if self.path.split("?", 1)[0] == "/healthz":
+            if self.path.split("?", 1)[0] in ("/healthz", "/health"):
                 self._send_json(
                     200,
                     {
@@ -288,6 +293,14 @@ def make_handler(runtime: Any) -> type[BaseHTTPRequestHandler]:
             if self.path.split("?", 1)[0] != "/move":
                 self._send_json(404, {"error": "not_found"})
                 return
+
+            if expected_token:
+                provided = self.headers.get("X-Queen-Token", "")
+                if not hmac.compare_digest(
+                    provided.encode("utf-8"), expected_token.encode("utf-8")
+                ):
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
 
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -353,11 +366,19 @@ def main(argv: list[str] | None = None) -> int:
         default=os.environ.get("QUEEN_PROMPT", DEFAULT_PROMPT),
         help="Prompt string passed to ChessFlamingoGenerator.",
     )
+    parser.add_argument(
+        "--auth-token",
+        default=os.environ.get("QUEEN_AUTH_TOKEN", ""),
+        help="Optional shared secret required in X-Queen-Token for POST /move.",
+    )
     args = parser.parse_args(argv)
 
     configure_vllm_env()
     runtime = QueenModelRuntime(model_dir=args.model_dir, prompt=args.prompt)
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(runtime))
+    auth_token = args.auth_token.strip() or None
+    server = ThreadingHTTPServer(
+        (args.host, args.port), make_handler(runtime, auth_token=auth_token)
+    )
     sys.stderr.write(
         f"[queen_server] Listening on http://{args.host}:{args.port} "
         f"(model={args.model_dir}, device={runtime.device}, dtype={runtime.dtype})\n"
