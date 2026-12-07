@@ -29,7 +29,7 @@ def test_dockerfile_is_multistage_with_pinned_engines_and_weights():
     assert "/usr/local/bin/stockfish19" in text
 
     # Leela LD2 weights verified with gzip -t
-    assert "https://lc0.org/ld2" in text
+    assert "https://storage.lczero.org/files/networks-contrib/LD2.pb.gz" in text
     assert "/opt/chess/weights/LD2.pb.gz" in text
     assert "gzip -t /opt/chess/weights/LD2.pb.gz" in text
 
