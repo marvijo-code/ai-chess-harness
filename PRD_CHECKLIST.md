@@ -337,3 +337,4 @@
 - [x] Add `engines/ai-natural-neon/train/prepare_sft_dataset.py` to convert `games.jsonl`, `coaching_corrections.jsonl`, and `COACHING_PLAYBOOK.md` into Qwen3 `<think>` SFT chat JSONL and DPO pairs with `python-chess` move validation (PRD 106).
 - [x] Add `engines/ai-natural-neon/train/train_qwen3_colab.py` resume-safe LoRA SFT + optional `--dpo` trainer for `Qwen/Qwen3-4B` on Colab Pro+ GPU with CPU-training guard (PRD 106).
 - [x] Add `engines/ai-natural-neon/train/serve_qwen3_http.py` OpenAI-compatible `/v1/chat/completions` server with `enable_thinking=True` and zero fallback moves, plus `engines/ai-natural-neon/train/README.md` runbook (PRD 106).
+- [x] Wire `QueenHTTPPlayer` (`--backend queen`, `--queen-url`, `--queen-token-file`, `--opponent-name`, `--tournament-number`) into `tools/run_human_vs_llm_match.py` and add optional `X-Queen-Token` (`--auth-token` / `QUEEN_AUTH_TOKEN`) auth to `engines/queen-competitor/queen_server.py` (PRD 107).
