@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN git clone --depth 1 --branch v0.32.1 --recurse-submodules https://github.com/LeelaChessZero/lc0.git /tmp/lc0 && \
     cd /tmp/lc0 && \
-    meson setup build --buildtype=release -Dblas=true -Dopenblas=true -Dgtest=false && \
+    meson setup build --buildtype=release -Dblas=true -Dopenblas=true -Dgtest=false -Dnative_arch=false -Dc_args="-march=x86-64-v3" -Dcpp_args="-march=x86-64-v3" && \
     ninja -C build lc0
 
 FROM ubuntu:24.04

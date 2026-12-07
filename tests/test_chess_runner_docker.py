@@ -16,12 +16,16 @@ def test_dockerfile_is_multistage_with_pinned_engines_and_weights():
     assert from_lines[0] == "FROM ubuntu:24.04 AS lc0-builder"
     assert from_lines[1] == "FROM ubuntu:24.04"
 
-    # Leela v0.32.1 OpenBLAS meson/ninja build
+    # Leela v0.32.1 OpenBLAS portable x86-64-v3 meson/ninja build (no -march=native / AVX-512)
     assert "LeelaChessZero/lc0" in text
     assert "v0.32.1" in text
     assert "-Dblas=true" in text
     assert "-Dopenblas=true" in text
     assert "-Dgtest=false" in text
+    assert "-Dnative_arch=false" in text
+    assert '-Dc_args="-march=x86-64-v3"' in text
+    assert '-Dcpp_args="-march=x86-64-v3"' in text
+    assert "-march=native" not in text
     assert "meson" in text and "ninja" in text
 
     # Stockfish 19 release binary
@@ -65,8 +69,10 @@ def test_workflow_targets_ghcr_with_smoke_test_and_no_secrets():
     assert "${{ secrets.GITHUB_TOKEN }}" in text
     assert "type=gha" in text
 
-    # In-container offline smoke test checks
+    # In-container offline smoke test + AVX-512 zmm instruction guard
     assert "--network none" in text
+    assert "objdump -d" in text
+    assert "zmm" in text
     assert "lc0 --version" in text
     assert "stockfish19" in text
     assert "gzip -t /opt/chess/weights/LD2.pb.gz" in text

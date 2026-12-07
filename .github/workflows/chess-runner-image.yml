@@ -46,6 +46,12 @@ jobs:
 
       - name: Smoke test chess runner image offline
         run: |
+          docker run --rm --entrypoint cat ghcr.io/marvijo-code/ai-chess-runner:smoke /usr/local/bin/lc0 > /tmp/lc0-smoke
+          if objdump -d /tmp/lc0-smoke | grep -qE "%zmm[0-9]+"; then
+            echo "ERROR: AVX-512 zmm instructions detected in /usr/local/bin/lc0"
+            exit 1
+          fi
+          rm -f /tmp/lc0-smoke
           docker run --rm --network none ghcr.io/marvijo-code/ai-chess-runner:smoke bash -lc '
             set -euo pipefail
             lc0 --version
