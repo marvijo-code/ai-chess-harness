@@ -304,3 +304,6 @@
 - [x] Focused tool, gate, facts and series tests green: 82 passed, 1 skipped (Validation 94).
 - [x] Tool gate refuses only on reasons that say material is lost or mate; contract text updated (PRD 199).
 - [x] Focused gate and tool tests green: 54 passed; v8 game replay keeps the 4 real refusals and drops the 2 false ones (Validation 95).
+- [x] Show SF19 evaluation bar on the left of the board for both viewer-analyzer and playing-SF19 games, including mobile widths (`320px`, `375px`, `700px`) without hiding via `.no-eval` when eval exists (PRD 200).
+- [x] Add per-game engine evaluation/thinking toggle (`Running` default, `White`, `Black`, plus `SF19` when external analyzer exists) updating both evaluation and thinking panels cleanly across live/replay/mobile/stream views (PRD 200).
+- [x] Validate viewer eval extraction, toggle switching, unit tests, and desktop/mobile/stream Playwright checks plus live prod verification on `marvijo.com/ai-chess` (Validation 96).
