@@ -49,7 +49,7 @@ RUN mkdir -p /tmp/sf19 && \
     rm -rf /tmp/sf19
 
 RUN mkdir -p /opt/chess/weights && \
-    curl -fsSL -L https://lc0.org/ld2 -o /opt/chess/weights/LD2.pb.gz && \
+    curl -fsSL -L https://storage.lczero.org/files/networks-contrib/LD2.pb.gz -o /opt/chess/weights/LD2.pb.gz && \
     gzip -t /opt/chess/weights/LD2.pb.gz
 
 RUN python3 -m venv /opt/chess/venv && \
