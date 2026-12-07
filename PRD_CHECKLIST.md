@@ -304,3 +304,7 @@
 - [x] Focused tool, gate, facts and series tests green: 82 passed, 1 skipped (Validation 94).
 - [x] Tool gate refuses only on reasons that say material is lost or mate; contract text updated (PRD 199).
 - [x] Focused gate and tool tests green: 54 passed; v8 game replay keeps the 4 real refusals and drops the 2 false ones (Validation 95).
+- [x] Add `engines/ai-natural-neon/COACHING_PLAYBOOK.md` with structured human chess reasoning steps and an editable live coaching lessons section (PRD 200).
+- [x] Add `engines/ai-natural-neon/llm_reasoner.py` pure zero-Leela zero-Stockfish reasoning LLM player with ASCII board, objective `python-chess` facts, playbook hot-reload, strict retry + `ReasoningLLMError`, pluggable free/sub backends, and `games.jsonl` capture (PRD 200).
+- [x] Add `tools/run_human_vs_llm_match.py` interactive Human-vs-LLM relay match runner using `/ingest/human-seat`, `/ingest/state`, `/ingest/human-move`, `/ingest/thinking`, `/ingest/archive`, private `play-url.txt`, and optional post-move spectator-only Stockfish evals (PRD 200).
+- [x] Validate `tests/test_llm_reasoner.py` and a real live single-position LLM backend probe (Validation 96).
