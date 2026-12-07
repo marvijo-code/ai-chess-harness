@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Iterator
+import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import threading
@@ -35,15 +37,25 @@ _SECTION_RE = re.compile(
     r"(?m)^\s*(ANALYSIS|BEST_MOVE|CRITICAL_LINE|PROMISING_MOVES|EVALUATION)\s*:\s*"
 )
 _FAST_STOP_STRINGS = ["\nPROMISING_MOVES:", "PROMISING_MOVES:"]
+_TRAILING_POV_RE = re.compile(
+    r"(?:<(?:PIECE|SQUARE|PLAYER|OPPONENT|EMPTY)[^>]*>)*(?:<[^>]*)?$"
+)
 
 
 def _strip_incomplete_pov_tail(raw_text: str) -> str:
-    """Hold back any trailing unclosed '<...' POV token before Translator decoding."""
-    last_lt = raw_text.rfind("<")
-    last_gt = raw_text.rfind(">")
-    if last_lt > last_gt:
-        return raw_text[:last_lt]
+    """Hold back trailing POV tag clusters or unclosed '<...' before Translator decoding."""
+    m = _TRAILING_POV_RE.search(raw_text)
+    if m and m.start() < len(raw_text):
+        return raw_text[: m.start()]
     return raw_text
+
+
+def _move_to_uci(val: Any) -> str | None:
+    if val is None:
+        return None
+    if isinstance(val, chess.Move):
+        return val.uci()
+    return str(val)
 
 
 def _extract_chosen_move(
@@ -51,21 +63,22 @@ def _extract_chosen_move(
     board_fen: str,
     raw_text: str,
     game_id: int,
+    move_policy: str = "structured",
 ) -> tuple[str | None, str, Any]:
     """Normalize eval_policy.choose_move return values."""
-    chosen = choose_move_fn(board_fen, raw_text, int(game_id), "structured")
+    chosen = choose_move_fn(board_fen, raw_text, int(game_id), move_policy)
     best_move_uci: str | None = None
     move_source = "unknown"
     critical_line: Any = None
     if isinstance(chosen, tuple):
         if len(chosen) >= 1:
-            best_move_uci = chosen[0]
+            best_move_uci = _move_to_uci(chosen[0])
         if len(chosen) >= 2:
             move_source = str(chosen[1])
         if len(chosen) >= 3:
             critical_line = chosen[2]
     elif isinstance(chosen, dict):
-        best_move_uci = chosen.get("best_move_uci") or chosen.get("move")
+        best_move_uci = _move_to_uci(chosen.get("best_move_uci") or chosen.get("move"))
         move_source = str(chosen.get("move_source") or "structured")
         critical_line = chosen.get("critical_line")
     return best_move_uci, move_source, critical_line
@@ -79,22 +92,40 @@ def _extract_generate_result(result: Any) -> tuple[str, int]:
         item = result[0]
         if isinstance(item, dict):
             raw_text = str(item.get("text") or item.get("raw_text") or "")
-            generated_tokens = int(item.get("generated_tokens") or 0)
+            generated_tokens = int(
+                item.get("generated_tokens") or len(item.get("token_ids") or []) or 0
+            )
         else:
             raw_text = str(getattr(item, "text", item))
             generated_tokens = int(getattr(item, "generated_tokens", 0) or 0)
     elif isinstance(result, dict):
         raw_text = str(result.get("text") or result.get("raw_text") or "")
-        generated_tokens = int(result.get("generated_tokens") or 0)
+        generated_tokens = int(
+            result.get("generated_tokens") or len(result.get("token_ids") or []) or 0
+        )
     else:
         raw_text = str(result)
     return raw_text, generated_tokens
 
 
-def configure_vllm_env() -> None:
+def configure_vllm_env(model_dir: str | None = None) -> None:
     """Set mandatory vLLM v1 environment flags before importing Queen/vLLM."""
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
+    os.environ["VLLM_USE_FLASHINFER_SAMPLER"] = "0"
     os.environ["VLLM_DISABLE_REQUEST_ID_RANDOMIZATION"] = "1"
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    if model_dir:
+        model_path = Path(model_dir)
+        if model_path.is_dir():
+            resolved = str(model_path.resolve())
+            existing_pp = os.environ.get("PYTHONPATH", "")
+            parts = [p for p in existing_pp.split(os.pathsep) if p]
+            if resolved not in parts:
+                os.environ["PYTHONPATH"] = os.pathsep.join([resolved, *parts]) if parts else resolved
+            if resolved not in sys.path:
+                sys.path.insert(0, resolved)
 
 
 def _normalize_critical_line(raw_line: Any) -> list[str]:
@@ -103,6 +134,15 @@ def _normalize_critical_line(raw_line: Any) -> list[str]:
     if isinstance(raw_line, list):
         return [str(tok).strip() for tok in raw_line if str(tok).strip()]
     if isinstance(raw_line, dict):
+        steps = raw_line.get("legal_steps")
+        if isinstance(steps, list):
+            out = [
+                str(step.get("uci")).strip()
+                for step in steps
+                if isinstance(step, dict) and step.get("uci")
+            ]
+            if out:
+                return out
         for key in ("moves", "uci", "san", "line"):
             val = raw_line.get(key)
             if isinstance(val, list):
@@ -216,8 +256,8 @@ def build_move_response(
 class QueenModelRuntime:
     """Lazy-free persistent GPU runtime wrapping ChessFlamingoGenerator."""
 
-    def __init__(self, model_dir: str, prompt: str = DEFAULT_PROMPT) -> None:
-        configure_vllm_env()
+    def __init__(self, model_dir: str, prompt: str | None = None) -> None:
+        configure_vllm_env(model_dir)
         import torch  # type: ignore[import-not-found]
 
         if not torch.cuda.is_available():
@@ -227,25 +267,64 @@ class QueenModelRuntime:
                 "Native bfloat16 is unsupported on this GPU; use L4, A100, or H100."
             )
 
-        self.model_dir = model_dir
-        self.prompt = prompt
+        model_path = Path(model_dir)
+        cfg: dict[str, Any] = {}
+        if model_path.is_dir():
+            model_path = model_path.resolve()
+            cfg_file = model_path / "inference_config.json"
+            if cfg_file.is_file():
+                cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+            self.model_dir = str(model_path)
+        else:
+            self.model_dir = model_dir
+
+        self.prompt = prompt or cfg.get("prompt") or DEFAULT_PROMPT
+        self.move_policy = str(cfg.get("move_policy") or "structured")
+        self.seed = int(cfg.get("seed") or 20260823)
         self.device = torch.cuda.get_device_name(0)
         self.dtype = "bfloat16"
         self._lock = threading.Lock()
 
-        from eval_policy import choose_move  # type: ignore[import-not-found]
-        from flamingo_generate import ChessFlamingoGenerator  # type: ignore[import-not-found]
-        from translator import Translator  # type: ignore[import-not-found]
+        try:
+            from models.vllm.flamingo_generate import ChessFlamingoGenerator  # type: ignore[import-not-found]
+            from utils.eval_policy import choose_move  # type: ignore[import-not-found]
+            from utils.translate_helpers import Translator  # type: ignore[import-not-found]
+            upstream_layout = True
+        except ImportError:
+            from eval_policy import choose_move  # type: ignore[import-not-found]
+            from flamingo_generate import ChessFlamingoGenerator  # type: ignore[import-not-found]
+            from translator import Translator  # type: ignore[import-not-found]
+            upstream_layout = False
 
         self._choose_move = choose_move
         self._translator_cls = Translator
-        self._generator = ChessFlamingoGenerator(
-            model_dir,
-            max_num_seqs=1,
-            gpu_memory_utilization=0.72,
-            enforce_eager=True,
-            use_v1_vllm=True,
-        )
+        lc0_dir = model_path / "lc0"
+        if upstream_layout or lc0_dir.is_dir():
+            self._generator = ChessFlamingoGenerator(
+                model_path,
+                lc0_dir,
+                dtype="bfloat16",
+                gpu_memory_utilization=float(cfg.get("gpu_memory_utilization") or 0.72),
+                max_model_len=int(cfg.get("max_model_len") or 2304),
+                max_num_seqs=1,
+                seed=self.seed,
+                enforce_eager=True,
+                use_v1_vllm=True,
+            )
+        else:
+            self._generator = ChessFlamingoGenerator(
+                model_dir,
+                max_num_seqs=1,
+                gpu_memory_utilization=float(cfg.get("gpu_memory_utilization") or 0.72),
+                enforce_eager=True,
+                use_v1_vllm=True,
+            )
+
+    def _request_seed(self, board: chess.Board, game_id: int) -> int:
+        digest = hashlib.blake2b(
+            f"{self.seed}|{int(game_id)}|{board.ply()}".encode(), digest_size=8
+        ).digest()
+        return int.from_bytes(digest, "big") % (2**31 - 1)
 
     def _add_vllm_request(
         self,
@@ -253,7 +332,7 @@ class QueenModelRuntime:
         req_id: str,
         prompt_ids: list[int],
         sampling_params: Any,
-    ) -> None:
+    ) -> str:
         try:
             from vllm.inputs import TokensPrompt  # type: ignore[import-not-found]
         except ImportError:
@@ -261,19 +340,21 @@ class QueenModelRuntime:
 
         prompt_obj = TokensPrompt(prompt_token_ids=prompt_ids)
         try:
-            engine.add_request(req_id, prompt_obj, sampling_params)
+            res = engine.add_request(req_id, prompt_obj, sampling_params)
         except TypeError:
             try:
-                engine.add_request(
+                res = engine.add_request(
                     request_id=req_id, prompt=prompt_obj, params=sampling_params
                 )
             except TypeError:
-                engine.add_request(req_id, prompt=prompt_obj, params=sampling_params)
+                res = engine.add_request(req_id, prompt=prompt_obj, params=sampling_params)
+        return str(res) if isinstance(res, str) and res else req_id
 
     def _build_sampling_params(
         self,
         max_tokens: int,
         fast_stop: bool,
+        seed: int | None = None,
     ) -> Any:
         from vllm import SamplingParams  # type: ignore[import-not-found]
 
@@ -281,9 +362,12 @@ class QueenModelRuntime:
             "temperature": 0.6,
             "top_k": 20,
             "top_p": 0.95,
+            "repetition_penalty": 1.0,
             "max_tokens": max_tokens,
             "stop_token_ids": [self._generator.im_end],
         }
+        if seed is not None:
+            kwargs["seed"] = seed
         if fast_stop:
             kwargs["stop"] = list(_FAST_STOP_STRINGS)
         return SamplingParams(**kwargs)
@@ -296,6 +380,7 @@ class QueenModelRuntime:
         turn: chess.Color,
         max_tokens: int,
         fast_stop: bool,
+        request_seed: int | None = None,
     ) -> Iterator[tuple[str, str, int]]:
         """Yield ('delta', text, tokens) chunks, then ('final', raw_text, tokens)."""
         gen = self._generator
@@ -303,10 +388,15 @@ class QueenModelRuntime:
         engine = getattr(getattr(gen, "llm", None), "llm_engine", None)
         if engine is None:
             result = gen.generate(
-                fens=[fen],
-                histories=[history],
-                prompts=[self.prompt],
+                [fen],
+                [self.prompt],
+                [history],
                 max_tokens=max_tokens,
+                temperature=0.6,
+                top_k=20,
+                top_p=0.95,
+                repetition_penalty=1.0,
+                seeds=([request_seed] if request_seed is not None else None),
             )
             raw_text, generated_tokens = _extract_generate_result(result)
             decoded_text = translator.decode_absolute(raw_text)
@@ -316,21 +406,31 @@ class QueenModelRuntime:
             return
 
         req_id = f"queen-stream-{uuid.uuid4().hex}"
+        actual_req_id = req_id
         enc = gen._encode([fen], [history])
         gen.fl.set_encoder_states(req_id, enc[0])
         completed = False
         try:
             try:
                 prompt_ids = gen._prompt_ids(self.prompt)
-                sp = self._build_sampling_params(max_tokens=max_tokens, fast_stop=fast_stop)
-                self._add_vllm_request(engine, req_id, prompt_ids, sp)
+                sp = self._build_sampling_params(
+                    max_tokens=max_tokens, fast_stop=fast_stop, seed=request_seed
+                )
+                actual_req_id = self._add_vllm_request(engine, req_id, prompt_ids, sp)
+                if actual_req_id != req_id:
+                    gen.fl.set_encoder_states(actual_req_id, enc[0])
             except (AttributeError, TypeError):
-                gen.fl.drop_encoder_states([req_id])
+                gen.fl.drop_encoder_states([req_id, actual_req_id])
                 result = gen.generate(
-                    fens=[fen],
-                    histories=[history],
-                    prompts=[self.prompt],
+                    [fen],
+                    [self.prompt],
+                    [history],
                     max_tokens=max_tokens,
+                    temperature=0.6,
+                    top_k=20,
+                    top_p=0.95,
+                    repetition_penalty=1.0,
+                    seeds=([request_seed] if request_seed is not None else None),
                 )
                 raw_text, generated_tokens = _extract_generate_result(result)
                 decoded_text = translator.decode_absolute(raw_text)
@@ -345,6 +445,7 @@ class QueenModelRuntime:
             last_emit_time = time.monotonic()
             final_ids: list[int] = []
             im_end = getattr(gen, "im_end", None)
+            tracked_ids = {req_id, actual_req_id}
 
             while engine.has_unfinished_requests():
                 step_outs = engine.step()
@@ -352,7 +453,7 @@ class QueenModelRuntime:
                     continue
                 out = None
                 for candidate in step_outs:
-                    if getattr(candidate, "request_id", req_id) == req_id:
+                    if getattr(candidate, "request_id", actual_req_id) in tracked_ids:
                         out = candidate
                         break
                 if out is None or not getattr(out, "outputs", None):
@@ -391,17 +492,19 @@ class QueenModelRuntime:
             yield ("final", raw_text, len(final_ids))
         finally:
             try:
-                gen.fl.drop_encoder_states([req_id])
+                drop_ids = [req_id] if actual_req_id == req_id else [req_id, actual_req_id]
+                gen.fl.drop_encoder_states(drop_ids)
             except Exception:
                 pass
             if not completed:
-                try:
-                    engine.abort_request(req_id)
-                except Exception:
+                for rid in ({req_id, actual_req_id}):
                     try:
-                        engine.abort_request([req_id])
+                        engine.abort_request(rid)
                     except Exception:
-                        pass
+                        try:
+                            engine.abort_request([rid])
+                        except Exception:
+                            pass
 
     def infer_move(
         self,
@@ -413,33 +516,43 @@ class QueenModelRuntime:
         fast_stop: bool = False,
     ) -> tuple[int, dict[str, Any]]:
         board = chess.Board(fen)
+        if not board.is_valid():
+            return 400, {"error": "invalid_fen"}
+        max_tokens = max(16, min(int(max_tokens), 2048))
+        request_seed = self._request_seed(board, game_id)
         started = time.monotonic()
         raw_text = ""
         generated_tokens = 0
         with self._lock:
             if fast_stop:
                 for kind, text_val, tok_count in self._stream_vllm_tokens(
-                    fen=fen,
+                    fen=board.fen(),
                     history=history,
                     turn=board.turn,
                     max_tokens=max_tokens,
                     fast_stop=True,
+                    request_seed=request_seed,
                 ):
                     if kind == "final":
                         raw_text = text_val
                         generated_tokens = tok_count
             else:
                 result = self._generator.generate(
-                    fens=[fen],
-                    histories=[history],
-                    prompts=[self.prompt],
+                    [board.fen()],
+                    [self.prompt],
+                    [history],
                     max_tokens=max_tokens,
+                    temperature=0.6,
+                    top_k=20,
+                    top_p=0.95,
+                    repetition_penalty=1.0,
+                    seeds=[request_seed],
                 )
                 raw_text, generated_tokens = _extract_generate_result(result)
 
         decoded_text = self._translator_cls(board.turn).decode_absolute(raw_text)
         best_move_uci, move_source, critical_line = _extract_chosen_move(
-            self._choose_move, board.fen(), raw_text, int(game_id)
+            self._choose_move, board.fen(), raw_text, request_seed, self.move_policy
         )
 
         elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -463,16 +576,22 @@ class QueenModelRuntime:
         fast_stop: bool = True,
     ) -> Iterator[dict[str, Any]]:
         board = chess.Board(fen)
+        if not board.is_valid():
+            yield {"type": "done", "status": 400, "payload": {"error": "invalid_fen"}}
+            return
+        max_tokens = max(16, min(int(max_tokens), 2048))
+        request_seed = self._request_seed(board, game_id)
         started = time.monotonic()
         raw_text = ""
         generated_tokens = 0
         with self._lock:
             for kind, text_val, tok_count in self._stream_vllm_tokens(
-                fen=fen,
+                fen=board.fen(),
                 history=history,
                 turn=board.turn,
                 max_tokens=max_tokens,
                 fast_stop=fast_stop,
+                request_seed=request_seed,
             ):
                 if kind == "delta":
                     yield {"type": "delta", "text": text_val, "tokens": tok_count}
@@ -482,7 +601,7 @@ class QueenModelRuntime:
 
         decoded_text = self._translator_cls(board.turn).decode_absolute(raw_text)
         best_move_uci, move_source, critical_line = _extract_chosen_move(
-            self._choose_move, board.fen(), raw_text, int(game_id)
+            self._choose_move, board.fen(), raw_text, request_seed, self.move_policy
         )
         elapsed_ms = int((time.monotonic() - started) * 1000)
         status, payload = build_move_response(
@@ -507,11 +626,17 @@ def make_handler(
     class QueenHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+        def _send_json(
+            self, status: int, payload: dict[str, Any], *, close: bool = False
+        ) -> None:
             body = json.dumps(payload, ensure_ascii=True).encode("utf-8")
+            should_close = close or status >= 400
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            if should_close:
+                self.send_header("Connection", "close")
+                self.close_connection = True
             self.end_headers()
             self.wfile.write(body)
 
@@ -534,7 +659,7 @@ def make_handler(
 
         def _parse_move_request(self) -> dict[str, Any] | None:
             if expected_token:
-                provided = self.headers.get("X-Queen-Token", "")
+                provided = (self.headers.get("X-Queen-Token") or "").strip()
                 if not hmac.compare_digest(
                     provided.encode("utf-8"), expected_token.encode("utf-8")
                 ):
@@ -683,6 +808,7 @@ def main(argv: list[str] | None = None) -> int:
         f"[queen_server] Listening on http://{args.host}:{args.port} "
         f"(model={args.model_dir}, device={runtime.device}, dtype={runtime.dtype})\n"
     )
+    sys.stderr.flush()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
