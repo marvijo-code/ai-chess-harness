@@ -36,10 +36,58 @@ SECTION_NAMES = (
 _SECTION_RE = re.compile(
     r"(?m)^\s*(ANALYSIS|BEST_MOVE|CRITICAL_LINE|PROMISING_MOVES|EVALUATION)\s*:\s*"
 )
-_FAST_STOP_STRINGS = ["\nPROMISING_MOVES:", "PROMISING_MOVES:"]
+_FAST_STOP_STRINGS_BY_STAGE: dict[str, tuple[str, ...]] = {
+    "best_move": ("\nCRITICAL_LINE:", "CRITICAL_LINE:"),
+    "critical_line": ("\nPROMISING_MOVES:", "PROMISING_MOVES:"),
+}
+_FAST_STOP_STRINGS = list(_FAST_STOP_STRINGS_BY_STAGE["best_move"])
 _TRAILING_POV_RE = re.compile(
     r"(?:<(?:PIECE|SQUARE|PLAYER|OPPONENT|EMPTY)[^>]*>)*(?:<[^>]*)?$"
 )
+
+
+def _resolve_fast_stop_after(value: str | None) -> str:
+    norm = str(value or "").strip().lower()
+    if norm == "critical_line":
+        return "critical_line"
+    return "best_move"
+
+
+def _install_graph_safe_xattn_hook(fl_mod: Any) -> None:
+    """Patch Flamingo x-attn hook so torch.compile and CUDA graphs capture all 16 layers for max_num_seqs=1."""
+    cls = getattr(fl_mod, "ChessFlamingoSmolLM3ForCausalLM", None)
+    if cls is None or getattr(cls, "_queen_graph_safe_patched", False):
+        return
+
+    def _graph_safe_make_hook(self: Any, xattn_idx: int):
+        def hook(module: Any, args: Any, kwargs: dict[str, Any]):
+            if not getattr(self, "_xattn_ready", False):
+                return None
+            if args:
+                h, rest = args[0], args[1:]
+            else:
+                h, rest = kwargs["hidden_states"], ()
+            squeeze = h.dim() == 3
+            y = h[0] if squeeze else h
+            t_len = y.shape[0]
+            layer = self.x_attn_layers[xattn_idx]
+            slot = self.slot_buf[:1]
+            k_tok = self.k_cache[slot, xattn_idx]
+            v_tok = self.v_cache[slot, xattn_idx]
+            if t_len == 1:
+                y = layer(y, k_tok, v_tok, None)
+            else:
+                y = layer(y, k_tok, v_tok, [(0, t_len)])
+            y = y.unsqueeze(0) if squeeze else y
+            if args:
+                return (y, *rest), kwargs
+            kwargs["hidden_states"] = y
+            return args, kwargs
+
+        return hook
+
+    cls._make_hook = _graph_safe_make_hook
+    cls._queen_graph_safe_patched = True
 
 
 def _strip_incomplete_pov_tail(raw_text: str) -> str:
@@ -256,7 +304,15 @@ def build_move_response(
 class QueenModelRuntime:
     """Lazy-free persistent GPU runtime wrapping ChessFlamingoGenerator."""
 
-    def __init__(self, model_dir: str, prompt: str | None = None) -> None:
+    def __init__(
+        self,
+        model_dir: str,
+        prompt: str | None = None,
+        *,
+        quantization: str = "auto",
+        enforce_eager: bool = False,
+        fast_stop_after: str = "best_move",
+    ) -> None:
         configure_vllm_env(model_dir)
         import torch  # type: ignore[import-not-found]
 
@@ -283,6 +339,18 @@ class QueenModelRuntime:
         self.seed = int(cfg.get("seed") or 20260823)
         self.device = torch.cuda.get_device_name(0)
         self.dtype = "bfloat16"
+        cap = torch.cuda.get_device_capability(0)
+        q_req = str(quantization or "auto").strip().lower()
+        if q_req == "auto":
+            self.quantization = "fp8" if cap >= (8, 9) else "none"
+        elif q_req == "fp8":
+            self.quantization = "fp8"
+        elif q_req in ("none", "bf16", "bfloat16", ""):
+            self.quantization = "none"
+        else:
+            raise ValueError(f"Unsupported quantization mode: {quantization}")
+        self.enforce_eager = bool(enforce_eager)
+        self.fast_stop_after = _resolve_fast_stop_after(fast_stop_after)
         self._lock = threading.Lock()
 
         try:
@@ -300,17 +368,50 @@ class QueenModelRuntime:
         self._translator_cls = Translator
         lc0_dir = model_path / "lc0"
         if upstream_layout or lc0_dir.is_dir():
-            self._generator = ChessFlamingoGenerator(
-                model_path,
-                lc0_dir,
-                dtype="bfloat16",
-                gpu_memory_utilization=float(cfg.get("gpu_memory_utilization") or 0.72),
-                max_model_len=int(cfg.get("max_model_len") or 2304),
-                max_num_seqs=1,
-                seed=self.seed,
-                enforce_eager=True,
-                use_v1_vllm=True,
-            )
+            if not self.enforce_eager:
+                try:
+                    from models.vllm import flamingo as fl  # type: ignore[import-not-found]
+                    _install_graph_safe_xattn_hook(fl)
+                except ImportError:
+                    pass
+            if not self.enforce_eager or self.quantization != "none":
+                import vllm  # type: ignore[import-not-found]
+
+                orig_llm = vllm.LLM
+
+                def _patched_llm(**kw: Any) -> Any:
+                    if self.quantization != "none":
+                        kw["quantization"] = self.quantization
+                    kw["enforce_eager"] = self.enforce_eager
+                    return orig_llm(**kw)
+
+                vllm.LLM = _patched_llm
+                try:
+                    self._generator = ChessFlamingoGenerator(
+                        model_path,
+                        lc0_dir,
+                        dtype="bfloat16",
+                        gpu_memory_utilization=float(cfg.get("gpu_memory_utilization") or 0.72),
+                        max_model_len=int(cfg.get("max_model_len") or 2304),
+                        max_num_seqs=1,
+                        seed=self.seed,
+                        enforce_eager=True,
+                        use_v1_vllm=True,
+                    )
+                finally:
+                    vllm.LLM = orig_llm
+            else:
+                self._generator = ChessFlamingoGenerator(
+                    model_path,
+                    lc0_dir,
+                    dtype="bfloat16",
+                    gpu_memory_utilization=float(cfg.get("gpu_memory_utilization") or 0.72),
+                    max_model_len=int(cfg.get("max_model_len") or 2304),
+                    max_num_seqs=1,
+                    seed=self.seed,
+                    enforce_eager=True,
+                    use_v1_vllm=True,
+                )
         else:
             self._generator = ChessFlamingoGenerator(
                 model_dir,
@@ -355,6 +456,7 @@ class QueenModelRuntime:
         max_tokens: int,
         fast_stop: bool,
         seed: int | None = None,
+        fast_stop_after: str | None = None,
     ) -> Any:
         from vllm import SamplingParams  # type: ignore[import-not-found]
 
@@ -369,7 +471,12 @@ class QueenModelRuntime:
         if seed is not None:
             kwargs["seed"] = seed
         if fast_stop:
-            kwargs["stop"] = list(_FAST_STOP_STRINGS)
+            stage = _resolve_fast_stop_after(
+                fast_stop_after
+                if fast_stop_after is not None
+                else getattr(self, "fast_stop_after", "best_move")
+            )
+            kwargs["stop"] = list(_FAST_STOP_STRINGS_BY_STAGE[stage])
         return SamplingParams(**kwargs)
 
     def _stream_vllm_tokens(
@@ -381,6 +488,7 @@ class QueenModelRuntime:
         max_tokens: int,
         fast_stop: bool,
         request_seed: int | None = None,
+        fast_stop_after: str | None = None,
     ) -> Iterator[tuple[str, str, int]]:
         """Yield ('delta', text, tokens) chunks, then ('final', raw_text, tokens)."""
         gen = self._generator
@@ -414,7 +522,10 @@ class QueenModelRuntime:
             try:
                 prompt_ids = gen._prompt_ids(self.prompt)
                 sp = self._build_sampling_params(
-                    max_tokens=max_tokens, fast_stop=fast_stop, seed=request_seed
+                    max_tokens=max_tokens,
+                    fast_stop=fast_stop,
+                    seed=request_seed,
+                    fast_stop_after=fast_stop_after,
                 )
                 actual_req_id = self._add_vllm_request(engine, req_id, prompt_ids, sp)
                 if actual_req_id != req_id:
@@ -514,6 +625,7 @@ class QueenModelRuntime:
         game_id: int,
         max_tokens: int,
         fast_stop: bool = False,
+        fast_stop_after: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
         board = chess.Board(fen)
         if not board.is_valid():
@@ -532,6 +644,7 @@ class QueenModelRuntime:
                     max_tokens=max_tokens,
                     fast_stop=True,
                     request_seed=request_seed,
+                    fast_stop_after=fast_stop_after,
                 ):
                     if kind == "final":
                         raw_text = text_val
@@ -574,6 +687,7 @@ class QueenModelRuntime:
         game_id: int,
         max_tokens: int,
         fast_stop: bool = True,
+        fast_stop_after: str | None = None,
     ) -> Iterator[dict[str, Any]]:
         board = chess.Board(fen)
         if not board.is_valid():
@@ -592,6 +706,7 @@ class QueenModelRuntime:
                 max_tokens=max_tokens,
                 fast_stop=fast_stop,
                 request_seed=request_seed,
+                fast_stop_after=fast_stop_after,
             ):
                 if kind == "delta":
                     yield {"type": "delta", "text": text_val, "tokens": tok_count}
@@ -652,6 +767,9 @@ def make_handler(
                         "model": getattr(runtime, "model_dir", DEFAULT_MODEL_DIR),
                         "device": getattr(runtime, "device", "unknown"),
                         "dtype": getattr(runtime, "dtype", "bfloat16"),
+                        "quantization": getattr(runtime, "quantization", "none"),
+                        "cuda_graphs": not bool(getattr(runtime, "enforce_eager", True)),
+                        "fast_stop_after": getattr(runtime, "fast_stop_after", "best_move"),
                     },
                 )
                 return
@@ -703,17 +821,21 @@ def make_handler(
             history = req.get("history") or []
             game_id = int(req.get("game_id") or 0)
             max_tokens = int(req.get("max_tokens") or 900)
+            fast_stop_after = req.get("fast_stop_after")
 
             if route == "/move":
                 fast_stop = bool(req.get("fast_stop", False))
+                call_kw: dict[str, Any] = {
+                    "fen": fen,
+                    "history": history,
+                    "game_id": game_id,
+                    "max_tokens": max_tokens,
+                    "fast_stop": fast_stop,
+                }
+                if fast_stop_after is not None:
+                    call_kw["fast_stop_after"] = str(fast_stop_after)
                 try:
-                    status, payload = runtime.infer_move(
-                        fen=fen,
-                        history=history,
-                        game_id=game_id,
-                        max_tokens=max_tokens,
-                        fast_stop=fast_stop,
-                    )
+                    status, payload = runtime.infer_move(**call_kw)
                 except TypeError:
                     try:
                         status, payload = runtime.infer_move(
@@ -739,14 +861,17 @@ def make_handler(
             self.send_header("X-Accel-Buffering", "no")
             self.send_header("Connection", "close")
             self.end_headers()
+            stream_kw: dict[str, Any] = {
+                "fen": fen,
+                "history": history,
+                "game_id": game_id,
+                "max_tokens": max_tokens,
+                "fast_stop": fast_stop,
+            }
+            if fast_stop_after is not None:
+                stream_kw["fast_stop_after"] = str(fast_stop_after)
             try:
-                for event in runtime.infer_move_stream(
-                    fen=fen,
-                    history=history,
-                    game_id=game_id,
-                    max_tokens=max_tokens,
-                    fast_stop=fast_stop,
-                ):
+                for event in runtime.infer_move_stream(**stream_kw):
                     line = (json.dumps(event, ensure_ascii=True) + "\n").encode("utf-8")
                     self.wfile.write(line)
                     self.wfile.flush()
@@ -796,17 +921,44 @@ def main(argv: list[str] | None = None) -> int:
         default=os.environ.get("QUEEN_AUTH_TOKEN", ""),
         help="Optional shared secret required in X-Queen-Token for POST /move.",
     )
+    parser.add_argument(
+        "--quantization",
+        default=os.environ.get("QUEEN_QUANTIZATION", "auto"),
+        choices=["auto", "fp8", "none"],
+        help="Weight quantization mode ('auto' enables fp8 on sm_89+ GPUs like L4/H100).",
+    )
+    parser.add_argument(
+        "--enforce-eager",
+        action=argparse.BooleanOptionalAction,
+        default=os.environ.get("QUEEN_ENFORCE_EAGER", "0").strip().lower()
+        in ("1", "true", "yes"),
+        help="Disable CUDA graphs/torch.compile (slower; default uses graph-safe xattn).",
+    )
+    parser.add_argument(
+        "--fast-stop-after",
+        default=os.environ.get("QUEEN_FAST_STOP_AFTER", "best_move"),
+        choices=["best_move", "critical_line"],
+        help="Early-stop section when fast_stop=true ('best_move' stops at CRITICAL_LINE:).",
+    )
     args = parser.parse_args(argv)
 
-    configure_vllm_env()
-    runtime = QueenModelRuntime(model_dir=args.model_dir, prompt=args.prompt)
+    configure_vllm_env(args.model_dir)
+    runtime = QueenModelRuntime(
+        model_dir=args.model_dir,
+        prompt=args.prompt,
+        quantization=args.quantization,
+        enforce_eager=args.enforce_eager,
+        fast_stop_after=args.fast_stop_after,
+    )
     auth_token = args.auth_token.strip() or None
     server = ThreadingHTTPServer(
         (args.host, args.port), make_handler(runtime, auth_token=auth_token)
     )
     sys.stderr.write(
         f"[queen_server] Listening on http://{args.host}:{args.port} "
-        f"(model={args.model_dir}, device={runtime.device}, dtype={runtime.dtype})\n"
+        f"(model={args.model_dir}, device={runtime.device}, dtype={runtime.dtype}, "
+        f"quantization={runtime.quantization}, cuda_graphs={not runtime.enforce_eager}, "
+        f"fast_stop_after={runtime.fast_stop_after})\n"
     )
     sys.stderr.flush()
     try:
