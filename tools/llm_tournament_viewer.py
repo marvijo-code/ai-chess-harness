@@ -855,6 +855,22 @@ const SEAT_KEY = "aichess_seat_token";
 const SEAT_TID_KEY = "aichess_seat_tid";
 let playTokenMem = "";
 let playTidMem = "";
+function setSeatToken(tok, tid) {
+  const next = String(tok || "").trim();
+  const curTid = String(tid || "").trim();
+  if (next.length < 8) return "";
+  playTokenMem = next;
+  playTidMem = curTid;
+  try {
+    localStorage.setItem(SEAT_KEY, next);
+    localStorage.setItem(SEAT_TID_KEY, curTid);
+  } catch (e) { /* ignore */ }
+  try {
+    sessionStorage.setItem(SEAT_KEY, next);
+    sessionStorage.setItem(SEAT_TID_KEY, curTid);
+  } catch (e) { /* ignore */ }
+  return next;
+}
 function getOrCreateSeatToken(tid) {
   const curTid = String(tid || "").trim();
   let tok = "";
@@ -873,7 +889,8 @@ function getOrCreateSeatToken(tid) {
     tok = playTokenMem || "";
     storedTid = playTidMem || "";
   }
-  if (tok.length >= 8 && storedTid === curTid) {
+  if (tok.length >= 8 && (storedTid === curTid || (!storedTid && curTid))) {
+    if (!storedTid && curTid) setSeatToken(tok, curTid);
     return tok;
   }
   let next = "";
@@ -884,17 +901,7 @@ function getOrCreateSeatToken(tid) {
   } catch (e) {
     for (let i = 0; i < 32; i++) next += Math.floor(Math.random() * 16).toString(16);
   }
-  playTokenMem = next;
-  playTidMem = curTid;
-  try {
-    localStorage.setItem(SEAT_KEY, next);
-    localStorage.setItem(SEAT_TID_KEY, curTid);
-  } catch (e) { /* ignore */ }
-  try {
-    sessionStorage.setItem(SEAT_KEY, next);
-    sessionStorage.setItem(SEAT_TID_KEY, curTid);
-  } catch (e) { /* ignore */ }
-  return next;
+  return setSeatToken(next, curTid);
 }
 function getPlayToken() {
   let tok = "";
@@ -977,9 +984,70 @@ const focusLog = window.AICHESS_FOCUS_LOG = [];   // [{t, id, why, live}] every 
 const introForced = /(^#|[#&])intro\b/.test(location.hash);
 const champForced = /(^#|[#&])champion\b/.test(location.hash);
 
+let humanUnfocusedByUser = false;
+let lastHumanGameId = "";
+let lastHumanTid = "";
+function readHashSeatKey() {
+  const m = location.hash.match(/(?:^#|[#&])key=([^&]+)/);
+  if (!m) return "";
+  try { return decodeURIComponent(m[1]).trim(); } catch (e) { return ""; }
+}
+function buildFocusHash(id, seatKey) {
+  if (!id) return location.pathname + location.search;
+  if (seatKey && !STREAM) return `#focus=${encodeURIComponent(id)}&key=${encodeURIComponent(seatKey)}`;
+  return `#focus=${encodeURIComponent(id)}`;
+}
+function activeLiveHumanGame() {
+  if (isArchive() || STREAM || !data || !data.games) return null;
+  const list = Object.values(data.games);
+  for (let i = 0; i < list.length; i++) {
+    const g = list[i];
+    if (g && isGameLive(g) && !gameOver(g) && (g.human_side === "white" || g.human_side === "black")) {
+      return g;
+    }
+  }
+  return null;
+}
+function syncHumanGameHash() {
+  const curTid = data && data.id ? String(data.id) : "";
+  if (curTid !== lastHumanTid) {
+    lastHumanTid = curTid;
+    lastHumanGameId = "";
+    humanUnfocusedByUser = false;
+  }
+  const hg = activeLiveHumanGame();
+  if (!hg) return;
+  if (hg.id !== lastHumanGameId) {
+    lastHumanGameId = hg.id;
+    humanUnfocusedByUser = false;
+  }
+  const seatMode = hg.human_seat_mode === "token" ? "token" : "auto";
+  const tok = seatMode === "auto" ? getOrCreateSeatToken(curTid) : getPlayToken();
+  if (!tok) return;
+  if (!focusId && !humanUnfocusedByUser) {
+    focusId = hg.id;
+    focusPinned = true;
+    autoFocus = false;
+  } else if (focusId && data.games && (!data.games[focusId] || gameOver(data.games[focusId])) && hg.id !== focusId) {
+    focusId = hg.id;
+    focusPinned = true;
+    autoFocus = false;
+  }
+  if (focusId === hg.id) {
+    const targetHash = buildFocusHash(hg.id, tok);
+    if (location.hash !== targetHash) {
+      try { history.replaceState(null, "", targetHash); } catch (e) { location.hash = targetHash.slice(1); }
+    }
+  }
+}
 function readHash() {
   const m = location.hash.match(/focus=([^&]+)/);
   focusId = m ? decodeURIComponent(m[1]) : null;
+  const hashKey = readHashSeatKey();
+  if (hashKey.length >= 8) {
+    const curTid = data && data.id ? String(data.id) : "";
+    setSeatToken(hashKey, curTid);
+  }
 }
 readHash();
 // The stream has no viewer: a #focus address its browser restored after a restart must never pin one board.
@@ -999,10 +1067,19 @@ function setFocus(id, opts) {
     if (autoFocus && !isArchive()) { autoFocus = false; store("swissAutoFocus", "off"); }   // browsing history keeps the live setting
     focusPinned = !!id;
   }
+  if (!id && !auto && activeLiveHumanGame()) humanUnfocusedByUser = true;
   if (id === focusId) { render(); return; }
   focusId = id;
-  const url = id ? `#focus=${encodeURIComponent(id)}` : location.pathname + location.search;
-  try { if (auto) history.replaceState(null, "", url); else history.pushState(null, "", url); } catch (e) { location.hash = id ? `focus=${encodeURIComponent(id)}` : ""; }
+  let seatKey = "";
+  if (id && !STREAM && data && data.games && data.games[id]) {
+    const g = data.games[id];
+    if (isGameLive(g) && !gameOver(g) && (g.human_side === "white" || g.human_side === "black")) {
+      const seatMode = g.human_seat_mode === "token" ? "token" : "auto";
+      seatKey = seatMode === "auto" ? getOrCreateSeatToken(data.id ? String(data.id) : "") : getPlayToken();
+    }
+  }
+  const url = buildFocusHash(id, seatKey);
+  try { if (auto) history.replaceState(null, "", url); else history.pushState(null, "", url); } catch (e) { location.hash = id ? url.slice(1) : ""; }
   if (id) window.scrollTo(0, 0);
   render();
   if (auto && id && cards.has(id)) {
@@ -1014,9 +1091,11 @@ function onHistory() {
   const wanted = new URLSearchParams(location.search).get("id") || null;
   if (wanted !== archiveId) { setArchive(wanted, false); return; }   // back / forward between the live and an earlier tournament
   const before = focusId;
+  const prevKey = playTokenMem;
   readHash();
-  if (focusId === before) return;
-  if (autoFocus && !STREAM) { autoFocus = false; store("swissAutoFocus", "off"); }   // back/forward is a manual choice
+  const keyChanged = playTokenMem !== prevKey;
+  if (focusId === before && !keyChanged) return;
+  if (autoFocus && !STREAM && focusId !== before) { autoFocus = false; store("swissAutoFocus", "off"); }   // back/forward is a manual choice
   focusPinned = !!focusId;
   render();
 }
@@ -2243,6 +2322,7 @@ function render() {
   renderLinks();
   renderArchiveBar();
   if (!data || !data.id) return;
+  syncHumanGameHash();
   renderTrophies();
   document.body.classList.toggle("archive", isArchive());
   document.body.classList.toggle("no-think", HOSTED && isArchive());
@@ -3814,6 +3894,9 @@ document.addEventListener("keydown", ev => {
 // (game ids like r1b1 repeat in every tournament) and start the new one from a clean page.
 function newTournament() {
   setPlayToken("");
+  humanUnfocusedByUser = false;
+  lastHumanGameId = "";
+  lastHumanTid = "";
   hideChampion();
   champSeen = null;
   cards.forEach(c => c.el.remove());
