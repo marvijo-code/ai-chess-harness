@@ -1133,7 +1133,7 @@ function gameScore(game) {
   if (r === "1/2-1/2") return { s: 0.5, text: "1/2-1/2", side: null };
   return null;
 }
-function gameOver(game) { return !!game && game.status === "finished" && !!gameScore(game); }
+function gameOver(game) { return !!game && (game.status === "finished" || game.status === "done") && !!gameScore(game); }
 function winnerOf(game) {
   const sc = gameScore(game);
   return sc && sc.side ? String(game[sc.side === "w" ? "white" : "black"] || "") : "";
@@ -2005,6 +2005,14 @@ function isCaptureSquare(squares, fromSq, toSq) {
   const pc = squares[fy] && squares[fy][fx];
   return !!(pc && pc.toLowerCase() === "p" && fx !== tx);
 }
+function isLatestHumanGame(game) {
+  if (!game || !(game.human_side === "white" || game.human_side === "black") || isArchive() || STREAM) return false;
+  const all = Object.values((data && data.games) || {}).filter(g => g && (g.human_side === "white" || g.human_side === "black"));
+  if (!all.length) return false;
+  const live = all.find(g => isGameLive(g));
+  if (live) return live.id === game.id;
+  return all[all.length - 1].id === game.id;
+}
 function humanStateFor(c, game, ply, total, squares) {
   const curTid = data && data.id ? String(data.id) : "";
   if (c.humanMoveGameId !== game.id || c.humanSeatTid !== curTid) {
@@ -2016,6 +2024,8 @@ function humanStateFor(c, game, ply, total, squares) {
     c.humanResignConfirm = false;
     c.humanError = "";
     c.humanSubmitting = false;
+    c.humanStartingNewGame = false;
+    c.humanNewGameFromId = "";
     c.humanPendingPly = undefined;
     c.humanPendingUci = "";
     c.humanOptimisticMove = null;
@@ -2036,15 +2046,16 @@ function humanStateFor(c, game, ply, total, squares) {
   const humanSide = game && (game.human_side === "white" || game.human_side === "black") ? game.human_side : "";
   const seatMode = (game && game.human_seat_mode) === "token" ? "token" : "auto";
   const isLive = isGameLive(game) && !gameOver(game) && !isArchive();
+  const isFinishedLatest = !isLive && isLatestHumanGame(game);
   const token = seatMode === "token" ? getPlayToken() : (c.humanSeatClaimedByOther ? "" : getOrCreateSeatToken(curTid));
   const isLivePly = ply >= total;
   const legalMoves = Array.isArray(game && game.legal_moves) ? game.legal_moves : [];
-  const canMove = !!(humanSide && isLive && game.human_turn === true && isLivePly && token && !c.humanSeatClaimedByOther && !c.humanSubmitting && !STREAM);
+  const canMove = !!(humanSide && isLive && game.human_turn === true && isLivePly && token && !c.humanSeatClaimedByOther && !c.humanSubmitting && !c.humanStartingNewGame && !STREAM);
   if (!canMove) {
     c.humanSelectedSq = "";
     c.humanPromo = null;
     if (!(humanSide && isLive && game.human_turn === true && isLivePly && token)) c.humanResignConfirm = false;
-    return { humanSide, seatMode, isLive, token, isLivePly, legalMoves, canMove: false, selectedSq: "", fromSquares: null, legalTargets: null };
+    return { humanSide, seatMode, isLive, isFinishedLatest, token, isLivePly, legalMoves, canMove: false, selectedSq: "", fromSquares: null, legalTargets: null };
   }
   const fromSquares = new Set(legalMoves.map(u => String(u).slice(0, 2)));
   if (c.humanSelectedSq && !fromSquares.has(c.humanSelectedSq)) c.humanSelectedSq = "";
@@ -2058,13 +2069,13 @@ function humanStateFor(c, game, ply, total, squares) {
       }
     }
   }
-  return { humanSide, seatMode, isLive, token, isLivePly, legalMoves, canMove: true, selectedSq: c.humanSelectedSq || "", fromSquares, legalTargets };
+  return { humanSide, seatMode, isLive, isFinishedLatest, token, isLivePly, legalMoves, canMove: true, selectedSq: c.humanSelectedSq || "", fromSquares, legalTargets };
 }
 function updateHumanUi(c, game, hs) {
   const bar = c.parts.humanbar;
   const pp = c.parts.promopick;
   if (!bar || !pp) return;
-  if (!hs.humanSide || !hs.isLive || STREAM) {
+  if (!hs.humanSide || (!hs.isLive && !hs.isFinishedLatest) || STREAM) {
     bar.hidden = true;
     pp.hidden = true;
     return;
@@ -2073,9 +2084,13 @@ function updateHumanUi(c, game, hs) {
   const sideLabel = hs.humanSide === "white" ? "White" : "Black";
   const oppLabel = hs.humanSide === "white" ? "Black" : "White";
   bar.classList.toggle("your-turn", hs.canMove);
-  bar.classList.toggle("sending", !!c.humanSubmitting);
-  bar.classList.toggle("err", !!c.humanError && !c.humanSubmitting);
-  if (c.humanSeatClaimedByOther) {
+  bar.classList.toggle("sending", !!(c.humanSubmitting || c.humanStartingNewGame));
+  bar.classList.toggle("err", !!c.humanError && !c.humanSubmitting && !c.humanStartingNewGame);
+  const canNewGame = !!(hs.humanSide && (hs.isLive || hs.isFinishedLatest) && !c.humanSeatClaimedByOther && !(hs.seatMode === "token" && !hs.token) && !STREAM);
+  const newGameBtn = canNewGame ? '<button type="button" class="linkbtn small" data-human-new-game>New Game</button>' : "";
+  if (c.humanStartingNewGame) {
+    setHTML(bar, `<span class="hb-msg">Starting new game...</span>`);
+  } else if (c.humanSeatClaimedByOther) {
     const errLine = c.humanError ? `<div class="hb-err">${esc(c.humanError)}</div>` : "";
     setHTML(bar, `<span class="hb-msg">Seat claimed in another browser</span>${errLine}`);
   } else if (hs.seatMode === "token" && !hs.token) {
@@ -2086,19 +2101,22 @@ function updateHumanUi(c, game, hs) {
     }
     const errLine = c.humanError ? `<div class="hb-err">${esc(c.humanError)}</div>` : "";
     setHTML(bar, `<span class="hb-msg">Human seat (${sideLabel})</span><span class="hb-acts"><input type="text" inputmode="numeric" class="seat-input" data-human-seat-input placeholder="6-digit code" maxlength="32" autocomplete="off"><button type="button" class="linkbtn small" data-human-seat-save>Join</button></span>${errLine}`);
+  } else if (hs.isFinishedLatest) {
+    const errLine = c.humanError ? `<div class="hb-err">${esc(c.humanError)}</div>` : "";
+    setHTML(bar, `<span class="hb-msg">Game finished - ready for another round</span><span class="hb-acts">${newGameBtn}</span>${errLine}`);
   } else if (!hs.isLivePly) {
-    setHTML(bar, `<span class="hb-msg">Viewing replay - return to live ply to move</span><span class="hb-acts"><button type="button" class="linkbtn small" data-nav="last">Jump to live</button></span>`);
+    setHTML(bar, `<span class="hb-msg">Viewing replay - return to live ply to move</span><span class="hb-acts"><button type="button" class="linkbtn small" data-nav="last">Jump to live</button>${newGameBtn}</span>`);
   } else if (c.humanSubmitting) {
-    setHTML(bar, `<span class="hb-msg">Move sent: ${esc(c.humanPendingUci || "resign")} - waiting for AI...</span>`);
+    setHTML(bar, `<span class="hb-msg">Move sent: ${esc(c.humanPendingUci || "resign")} - waiting for AI...</span><span class="hb-acts">${newGameBtn}</span>`);
   } else if (game.human_turn === true) {
     const resignActs = c.humanResignConfirm
       ? `<button type="button" class="linkbtn small danger" data-human-resign-yes>Confirm Resign?</button><button type="button" class="linkbtn small" data-human-resign-no>Cancel</button>`
       : `<button type="button" class="linkbtn small danger" data-human-resign>Resign</button>`;
     const errLine = c.humanError ? `<div class="hb-err">${esc(c.humanError)}</div>` : "";
-    setHTML(bar, `<span class="hb-msg">Your turn (${sideLabel}) - click a piece to move</span><span class="hb-acts">${resignActs}</span>${errLine}`);
+    setHTML(bar, `<span class="hb-msg">Your turn (${sideLabel}) - click a piece to move</span><span class="hb-acts">${resignActs}${newGameBtn}</span>${errLine}`);
   } else {
     const errLine = c.humanError ? `<div class="hb-err">${esc(c.humanError)}</div>` : "";
-    setHTML(bar, `<span class="hb-msg">Waiting for AI (${oppLabel})...</span>${errLine}`);
+    setHTML(bar, `<span class="hb-msg">Waiting for AI (${oppLabel})...</span><span class="hb-acts">${newGameBtn}</span>${errLine}`);
   }
   if (hs.canMove && c.humanPromo && c.humanPromo.moves && c.humanPromo.moves.length) {
     const labels = { q: "Queen", r: "Rook", b: "Bishop", n: "Knight" };
@@ -2127,6 +2145,75 @@ function handleHumanDestination(c, game, fromSq, toSq) {
   c.humanError = "";
   render();
   return true;
+}
+async function requestNewHumanGame(c, game) {
+  const tid = data && data.id ? String(data.id) : "";
+  const seatMode = (game && game.human_seat_mode) === "token" ? "token" : "auto";
+  const token = seatMode === "token" ? getPlayToken() : getOrCreateSeatToken(tid);
+  if (!token || c.humanStartingNewGame) return;
+  c.humanStartingNewGame = true;
+  c.humanNewGameFromId = game ? String(game.id || "") : "";
+  c.humanSubmitting = false;
+  c.humanPendingPly = undefined;
+  c.humanPendingUci = "";
+  c.humanOptimisticMove = null;
+  c.humanError = "";
+  c.humanSelectedSq = "";
+  c.humanPromo = null;
+  c.humanResignConfirm = false;
+  render();
+  try {
+    const res = await fetch(`${API_BASE}/api/human-move`, {
+      method: "POST".toString(),
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify({
+        game_id: game ? game.id : "",
+        tournament_id: tid,
+        action: "new_game",
+        token,
+      }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      c.humanStartingNewGame = false;
+      if (res.status === 403 && body && body.error === "seat_claimed") {
+        c.humanSeatClaimedByOther = true;
+        c.humanError = "Seat already claimed in another browser";
+      } else if (res.status === 403 && body && body.error === "invalid_seat_token") {
+        if (seatMode === "token") {
+          setPlayToken("");
+          c.humanError = "Invalid or expired code - enter current match code";
+        } else {
+          c.humanError = "Seat not ready - please try again";
+        }
+      } else {
+        c.humanError = body && body.error ? `New game rejected: ${body.error}` : `New game failed (HTTP ${res.status})`;
+      }
+      render();
+      return;
+    }
+    for (let attempt = 0; attempt < 16; attempt++) {
+      await poll();
+      const nextGame = Object.values((data && data.games) || {}).find(
+        g => g && g.id !== c.humanNewGameFromId && isGameLive(g) && (g.human_side === "white" || g.human_side === "black")
+      );
+      if (nextGame) {
+        c.humanStartingNewGame = false;
+        humanUnfocusedByUser = false;
+        setFocus(nextGame.id, { auto: true });
+        syncHumanGameHash();
+        return;
+      }
+      await new Promise(r => setTimeout(r, 250));
+    }
+    c.humanStartingNewGame = false;
+    render();
+  } catch (err) {
+    c.humanStartingNewGame = false;
+    c.humanError = "Network error starting new game";
+    render();
+  }
 }
 async function submitHumanMove(c, game, uci, action) {
   const seatMode = (game && game.human_seat_mode) === "token" ? "token" : "auto";
@@ -3719,6 +3806,13 @@ document.addEventListener("click", ev => {
     if (c && game) submitHumanMove(c, game, "", "resign");
     return;
   }
+  if (ev.target.closest("[data-human-new-game]")) {
+    const card = ev.target.closest("[data-game]");
+    const game = card && data && data.games && data.games[card.dataset.game];
+    const c = game ? cards.get(game.id) : null;
+    if (c && game) requestNewHumanGame(c, game);
+    return;
+  }
   const promoBtn = ev.target.closest("[data-human-promo]");
   if (promoBtn) {
     const card = promoBtn.closest("[data-game]");
@@ -5016,6 +5110,8 @@ class Handler(BaseHTTPRequestHandler):
     human_seats: dict = {}
     human_moves: dict = {}
     claimed_tokens: dict = {}
+    human_controls: dict = {}
+    human_control_seq: int = 0
 
     @classmethod
     def current_state(cls) -> Path | None:
@@ -5094,6 +5190,58 @@ class Handler(BaseHTTPRequestHandler):
         ply = rec.get("ply")
         with self.human_lock:
             seat = self.human_seats.get(game_id) if isinstance(game_id, str) else None
+            if action == "new_game":
+                tournament_id = str(rec.get("tournament_id") or "").strip()
+                if not tournament_id and seat is not None:
+                    tournament_id = str(seat.get("tournament_id") or "").strip()
+                if not tournament_id:
+                    st_path = self.current_state()
+                    if st_path is not None:
+                        try:
+                            tournament_id = str(json.loads(st_path.read_text("utf-8")).get("id") or "").strip()
+                        except (OSError, ValueError):
+                            tournament_id = ""
+                if not tournament_id or not safe_id(tournament_id):
+                    self._json({"error": "invalid_tournament_id"}, 400)
+                    return
+                expected_tok = ""
+                claim_mode = "auto"
+                if seat is not None:
+                    claim_mode = seat.get("claim_mode", "fixed")
+                    expected_tok = seat.get("token", "") or ""
+                if not expected_tok and tournament_id in self.claimed_tokens:
+                    expected_tok = self.claimed_tokens[tournament_id]
+                    if seat is None:
+                        claim_mode = "auto"
+                if expected_tok:
+                    tok_ok = isinstance(token, str) and len(token) > 0 and _hmac.compare_digest(token, expected_tok)
+                    if not tok_ok:
+                        self._json({"error": "seat_claimed" if claim_mode == "auto" else "invalid_seat_token"}, 403)
+                        return
+                else:
+                    if not isinstance(token, str) or not (8 <= len(token) <= 256):
+                        self._json({"error": "invalid_seat_token"}, 403)
+                        return
+                    self.claimed_tokens[tournament_id] = token
+                    while len(self.claimed_tokens) > 20:
+                        self.claimed_tokens.pop(next(iter(self.claimed_tokens)))
+                type(self).human_control_seq += 1
+                seq = type(self).human_control_seq
+                self.human_controls.pop(tournament_id, None)
+                self.human_controls[tournament_id] = {
+                    "seq": seq,
+                    "action": "new_game",
+                    "from_game_id": str(game_id or ""),
+                    "received_ms": int(time.time() * 1000),
+                }
+                while len(self.human_controls) > 20:
+                    self.human_controls.pop(next(iter(self.human_controls)))
+                if isinstance(game_id, str) and game_id in self.human_seats:
+                    self.human_seats.pop(game_id, None)
+                    for key in [k for k in self.human_moves if k[0] == game_id]:
+                        del self.human_moves[key]
+                self._json({"ok": True, "action": "new_game", "seq": seq, "tournament_id": tournament_id}, 200)
+                return
             if seat is None:
                 self._json({"error": "invalid_seat_token"}, 403)
                 return

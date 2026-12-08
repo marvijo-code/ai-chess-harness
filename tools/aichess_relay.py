@@ -220,6 +220,8 @@ class Store:
         self.human_seats: dict[str, dict] = {}          # game_id -> {token, claim_mode, tournament_id, ply, legal_moves, side, updated_ms}
         self.human_moves: dict[tuple[str, int], dict] = {}  # (game_id, ply) -> {uci, action, received_ms}
         self.claimed_tokens: dict[str, str] = {}        # tournament_id -> claimed client token (newest 20)
+        self.human_controls: dict[str, dict] = {}       # tournament_id -> {seq, action, from_game_id, received_ms} (newest 20)
+        self.human_control_seq: int = 0
         (self.dir / "clips").mkdir(parents=True, exist_ok=True)
         (self.dir / "thinking").mkdir(parents=True, exist_ok=True)
         (self.dir / "archive").mkdir(parents=True, exist_ok=True)
@@ -536,6 +538,19 @@ class Store:
             return {"ok": True, "ready": False}
         return {"ok": True, "ready": True, "uci": rec["uci"], "action": rec["action"]}
 
+    def get_human_control(self, tournament_id: str, after: int = 0) -> dict:
+        with self.lock:
+            rec = self.human_controls.get(tournament_id)
+        if rec is not None and int(rec["seq"]) > after:
+            return {
+                "ok": True,
+                "pending": True,
+                "seq": rec["seq"],
+                "action": rec["action"],
+                "from_game_id": rec["from_game_id"],
+            }
+        return {"ok": True, "pending": False, "seq": after}
+
     def submit_human_move(self, rec) -> tuple[int, dict]:
         if not isinstance(rec, dict):
             return 400, {"error": "invalid_json"}
@@ -546,6 +561,49 @@ class Store:
         ply = rec.get("ply")
         with self.lock:
             seat = self.human_seats.get(game_id) if isinstance(game_id, str) else None
+            if action == "new_game":
+                tournament_id = str(rec.get("tournament_id") or "").strip()
+                if not tournament_id and seat is not None:
+                    tournament_id = str(seat.get("tournament_id") or "").strip()
+                if not tournament_id and self.state is not None:
+                    tournament_id = str(self.state.get("id") or "").strip()
+                if not tournament_id or not SAFE_ID.fullmatch(tournament_id):
+                    return 400, {"error": "invalid_tournament_id"}
+                expected_tok = ""
+                claim_mode = "auto"
+                if seat is not None:
+                    claim_mode = seat.get("claim_mode", "fixed")
+                    expected_tok = seat.get("token", "") or ""
+                if not expected_tok and tournament_id in self.claimed_tokens:
+                    expected_tok = self.claimed_tokens[tournament_id]
+                    if seat is None:
+                        claim_mode = "auto"
+                if expected_tok:
+                    tok_ok = isinstance(token, str) and len(token) > 0 and hmac.compare_digest(token, expected_tok)
+                    if not tok_ok:
+                        return 403, {"error": "seat_claimed" if claim_mode == "auto" else "invalid_seat_token"}
+                else:
+                    if not isinstance(token, str) or not (8 <= len(token) <= 256):
+                        return 403, {"error": "invalid_seat_token"}
+                    self.claimed_tokens[tournament_id] = token
+                    while len(self.claimed_tokens) > 20:
+                        self.claimed_tokens.pop(next(iter(self.claimed_tokens)))
+                self.human_control_seq += 1
+                seq = self.human_control_seq
+                self.human_controls.pop(tournament_id, None)
+                self.human_controls[tournament_id] = {
+                    "seq": seq,
+                    "action": "new_game",
+                    "from_game_id": str(game_id or ""),
+                    "received_ms": int(self.clock() * 1000),
+                }
+                while len(self.human_controls) > 20:
+                    self.human_controls.pop(next(iter(self.human_controls)))
+                if isinstance(game_id, str) and game_id in self.human_seats:
+                    self.human_seats.pop(game_id, None)
+                    for key in [k for k in self.human_moves if k[0] == game_id]:
+                        del self.human_moves[key]
+                return 200, {"ok": True, "action": "new_game", "seq": seq, "tournament_id": tournament_id}
             if seat is None:
                 return 403, {"error": "invalid_seat_token"}
             claim_mode = seat.get("claim_mode", "fixed")
@@ -959,6 +1017,23 @@ class IngestHandler(BaseHandler):
                 self._json({"error": "bad game or ply"}, 400)
                 return
             self._json(self.store.get_human_move(game, ply))
+        elif path == "/ingest/human-control":
+            if not self._authorized():
+                self.close_connection = True
+                self._json({"error": "bad token"}, 403)
+                self.log(f"ingest {path} refused: bad token")
+                return
+            query = parse_qs(url.query)
+            tid = (query.get("tournament_id") or [""])[0].strip()
+            after_raw = (query.get("after") or ["0"])[0]
+            try:
+                after = int(after_raw)
+            except ValueError:
+                after = -1
+            if not SAFE_ID.fullmatch(tid) or after < 0:
+                self._json({"error": "bad tournament_id or after"}, 400)
+                return
+            self._json(self.store.get_human_control(tid, after))
         else:
             self._not_found()
 
