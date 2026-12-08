@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -294,6 +295,64 @@ def atomic_write_text(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+def _pid_is_runner(pid: int) -> bool:
+    if pid <= 0 or pid == os.getpid() or pid == os.getppid():
+        return False
+    try:
+        if sys.platform == "win32":
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            return proc.returncode == 0 and "run_human_vs_llm_match" in (proc.stdout or "")
+        proc_cmd = Path(f"/proc/{pid}/cmdline")
+        if proc_cmd.exists():
+            cmd = proc_cmd.read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="replace")
+            return "run_human_vs_llm_match" in cmd
+        proc = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "args="],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return proc.returncode == 0 and "run_human_vs_llm_match" in (proc.stdout or "")
+    except Exception:
+        return False
+
+
+def _claim_runner_pid(out_dir: Path) -> Path:
+    pid_file = out_dir / "runner.pid"
+    if pid_file.exists():
+        try:
+            old_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            old_pid = 0
+        if _pid_is_runner(old_pid):
+            try:
+                if sys.platform == "win32":
+                    subprocess.run(
+                        ["taskkill", "/PID", str(old_pid), "/T", "/F"],
+                        capture_output=True,
+                        timeout=5,
+                    )
+                else:
+                    os.kill(old_pid, signal.SIGTERM)
+            except Exception:
+                pass
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and _pid_is_runner(old_pid):
+                time.sleep(0.1)
+    atomic_write_text(pid_file, f"{os.getpid()}\n")
+    return pid_file
+
+
 class RelayClient:
     """HTTP client for aichess_relay ingest endpoints."""
 
@@ -542,6 +601,7 @@ def run_human_vs_llm_match(
     slug: str | None = None,
     opponent_name: str = LLM_NAME,
     tournament_number: int = 1,
+    wait_for_new_game: bool | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     clock_fn: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
@@ -551,8 +611,10 @@ def run_human_vs_llm_match(
     token = explicit_seat_token
     claim_mode = "fixed" if explicit_seat_token else "auto"
     human_seat_mode = "token" if explicit_seat_token else "auto"
+    wait_after_game = (games == 0) if wait_for_new_game is None else bool(wait_for_new_game)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    pid_file = _claim_runner_pid(out_dir)
     seat_code_file: Path | None = None
     url_file = Path(play_url_file) if play_url_file is not None else (out_dir / "play-url.txt")
     clean_url = public_url.rstrip("/")
@@ -601,6 +663,7 @@ def run_human_vs_llm_match(
         spectator = SpectatorEvaluator(spectator_sf_bin, depth=spectator_sf_depth)
 
     pgn_chunks: list[str] = []
+    last_control_seq = 0
 
     def push_state() -> None:
         state["standings"] = build_standings(state["games"], opponent_name=opponent_name)
@@ -608,9 +671,31 @@ def run_human_vs_llm_match(
         state["updated_epoch_ms"] = int(time.time() * 1000)
         relay.post_json("/ingest/state", state, compress=True)
 
+    def poll_new_game() -> bool:
+        nonlocal last_control_seq
+        try:
+            resp = relay.get_json(
+                f"/ingest/human-control?tournament_id={state['id']}&after={last_control_seq}"
+            )
+        except Exception:
+            return False
+        if resp.get("pending") and resp.get("action") == "new_game":
+            last_control_seq = int(resp.get("seq") or last_control_seq)
+            return True
+        return False
+
     try:
-        for game_idx in range(1, games + 1):
-            gid = f"r{game_idx}b1"
+        game_idx = 0
+        while games == 0 or game_idx < games:
+            game_idx += 1
+            gid = f"r{game_idx}g1"
+            for prev_game in state["games"].values():
+                if prev_game.get("status") == "live":
+                    prev_game["status"] = "done"
+                    prev_game["human_turn"] = False
+                    prev_game["legal_moves"] = []
+                    if prev_game.get("result") == "*" and not prev_game.get("termination"):
+                        prev_game["termination"] = "aborted (new game)"
             human_side = _human_color_for_game(human_color, game_idx)
             human_is_white = human_side == "white"
             white_name = HUMAN_NAME if human_is_white else opponent_name
@@ -656,6 +741,7 @@ def run_human_vs_llm_match(
             fen_history: list[str] = []
             last_move_san: str | None = None
             clocks = {"white": base_ms, "black": base_ms}
+            aborted_new_game = False
 
             for ply_idx in range(1, max_plies + 1):
                 over, res, term = _dead_draw_or_gameover(board)
@@ -720,6 +806,10 @@ def run_human_vs_llm_match(
                                 chosen_move = cand
                                 break
 
+                        if poll_new_game():
+                            aborted_new_game = True
+                            break
+
                         now_mono = clock_fn()
                         if now_mono - last_clock_sync >= 3.0:
                             last_clock_sync = now_mono
@@ -728,6 +818,21 @@ def run_human_vs_llm_match(
 
                     game_dict["human_turn"] = False
                     game_dict["legal_moves"] = []
+
+                    if aborted_new_game:
+                        game_dict["status"] = "done"
+                        game_dict["result"] = "*"
+                        game_dict["termination"] = "aborted (new game)"
+                        game_dict["end"] = iso_now()
+                        state["rounds"][-1]["status"] = "done"
+                        try:
+                            relay.post_json(
+                                "/ingest/human-seat", {"game_id": gid, "clear": True}
+                            )
+                        except Exception:
+                            pass
+                        push_state()
+                        break
 
                     if resigned:
                         game_dict["result"] = "0-1" if human_side == "white" else "1-0"
@@ -775,19 +880,38 @@ def run_human_vs_llm_match(
 
                     thinking_header = ""
                     thinking_buf = ""
-                    try:
-                        choose_kwargs: dict[str, Any] = {
-                            "game_id": f"{match_slug}-{gid}",
-                            "ply": ply_idx,
-                            "history_san": history_san,
-                            "last_move_san": last_move_san,
-                        }
-                        if getattr(player, "supports_fen_history", False):
-                            choose_kwargs["fen_history"] = list(fen_history)
-                            choose_kwargs["game_idx"] = game_idx
-                        if isinstance(player, QueenHTTPPlayer):
-                            thinking_header = f"Queen (pawn-8) analyzing ply {ply_idx}...\n"
-                            thinking_buf = thinking_header
+                    cancel_event = threading.Event()
+                    ai_result: dict[str, Any] = {}
+
+                    choose_kwargs: dict[str, Any] = {
+                        "game_id": f"{match_slug}-{gid}",
+                        "ply": ply_idx,
+                        "history_san": history_san,
+                        "last_move_san": last_move_san,
+                    }
+                    if getattr(player, "supports_fen_history", False):
+                        choose_kwargs["fen_history"] = list(fen_history)
+                        choose_kwargs["game_idx"] = game_idx
+                    if isinstance(player, QueenHTTPPlayer):
+                        thinking_header = f"Queen (pawn-8) analyzing ply {ply_idx}...\n"
+                        thinking_buf = thinking_header
+                        relay.post_json(
+                            "/ingest/thinking",
+                            {
+                                "game": gid,
+                                "ply": ply_idx,
+                                "text": thinking_buf,
+                                "done": False,
+                            },
+                        )
+
+                        def _on_queen_delta(delta: str) -> None:
+                            nonlocal thinking_buf
+                            if cancel_event.is_set():
+                                return
+                            thinking_buf += delta
+                            if cancel_event.is_set():
+                                return
                             relay.post_json(
                                 "/ingest/thinking",
                                 {
@@ -798,41 +922,65 @@ def run_human_vs_llm_match(
                                 },
                             )
 
-                            def _on_queen_delta(delta: str) -> None:
-                                nonlocal thinking_buf
-                                thinking_buf += delta
-                                relay.post_json(
-                                    "/ingest/thinking",
-                                    {
-                                        "game": gid,
-                                        "ply": ply_idx,
-                                        "text": thinking_buf,
-                                        "done": False,
-                                    },
-                                )
+                        choose_kwargs["on_thinking_delta"] = _on_queen_delta
 
-                            choose_kwargs["on_thinking_delta"] = _on_queen_delta
-                        decision: MoveDecision = player.choose_move(board, **choose_kwargs)
-                    except ReasoningLLMError as exc:
+                    def _run_ai() -> None:
+                        try:
+                            res = player.choose_move(board, **choose_kwargs)
+                            if not cancel_event.is_set():
+                                ai_result["decision"] = res
+                        except ReasoningLLMError as exc:
+                            if not cancel_event.is_set():
+                                ai_result["error"] = exc
+                        except Exception as exc:
+                            if not cancel_event.is_set():
+                                ai_result["unexpected"] = exc
+
+                    ai_thread = threading.Thread(target=_run_ai, daemon=True)
+                    ai_thread.start()
+                    while ai_thread.is_alive():
+                        ai_thread.join(timeout=0.4)
+                        if poll_new_game():
+                            cancel_event.set()
+                            aborted_new_game = True
+                            break
+
+                    if aborted_new_game:
+                        game_dict["status"] = "done"
+                        game_dict["result"] = "*"
+                        game_dict["termination"] = "aborted (new game)"
+                        game_dict["human_turn"] = False
+                        game_dict["legal_moves"] = []
+                        game_dict["end"] = iso_now()
+                        state["rounds"][-1]["status"] = "done"
+                        push_state()
+                        break
+
+                    if "error" in ai_result:
+                        exc = ai_result["error"]
                         game_dict["result"] = "0-1" if side_str == "white" else "1-0"
                         game_dict["termination"] = f"reasoning llm error: {exc}"
                         push_state()
                         break
+                    if "unexpected" in ai_result:
+                        raise ai_result["unexpected"]
+                    decision: MoveDecision = ai_result["decision"]
 
                     final_thinking = (
                         f"{thinking_header}{decision.reasoning}"
                         if thinking_header
                         else decision.reasoning
                     )
-                    relay.post_json(
-                        "/ingest/thinking",
-                        {
-                            "game": gid,
-                            "ply": ply_idx,
-                            "text": final_thinking,
-                            "done": True,
-                        },
-                    )
+                    if not cancel_event.is_set():
+                        relay.post_json(
+                            "/ingest/thinking",
+                            {
+                                "game": gid,
+                                "ply": ply_idx,
+                                "text": final_thinking,
+                                "done": True,
+                            },
+                        )
                     clocks[side_str] = max(0, clocks[side_str] - decision.elapsed_ms + inc_ms)
                     game_dict["clocks"] = dict(clocks)
                     fen_history.append(board.fen())
@@ -862,6 +1010,10 @@ def run_human_vs_llm_match(
                 game_dict["result"] = "1/2-1/2"
                 game_dict["termination"] = "max plies reached"
 
+            if aborted_new_game:
+                pgn_chunks.append(_game_to_pgn(game_dict, title))
+                continue
+
             if game_dict["result"] == "*":
                 over, res, term = _dead_draw_or_gameover(board)
                 game_dict["result"] = res if over else "1/2-1/2"
@@ -874,6 +1026,15 @@ def run_human_vs_llm_match(
             state["rounds"][-1]["status"] = "finished"
             push_state()
             pgn_chunks.append(_game_to_pgn(game_dict, title))
+
+            if wait_after_game and (games == 0 or game_idx < games):
+                last_heartbeat = clock_fn()
+                while not poll_new_game():
+                    now_mono = clock_fn()
+                    if now_mono - last_heartbeat >= 15.0:
+                        last_heartbeat = now_mono
+                        push_state()
+                    sleep_fn(0.5)
 
         state["finished"] = True
         standings = build_standings(state["games"], opponent_name=opponent_name)
@@ -921,6 +1082,11 @@ def run_human_vs_llm_match(
     finally:
         if spectator is not None:
             spectator.close()
+        try:
+            if pid_file.exists() and pid_file.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                pid_file.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -928,7 +1094,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--relay-ingest", default="http://127.0.0.1:8781")
     parser.add_argument("--token-file", type=Path, default=None)
     parser.add_argument("--seat-token", default=None)
-    parser.add_argument("--games", type=int, default=4)
+    parser.add_argument("--games", type=int, default=4, help="0 = unlimited games on demand via New Game.")
+    parser.add_argument(
+        "--wait-for-new-game",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Wait for New Game click after each finished game (defaults to True when --games 0).",
+    )
     parser.add_argument(
         "--human-color",
         default="alternate",
@@ -1013,6 +1185,7 @@ def main(argv: list[str] | None = None) -> int:
         archive_at_end=not args.no_archive,
         opponent_name=opponent_name,
         tournament_number=args.tournament_number,
+        wait_for_new_game=args.wait_for_new_game,
     )
     print(json.dumps(summary, indent=2))
     return 0
