@@ -217,8 +217,9 @@ class Store:
         self.version = "relay"
         self.archive: dict[str, dict] = {}  # tournament id -> summary
         self.memory: bytes | None = None    # the /api/memory JSON body
-        self.human_seats: dict[str, dict] = {}          # game_id -> {token, ply, legal_moves, side, updated_ms}
+        self.human_seats: dict[str, dict] = {}          # game_id -> {token, claim_mode, tournament_id, ply, legal_moves, side, updated_ms}
         self.human_moves: dict[tuple[str, int], dict] = {}  # (game_id, ply) -> {uci, action, received_ms}
+        self.claimed_tokens: dict[str, str] = {}        # tournament_id -> claimed client token (newest 20)
         (self.dir / "clips").mkdir(parents=True, exist_ok=True)
         (self.dir / "thinking").mkdir(parents=True, exist_ok=True)
         (self.dir / "archive").mkdir(parents=True, exist_ok=True)
@@ -470,8 +471,28 @@ class Store:
                     del self.human_moves[key]
             return {"ok": True}
         token = rec.get("token")
-        if not isinstance(token, str) or not (1 <= len(token) <= 256):
-            raise ValueError("bad token")
+        raw_mode = rec.get("claim_mode")
+        if raw_mode is None:
+            claim_mode = "auto" if token == "" or token is None else "fixed"
+        elif raw_mode in ("auto", "fixed"):
+            claim_mode = raw_mode
+        else:
+            raise ValueError("bad claim_mode")
+        raw_tid = rec.get("tournament_id")
+        if raw_tid is None or raw_tid == "":
+            tournament_id = ""
+        elif isinstance(raw_tid, str) and SAFE_ID.fullmatch(raw_tid):
+            tournament_id = raw_tid
+        else:
+            raise ValueError("bad tournament_id")
+        if claim_mode == "auto":
+            if token is None:
+                token = ""
+            if not isinstance(token, str) or len(token) > 256:
+                raise ValueError("bad token")
+        else:
+            if not isinstance(token, str) or not (1 <= len(token) <= 256):
+                raise ValueError("bad token")
         ply = rec.get("ply")
         if not isinstance(ply, int) or isinstance(ply, bool) or ply < 0:
             raise ValueError("bad ply")
@@ -484,9 +505,21 @@ class Store:
         now_ms = int(self.clock() * 1000)
         with self.lock:
             prev = self.human_seats.get(game_id)
-            reset_all = prev is not None and (prev["token"] != token or ply < prev["ply"])
+            if claim_mode == "auto":
+                if prev is not None and prev.get("tournament_id", "") == tournament_id and ply >= prev["ply"] and prev.get("token"):
+                    effective_token = prev["token"]
+                elif tournament_id and tournament_id in self.claimed_tokens:
+                    effective_token = self.claimed_tokens[tournament_id]
+                else:
+                    effective_token = ""
+                reset_all = prev is not None and (ply < prev["ply"] or prev.get("tournament_id", "") != tournament_id)
+            else:
+                effective_token = token
+                reset_all = prev is not None and (prev["token"] != token or ply < prev["ply"])
             self.human_seats[game_id] = {
-                "token": token,
+                "token": effective_token,
+                "claim_mode": claim_mode,
+                "tournament_id": tournament_id,
                 "ply": ply,
                 "legal_moves": set(legal_moves),
                 "side": side,
@@ -513,10 +546,18 @@ class Store:
         ply = rec.get("ply")
         with self.lock:
             seat = self.human_seats.get(game_id) if isinstance(game_id, str) else None
-            expected_tok = seat["token"] if seat is not None else ""
-            tok_ok = isinstance(token, str) and len(token) > 0 and hmac.compare_digest(token, expected_tok)
-            if seat is None or not tok_ok:
+            if seat is None:
                 return 403, {"error": "invalid_seat_token"}
+            claim_mode = seat.get("claim_mode", "fixed")
+            expected_tok = seat.get("token", "")
+            is_claiming = claim_mode == "auto" and not expected_tok
+            if is_claiming:
+                if not isinstance(token, str) or not (8 <= len(token) <= 256):
+                    return 403, {"error": "invalid_seat_token"}
+            else:
+                tok_ok = isinstance(token, str) and len(token) > 0 and hmac.compare_digest(token, expected_tok)
+                if not tok_ok:
+                    return 403, {"error": "seat_claimed" if claim_mode == "auto" else "invalid_seat_token"}
             if action not in ("move", "resign"):
                 return 400, {"error": "invalid_action"}
             if isinstance(ply, bool) or ply is None:
@@ -537,12 +578,22 @@ class Store:
                 if existing["action"] == action and (action == "resign" or existing["uci"] == uci):
                     return 200, {"ok": True, "game_id": game_id, "ply": ply_int, "uci": uci, "action": action}
                 return 409, {"error": "already_moved"}
+            if is_claiming:
+                seat["token"] = token
+                tid = seat.get("tournament_id")
+                if tid:
+                    self.claimed_tokens[tid] = token
+                    while len(self.claimed_tokens) > 20:
+                        self.claimed_tokens.pop(next(iter(self.claimed_tokens)))
             self.human_moves[(game_id, ply_int)] = {
                 "uci": uci,
                 "action": action,
                 "received_ms": int(self.clock() * 1000),
             }
-            return 200, {"ok": True, "game_id": game_id, "ply": ply_int, "uci": uci, "action": action}
+            resp: dict = {"ok": True, "game_id": game_id, "ply": ply_int, "uci": uci, "action": action}
+            if is_claiming:
+                resp["claimed"] = True
+            return 200, resp
 
     # ----- clips
 

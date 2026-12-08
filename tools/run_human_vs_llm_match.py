@@ -547,15 +547,23 @@ def run_human_vs_llm_match(
 ) -> dict[str, Any]:
     """Run an interactive Human-vs-LLM match over the relay ingest endpoints."""
     base_ms, inc_ms = parse_time_control(time_control)
-    token = seat_token or f"{secrets.randbelow(900000) + 100000}"
+    explicit_seat_token = (seat_token or "").strip()
+    token = explicit_seat_token
+    claim_mode = "fixed" if explicit_seat_token else "auto"
+    human_seat_mode = "token" if explicit_seat_token else "auto"
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    seat_code_file = out_dir / "seat-code.txt"
-    atomic_write_text(seat_code_file, token + "\n")
+    seat_code_file: Path | None = None
     url_file = Path(play_url_file) if play_url_file is not None else (out_dir / "play-url.txt")
     clean_url = public_url.rstrip("/")
-    atomic_write_text(url_file, f"{clean_url}\nSeat code: {token}\n")
-    print(f"Match seat code: {token}")
+    if explicit_seat_token:
+        seat_code_file = out_dir / "seat-code.txt"
+        atomic_write_text(seat_code_file, token + "\n")
+        atomic_write_text(url_file, f"{clean_url}\nSeat code: {token}\n")
+        print(f"Match seat code: {token}")
+    else:
+        atomic_write_text(url_file, f"{clean_url}\n")
+        print("Human seat: auto-claim on first move (no code needed)")
     print(f"Play URL: {clean_url}")
 
     match_slug = slug or f"aichess-human-coaching-{int(time.time())}"
@@ -630,6 +638,7 @@ def run_human_vs_llm_match(
                 "clocks": {"white": base_ms, "black": base_ms},
                 "start": iso_now(),
                 "human_side": human_side,
+                "human_seat_mode": human_seat_mode,
                 "human_turn": False,
                 "legal_moves": [],
             }
@@ -666,6 +675,8 @@ def run_human_vs_llm_match(
                         {
                             "game_id": gid,
                             "token": token,
+                            "claim_mode": claim_mode,
+                            "tournament_id": state["id"],
                             "ply": current_ply_count,
                             "legal_moves": legal_ucis,
                             "side": human_side,
@@ -899,7 +910,7 @@ def run_human_vs_llm_match(
             "standings": standings,
             "winner": state.get("winner"),
             "pgn_path": str(pgn_path),
-            "seat_code_file": str(seat_code_file),
+            "seat_code_file": str(seat_code_file) if seat_code_file else None,
             "play_url_file": str(url_file),
             "dataset_path": str(player.dataset_path) if player.dataset_path else None,
             "finished_at": iso_now(),
