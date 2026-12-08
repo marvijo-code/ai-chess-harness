@@ -355,3 +355,5 @@
 - [x] Hot-reload bounded `MEMORY.md` in `engines/ai-natural-neon/llm_reasoner.py` and expose `MemoryPath` / `AI_NATURAL_NEON_MEMORY_PATH` in `engines/ai-natural-neon/ai_natural_neon_uci.py` (PRD 214).
 - [x] Update `tools/run_ai_natural_neon_climb.py` player model label to Reasoning LLM and scale UCI move wait timeout for LLM latency/retries (PRD 214).
 - [x] Syntax-check (`py_compile`, zero dashes) and live-verify resumed autonomous `ai_natural_neon` climb streaming to `https://marvijo.com/ai-chess/` (Validation 115).
+- [x] Add `AUTO_HOSTED` `/ai-chess` fallback to `tools/llm_tournament_viewer.py` and quota-limit circuit breaker (`_is_quota_limit_text`, exit code 3) to `tools/run_ai_natural_neon_climb.py` (PRD 215).
+- [x] Export updated viewer to `marvijo.com/frontend/public/ai-chess/index.html`, add CI export guard in `marvijo.com/api/test/aichess-core.test.js`, and verify live on `https://marvijo.com/ai-chess/` in headless Chromium (Validation 116).
