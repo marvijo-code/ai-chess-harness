@@ -830,9 +830,11 @@ body.stream .hdr-links, body.stream .extras, body.stream .archive-bar { display:
 const STREAM = new URLSearchParams(location.search).get("stream") === "1" || !!window.AICHESS_STREAM;
 if (STREAM) document.body.classList.add("stream");
 // Hosted mode (marvijo.com/ai-chess): the exporter sets these before this script. The local viewer leaves
-// them unset, so every request stays on this server's own /api/... paths.
-const API_BASE = window.AICHESS_API_BASE || "";
-const HOSTED = !!window.AICHESS_HOSTED;
+// them unset, so every request stays on this server's own /api/... paths. As a safety net, any page served
+// under /ai-chess automatically defaults to hosted mode so an un-exported copy never 404s /api/tournament.
+const AUTO_HOSTED = /^\/ai-chess(?:\/|$)/.test(location.pathname || "");
+const API_BASE = window.AICHESS_API_BASE || (AUTO_HOSTED ? "/api/aichess" : "");
+const HOSTED = !!(window.AICHESS_HOSTED || AUTO_HOSTED);
 if (HOSTED) {
   const banner = document.createElement("div");
   banner.id = "hostedBanner";

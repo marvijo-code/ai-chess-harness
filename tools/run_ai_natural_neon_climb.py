@@ -47,6 +47,15 @@ TELEGRAM_SCRIPT = Path(r"C:\dev\ai-tools\agent-skills\telegram-notify\scripts\se
 NEON_NAME = "ai_natural_neon"
 SF_NAME = "Stockfish 19"
 
+QUOTA_LIMIT_RE = re.compile(
+    r"(?:free usage limit reached|usage limit reached|rate[ -]?limit|quota exceeded|insufficient_quota|out of credits|http\s*429|\b429\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_quota_limit_text(text: str) -> bool:
+    return bool(QUOTA_LIMIT_RE.search(text or ""))
+
 
 def iso_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
@@ -648,6 +657,8 @@ def run_bo3_match(
 
     wins = draws = losses = 0
     gate_status = "IN_PROGRESS"
+    quota_limited = False
+    quota_error = ""
     pgn_chunks: list[str] = []
     reflections: list[dict] = []
 
@@ -745,8 +756,15 @@ def run_bo3_match(
                     elapsed_ms = int((time.monotonic() - t0) * 1000)
                 except Exception as exc:
                     elapsed_ms = int((time.monotonic() - t0) * 1000)
+                    err_text = f"{exc}\n{_read_thinking_tail(think_file, limit=600)}" if is_neon_turn else str(exc)
+                    if is_neon_turn and _is_quota_limit_text(err_text):
+                        quota_limited = True
+                        quota_error = _read_thinking_tail(think_file, limit=300) or str(exc)
+                        game_dict["quota_limited"] = True
+                        game_dict["termination"] = "provider usage limit reached"
+                    else:
+                        game_dict["termination"] = f"engine error ({exc})"
                     game_dict["result"] = "0-1" if side_str == "white" else "1-0"
-                    game_dict["termination"] = f"engine error ({exc})"
                     break
 
                 try:
@@ -755,8 +773,18 @@ def run_bo3_match(
                     move = chess.Move.null()
 
                 if move not in board.legal_moves:
+                    if is_neon_turn:
+                        think_tail = _read_thinking_tail(think_file, limit=600)
+                        if _is_quota_limit_text(f"{think_tail}\n{info_comment}"):
+                            quota_limited = True
+                            quota_error = think_tail or info_comment
+                            game_dict["quota_limited"] = True
+                            game_dict["termination"] = "provider usage limit reached"
+                        else:
+                            game_dict["termination"] = f"illegal move {best_uci!r}"
+                    else:
+                        game_dict["termination"] = f"illegal move {best_uci!r}"
                     game_dict["result"] = "0-1" if side_str == "white" else "1-0"
-                    game_dict["termination"] = f"illegal move {best_uci!r}"
                     break
 
                 if clock_ms is not None:
@@ -917,6 +945,8 @@ def run_bo3_match(
             "draws": draws,
             "losses": losses,
             "gate": gate_status,
+            "quota_limited": quota_limited,
+            "quota_error": quota_error,
             "state_path": str(state_path),
             "pgn_path": str(match_pgn_path),
             "reflections": reflections,
@@ -1039,6 +1069,21 @@ def run_climb(args: argparse.Namespace) -> int:
                     )
                 passed_depth = True
                 break
+
+            if summary.get("quota_limited"):
+                _append_climb_log(
+                    climb_dir,
+                    "quota_limit_abort",
+                    depth=current_depth,
+                    attempt=attempt,
+                    error=summary.get("quota_error", ""),
+                )
+                if args.telegram:
+                    send_telegram_milestone(
+                        f"ai_natural_neon PAUSED at Depth {current_depth} attempt {attempt}: "
+                        f"provider usage limit reached (stopped to avoid forfeit spam)"
+                    )
+                return 3
 
             if args.stop_on_depth_fail:
                 _append_climb_log(
