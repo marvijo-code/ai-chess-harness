@@ -304,8 +304,22 @@ class RelayClient:
         self.base_url = base_url.rstrip("/")
         self._token = token.strip()
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._thinking_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._thinking_lock = threading.Lock()
+        self._thinking_event = threading.Event()
+        self._pending_thinking: tuple[str, str, int, str] | None = None
+        self._closed = False
+        self._thinking_thread: threading.Thread | None = None
 
-    def _post(self, path: str, data: bytes, headers: dict[str, str], timeout: float) -> tuple[int, str]:
+    def _post(
+        self,
+        path: str,
+        data: bytes,
+        headers: dict[str, str],
+        timeout: float,
+        *,
+        opener: urllib.request.OpenerDirector | None = None,
+    ) -> tuple[int, str]:
         req_headers = {"X-Ingest-Token": self._token, **headers}
         req = urllib.request.Request(
             f"{self.base_url}{path}",
@@ -313,16 +327,15 @@ class RelayClient:
             headers=req_headers,
             method="POST",
         )
+        active_opener = opener or self._opener
         try:
-            with self._opener.open(req, timeout=timeout) as resp:
+            with active_opener.open(req, timeout=timeout) as resp:
                 return resp.status, resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
             return exc.code, body
 
-    def push_thinking(self, tid: str, game_id: str, ply: int, text: str) -> bool:
-        if not text:
-            return False
+    def _send_thinking(self, tid: str, game_id: str, ply: int, text: str) -> bool:
         try:
             payload = json.dumps(
                 {
@@ -338,11 +351,50 @@ class RelayClient:
                 "/ingest/thinking",
                 payload,
                 {"Content-Type": "application/json"},
-                timeout=4.0,
+                timeout=2.5,
+                opener=self._thinking_opener,
             )
             return 200 <= code < 300
         except Exception:
             return False
+
+    def _thinking_worker(self) -> None:
+        while True:
+            self._thinking_event.wait(timeout=1.0)
+            with self._thinking_lock:
+                item = self._pending_thinking
+                self._pending_thinking = None
+                self._thinking_event.clear()
+                closed = self._closed
+            if item is not None:
+                self._send_thinking(*item)
+            elif closed:
+                return
+
+    def push_thinking(self, tid: str, game_id: str, ply: int, text: str) -> bool:
+        if not text:
+            return False
+        with self._thinking_lock:
+            if self._closed:
+                return False
+            self._pending_thinking = (tid, game_id, ply, text)
+            if self._thinking_thread is None or not self._thinking_thread.is_alive():
+                self._thinking_thread = threading.Thread(
+                    target=self._thinking_worker,
+                    name="relay-thinking-worker",
+                    daemon=True,
+                )
+                self._thinking_thread.start()
+            self._thinking_event.set()
+        return True
+
+    def close(self, timeout: float = 1.0) -> None:
+        with self._thinking_lock:
+            self._closed = True
+            self._thinking_event.set()
+            thread = self._thinking_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout)
 
     def push_state(self, state: dict[str, Any], retries: int = 2) -> bool:
         raw = json.dumps(state, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -353,7 +405,7 @@ class RelayClient:
                     "/ingest/state",
                     packed,
                     {"Content-Type": "application/json", "Content-Encoding": "gzip"},
-                    timeout=6.0,
+                    timeout=4.0,
                 )
                 if 200 <= code < 300:
                     return True
@@ -853,8 +905,6 @@ def run_rung(
                 if relay is not None:
                     relay.push_state(state, retries=1)
 
-                turn_start = time.monotonic()
-
                 if is_queen_turn:
                     try:
                         prev_url = queen_player.queen_url if queen_player is not None else None
@@ -879,7 +929,6 @@ def run_rung(
                                 url=queen_player.queen_url,
                             )
                     except Exception as exc:
-                        elapsed_ms = max(1, int((time.monotonic() - turn_start) * 1000))
                         counters[QUEEN_NAME]["forfeits"] += 1
                         game_dict["thinking"] = None
                         game_dict["result"] = "0-1" if side_str == "white" else "1-0"
@@ -904,7 +953,7 @@ def run_rung(
                         if relay is None:
                             return
                         now_m = time.monotonic()
-                        if (now_m - last_push_ts >= 0.25) or (len(thinking_buf) - last_push_len >= 80):
+                        if (now_m - last_push_ts >= 0.35) or (len(thinking_buf) - last_push_len >= 160):
                             relay.push_thinking(slug, gid, ply, thinking_buf)
                             last_push_ts = now_m
                             last_push_len = len(thinking_buf)
@@ -913,6 +962,7 @@ def run_rung(
                     last_err: Exception | None = None
                     used_tries = 1
                     max_attempts = max(1, int(args.queen_retries))
+                    turn_start = time.monotonic()
                     for attempt_idx in range(1, max_attempts + 1):
                         used_tries = attempt_idx
                         elapsed_so_far = int((time.monotonic() - turn_start) * 1000)
@@ -1014,6 +1064,7 @@ def run_rung(
                         move_entry["sf_pv"] = pv_san
 
                 else:
+                    turn_start = time.monotonic()
                     go_timeout_s = max(30.0, clocks[side_str] / 1000.0 + 10.0)
                     try:
                         best_uci, eval_cp, info_comment = sf.go(
@@ -1286,9 +1337,9 @@ def run_climb(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     pid_file = claim_runner_pid(out_dir)
 
+    relay: RelayClient | None = None
     try:
         sf_path = resolve_sf_path(args.sf_path)
-        relay: RelayClient | None = None
         if not args.no_relay and (args.relay_url or "").strip():
             relay_token = resolve_relay_token(args.relay_token_file)
             relay = RelayClient(args.relay_url, relay_token)
@@ -1370,6 +1421,8 @@ def run_climb(args: argparse.Namespace) -> int:
         append_climb_log(out_dir, "climb_completed", target_depth=args.target_depth)
         return 0
     finally:
+        if relay is not None:
+            relay.close()
         try:
             if pid_file.exists() and pid_file.read_text(encoding="utf-8").strip() == str(os.getpid()):
                 pid_file.unlink(missing_ok=True)
