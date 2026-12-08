@@ -1,5 +1,7 @@
 # Repo Codex Rules
 
+**File map:** read FILE-INDEX.md before scanning tools/, engines/, or tests/. Refresh with python tools/generate_file_index.py.
+
 - For non-trivial chess-harness implementation work, update `PRD.md` and `PRD_CHECKLIST.md` before changing code, keep checklist status current while working, and mark the relevant items complete only after focused validation.
 - For viewer work, preserve the local account-free workflow, persisted UI preferences in `localStorage`, FastChess live mirror compatibility, fixed monotonic live-board behavior during concurrent `-Concurrency` runs, the legacy `-p` compatibility alias for concurrency, clickable in-progress match switching, collapsed-by-default Engine Config, default `Codex-chess-learner`-at-bottom orientation with manual flip override, compact move list under the board with separate full-history and Hide/Show controls, and the no-fallback-move engine boundary.
 - Keep FastChess runner engine selection simple and explicit: prefer `fastChess.player1` / `fastChess.player2` and `-Player1` / `-Player2` for new work, while preserving `-LearningEngine zero` as a compatibility shortcut. Keep `Codex-chess-zero` as a separate fast first-principles learner with a deliberative human-reasoning controller and PUCT only as calculation support. Keep each engine's memory, knowledgebase, skills, and tools under its own engine folder, and pass autolearn an explicit engine name/context so it does not write learner state or create cheating exact-move artifacts.
