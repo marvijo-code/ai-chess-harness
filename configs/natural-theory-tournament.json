@@ -1,0 +1,56 @@
+{
+  "title": "Natural Theory Calibration Round-Robin",
+  "format": "round-robin",
+  "movetimeMs": 250,
+  "baseTimeMs": 15000,
+  "incrementMs": 200,
+  "maxPlies": 220,
+  "gamesPerPair": 2,
+  "startElo": 1500,
+  "eloK": 32,
+  "trainAfterEachGame": true,
+  "players": [
+    {
+      "name": "uci_natural_theory",
+      "provider": "uci",
+      "model": "uci_natural_theory",
+      "path": "engines/uci-natural-theory/uci-natural-theory.cmd",
+      "options": {
+        "Hash": "64",
+        "AutoTrain": "false",
+        "DrawContempt": "20"
+      }
+    },
+    {
+      "name": "Playbook-chess",
+      "provider": "uci",
+      "model": "playbook-chess",
+      "path": "engines/playbook-chess/playbook-chess.cmd",
+      "options": {
+        "Hash": "64"
+      }
+    },
+    {
+      "name": "Stockfish 19 (D1)",
+      "provider": "uci",
+      "model": "stockfish-19-d1",
+      "depth": 1,
+      "path": "out/sf19/stockfish/stockfish-windows-x86-64-universal.exe",
+      "options": {
+        "Threads": "1",
+        "Hash": "64"
+      }
+    },
+    {
+      "name": "Stockfish 19 (D2)",
+      "provider": "uci",
+      "model": "stockfish-19-d2",
+      "depth": 2,
+      "path": "out/sf19/stockfish/stockfish-windows-x86-64-universal.exe",
+      "options": {
+        "Threads": "1",
+        "Hash": "64"
+      }
+    }
+  ]
+}

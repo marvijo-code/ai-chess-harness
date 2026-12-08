@@ -53,6 +53,10 @@
      "maxPrice": {"prompt": 0.1, "completion": 0.2}, "route": "OpenRouter, metered contributor tier: 0.10 in / 0.20 out per million tokens"},
     {"name": "Gemini 3.8 Flash", "memoryFolder": "gemini", "enabled": false, "provider": "gemini-cli", "model": "gemini-3.8-flash", "effort": "high",
      "image": false, "route": "Gemini CLI subscription (route not wired yet)"},
+    {"name": "uci_natural_theory", "enabled": false, "provider": "uci", "model": "uci_natural_theory", "effort": "theory+pytorch",
+     "path": "engines/uci-natural-theory/uci-natural-theory.sh",
+     "options": {"AutoTrain": "true"},
+     "route": "Local zero-LLM self-improving theory engine (Nimzowitsch/Watson/Silman + PyTorch AdamW)"},
     {"name": "Stockfish 19", "provider": "uci", "model": "stockfish-19", "effort": "ladder", "depth": 4,
      "path": "/home/marvijo/sf19/stockfish/stockfish-linux-x86-64-universal",
      "options": {"Threads": 1, "Hash": 128}, "route": "Local engine, own depth ladder per AI from 4"}
