@@ -582,6 +582,7 @@ def run_bo3_match(
     state_path = live_dir / f"{slug}-tournament.json"
     title = f"{NEON_NAME} vs {SF_NAME} - Depth {depth} (Bo3 Attempt {attempt})"
 
+    neon_model_id = os.environ.get("AI_NATURAL_NEON_MODEL", "").strip() or "opencode/hy4-flash-free"
     init_clock = int(clock_ms) if clock_ms is not None else 600000
     state: dict = {
         "id": slug,
@@ -592,7 +593,7 @@ def run_bo3_match(
             {
                 "name": NEON_NAME,
                 "provider": "neon",
-                "model": "ai_natural_neon (Kotov Neural - LD2 + Tree of Analysis)",
+                "model": f"ai_natural_neon (Reasoning LLM - {neon_model_id})",
             },
             {
                 "name": SF_NAME,
@@ -736,8 +737,11 @@ def run_bo3_match(
                     go_cmd = f"go depth {depth}"
 
                 t0 = time.monotonic()
+                go_timeout_s = max(180.0, (movetime_ms / 1000.0) * 3.5 + 30.0) if is_neon_turn else 120.0
                 try:
-                    best_uci, eval_cp, info_comment = mover.go(chess.STARTING_FEN, moves_uci, go_cmd, timeout=120.0)
+                    best_uci, eval_cp, info_comment = mover.go(
+                        chess.STARTING_FEN, moves_uci, go_cmd, timeout=go_timeout_s
+                    )
                     elapsed_ms = int((time.monotonic() - t0) * 1000)
                 except Exception as exc:
                     elapsed_ms = int((time.monotonic() - t0) * 1000)

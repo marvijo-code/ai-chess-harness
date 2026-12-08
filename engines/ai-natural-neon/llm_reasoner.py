@@ -30,6 +30,8 @@ import chess
 ENGINE_DIR = Path(__file__).resolve().parent
 ROOT_DIR = ENGINE_DIR.parents[1]
 DEFAULT_PLAYBOOK_PATH = ENGINE_DIR / "COACHING_PLAYBOOK.md"
+DEFAULT_MEMORY_PATH = ENGINE_DIR / "MEMORY.md"
+DEFAULT_MEMORY_MAX_CHARS = 3000
 DEFAULT_DATASET_PATH = (
     ROOT_DIR / "out" / "ai-natural-neon-orch" / "human-coaching" / "games.jsonl"
 )
@@ -626,6 +628,8 @@ class ReasoningLLMPlayer:
         backend: str = DEFAULT_BACKEND,
         model: str | None = None,
         playbook_path: Path | str = DEFAULT_PLAYBOOK_PATH,
+        memory_path: Path | str | None = DEFAULT_MEMORY_PATH,
+        memory_max_chars: int = DEFAULT_MEMORY_MAX_CHARS,
         dataset_path: Path | str | None = DEFAULT_DATASET_PATH,
         http_url: str | None = None,
         http_api_key: str | None = None,
@@ -642,6 +646,8 @@ class ReasoningLLMPlayer:
             )
         self.model = (model or DEFAULT_MODELS.get(self.backend, "custom")).strip()
         self.playbook_path = Path(playbook_path)
+        self.memory_path = Path(memory_path) if memory_path is not None else None
+        self.memory_max_chars = max(0, int(memory_max_chars))
         self.dataset_path = Path(dataset_path) if dataset_path is not None else None
         self.http_url = http_url
         self.http_api_key = http_api_key
@@ -659,6 +665,34 @@ class ReasoningLLMPlayer:
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
         return text, digest
 
+    def load_memory(self) -> tuple[str, str]:
+        """Hot-reload MEMORY.md (core standards + newest mistake patterns, bounded)."""
+        if self.memory_path is None or self.memory_max_chars <= 0 or not self.memory_path.is_file():
+            return "", ""
+        raw = self.memory_path.read_text(encoding="utf-8").strip()
+        if not raw:
+            return "", ""
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+        if len(raw) <= self.memory_max_chars:
+            return raw, digest
+        # Keep the top standards section and the newest mistake pattern bullets.
+        marker = "## Recent Mistake Patterns"
+        if marker in raw:
+            head, tail = raw.split(marker, 1)
+            head = head.strip()
+            bullets = [ln.strip() for ln in tail.splitlines() if ln.strip()]
+            kept: list[str] = []
+            budget = self.memory_max_chars - len(head) - len(marker) - 8
+            for ln in reversed(bullets):
+                if budget - (len(ln) + 1) < 0:
+                    break
+                kept.append(ln)
+                budget -= len(ln) + 1
+            kept.reverse()
+            trimmed = f"{head}\n\n{marker}\n" + "\n".join(kept)
+            return trimmed[: self.memory_max_chars].strip(), digest
+        return raw[-self.memory_max_chars :].strip(), digest
+
     def build_prompt(
         self,
         board: chess.Board,
@@ -666,8 +700,9 @@ class ReasoningLLMPlayer:
         history_san: list[str] | None = None,
         last_move_san: str | None = None,
     ) -> tuple[str, dict[str, str]]:
-        """Build the structured reasoning prompt with fresh playbook, ASCII board, and facts."""
+        """Build the structured reasoning prompt with fresh playbook, memory, ASCII board, and facts."""
         playbook_text, playbook_hash = self.load_playbook()
+        memory_text, memory_hash = self.load_memory()
         ascii_board = render_ascii_board(board)
         facts = build_board_facts(board)
 
@@ -682,12 +717,20 @@ class ReasoningLLMPlayer:
             history_line = "(opening position, no moves played yet)"
 
         last_opp = last_move_san or "(none)"
+        memory_block: list[str] = []
+        if memory_text:
+            memory_block = [
+                "",
+                f"SELF-IMPROVEMENT MEMORY (hash {memory_hash}, updated after every game):",
+                memory_text,
+            ]
         prompt = "\n".join(
             [
                 "You are ai_natural_neon (Reasoning LLM), playing chess purely by human-style reasoning.",
                 "Do not run tools, search engines, or external chess software.",
                 f"Playbook (hash {playbook_hash}):",
                 playbook_text.strip(),
+                *memory_block,
                 "",
                 "POSITION",
                 f"FEN: {board.fen()}",
@@ -712,6 +755,7 @@ class ReasoningLLMPlayer:
         )
         meta = {
             "playbook_hash": playbook_hash,
+            "memory_hash": memory_hash,
             "ascii_board": ascii_board,
             "facts": facts,
         }
