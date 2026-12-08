@@ -155,6 +155,9 @@ def run_uci_loop(
     env_playbook = os.environ.get("AI_NATURAL_NEON_PLAYBOOK", "").strip()
     playbook_path = Path(env_playbook) if env_playbook else llm_reasoner.DEFAULT_PLAYBOOK_PATH
 
+    env_memory = os.environ.get("AI_NATURAL_NEON_MEMORY_PATH", "").strip()
+    memory_path: Path | None = Path(env_memory) if env_memory else llm_reasoner.DEFAULT_MEMORY_PATH
+
     env_thinking = os.environ.get("AI_NATURAL_NEON_THINKING_FILE", "").strip()
     thinking_file: Path | None = Path(env_thinking) if env_thinking else None
 
@@ -188,6 +191,7 @@ def run_uci_loop(
                 + " ".join(f"var {e}" for e in VALID_EFFORTS)
             )
             emit(f"option name PlaybookPath type string default {playbook_path}")
+            emit(f"option name MemoryPath type string default {memory_path or ''}")
             emit(f"option name ThinkingFile type string default {thinking_file or ''}")
             emit(f"option name GamesJsonl type string default {games_jsonl or ''}")
             emit("uciok", flush=True)
@@ -221,6 +225,8 @@ def run_uci_loop(
             elif opt_name == "playbookpath":
                 if opt_val:
                     playbook_path = Path(opt_val)
+            elif opt_name == "memorypath":
+                memory_path = Path(opt_val) if opt_val else None
             elif opt_name == "thinkingfile":
                 thinking_file = Path(opt_val) if opt_val else None
             elif opt_name == "gamesjsonl":
@@ -242,6 +248,7 @@ def run_uci_loop(
                 backend=backend,
                 model=model,
                 playbook_path=playbook_path,
+                memory_path=memory_path,
                 dataset_path=games_jsonl,
                 timeout_seconds=time_budget_s,
                 effort=effort,

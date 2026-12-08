@@ -352,3 +352,6 @@
 - [x] Add `_claim_runner_pid` single-instance guard, `--games 0` / `--wait-for-new-game`, and `poll_new_game()` abort/restart handling (human turn, background AI turn, and post-game wait) to `tools/run_human_vs_llm_match.py` (PRD 213).
 - [x] Add `New Game` button (`data-human-new-game`) and `requestNewHumanGame` flow (preserving `human-bar` after game over and updating `#focus=<new_game_id>&key=<hash>`) to `tools/llm_tournament_viewer.py` and export to `marvijo.com/frontend/public/ai-chess/index.html` (PRD 213).
 - [x] Verify syntax (`py_compile`, `vm.Script`, zero dashes), deploy relay to `marvijo-free-vps`, ship SWA live, and verify `https://marvijo.com/ai-chess/` (Validation 114).
+- [x] Hot-reload bounded `MEMORY.md` in `engines/ai-natural-neon/llm_reasoner.py` and expose `MemoryPath` / `AI_NATURAL_NEON_MEMORY_PATH` in `engines/ai-natural-neon/ai_natural_neon_uci.py` (PRD 214).
+- [x] Update `tools/run_ai_natural_neon_climb.py` player model label to Reasoning LLM and scale UCI move wait timeout for LLM latency/retries (PRD 214).
+- [ ] Syntax-check (`py_compile`, zero dashes) and live-verify resumed autonomous `ai_natural_neon` climb streaming to `https://marvijo.com/ai-chess/` (Validation 115).
