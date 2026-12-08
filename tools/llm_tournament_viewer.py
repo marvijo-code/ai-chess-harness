@@ -851,8 +851,51 @@ let focusId = null;           // game shown alone and large (#focus=<id>)
 const params = new URLSearchParams(location.search);
 const PLAY_KEY = "aichess_play_token";
 const PLAY_TID_KEY = "aichess_play_tid";
+const SEAT_KEY = "aichess_seat_token";
+const SEAT_TID_KEY = "aichess_seat_tid";
 let playTokenMem = "";
 let playTidMem = "";
+function getOrCreateSeatToken(tid) {
+  const curTid = String(tid || "").trim();
+  let tok = "";
+  let storedTid = "";
+  try {
+    tok = localStorage.getItem(SEAT_KEY) || "";
+    storedTid = localStorage.getItem(SEAT_TID_KEY) || "";
+  } catch (e) { /* ignore */ }
+  if (!tok) {
+    try {
+      tok = sessionStorage.getItem(SEAT_KEY) || "";
+      storedTid = sessionStorage.getItem(SEAT_TID_KEY) || "";
+    } catch (e) { /* ignore */ }
+  }
+  if (!tok) {
+    tok = playTokenMem || "";
+    storedTid = playTidMem || "";
+  }
+  if (tok.length >= 8 && storedTid === curTid) {
+    return tok;
+  }
+  let next = "";
+  try {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    next = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  } catch (e) {
+    for (let i = 0; i < 32; i++) next += Math.floor(Math.random() * 16).toString(16);
+  }
+  playTokenMem = next;
+  playTidMem = curTid;
+  try {
+    localStorage.setItem(SEAT_KEY, next);
+    localStorage.setItem(SEAT_TID_KEY, curTid);
+  } catch (e) { /* ignore */ }
+  try {
+    sessionStorage.setItem(SEAT_KEY, next);
+    sessionStorage.setItem(SEAT_TID_KEY, curTid);
+  } catch (e) { /* ignore */ }
+  return next;
+}
 function getPlayToken() {
   let tok = "";
   let tid = "";
@@ -1884,8 +1927,11 @@ function isCaptureSquare(squares, fromSq, toSq) {
   return !!(pc && pc.toLowerCase() === "p" && fx !== tx);
 }
 function humanStateFor(c, game, ply, total, squares) {
-  if (c.humanMoveGameId !== game.id) {
+  const curTid = data && data.id ? String(data.id) : "";
+  if (c.humanMoveGameId !== game.id || c.humanSeatTid !== curTid) {
     c.humanMoveGameId = game.id;
+    c.humanSeatTid = curTid;
+    c.humanSeatClaimedByOther = false;
     c.humanSelectedSq = "";
     c.humanPromo = null;
     c.humanResignConfirm = false;
@@ -1909,16 +1955,17 @@ function humanStateFor(c, game, ply, total, squares) {
     c.humanOptimisticMove = null;
   }
   const humanSide = game && (game.human_side === "white" || game.human_side === "black") ? game.human_side : "";
+  const seatMode = (game && game.human_seat_mode) === "token" ? "token" : "auto";
   const isLive = isGameLive(game) && !gameOver(game) && !isArchive();
-  const token = getPlayToken();
+  const token = seatMode === "token" ? getPlayToken() : (c.humanSeatClaimedByOther ? "" : getOrCreateSeatToken(curTid));
   const isLivePly = ply >= total;
   const legalMoves = Array.isArray(game && game.legal_moves) ? game.legal_moves : [];
-  const canMove = !!(humanSide && isLive && game.human_turn === true && isLivePly && token && !c.humanSubmitting && !STREAM);
+  const canMove = !!(humanSide && isLive && game.human_turn === true && isLivePly && token && !c.humanSeatClaimedByOther && !c.humanSubmitting && !STREAM);
   if (!canMove) {
     c.humanSelectedSq = "";
     c.humanPromo = null;
     if (!(humanSide && isLive && game.human_turn === true && isLivePly && token)) c.humanResignConfirm = false;
-    return { humanSide, isLive, token, isLivePly, legalMoves, canMove: false, selectedSq: "", fromSquares: null, legalTargets: null };
+    return { humanSide, seatMode, isLive, token, isLivePly, legalMoves, canMove: false, selectedSq: "", fromSquares: null, legalTargets: null };
   }
   const fromSquares = new Set(legalMoves.map(u => String(u).slice(0, 2)));
   if (c.humanSelectedSq && !fromSquares.has(c.humanSelectedSq)) c.humanSelectedSq = "";
@@ -1932,7 +1979,7 @@ function humanStateFor(c, game, ply, total, squares) {
       }
     }
   }
-  return { humanSide, isLive, token, isLivePly, legalMoves, canMove: true, selectedSq: c.humanSelectedSq || "", fromSquares, legalTargets };
+  return { humanSide, seatMode, isLive, token, isLivePly, legalMoves, canMove: true, selectedSq: c.humanSelectedSq || "", fromSquares, legalTargets };
 }
 function updateHumanUi(c, game, hs) {
   const bar = c.parts.humanbar;
@@ -1949,7 +1996,10 @@ function updateHumanUi(c, game, hs) {
   bar.classList.toggle("your-turn", hs.canMove);
   bar.classList.toggle("sending", !!c.humanSubmitting);
   bar.classList.toggle("err", !!c.humanError && !c.humanSubmitting);
-  if (!hs.token) {
+  if (c.humanSeatClaimedByOther) {
+    const errLine = c.humanError ? `<div class="hb-err">${esc(c.humanError)}</div>` : "";
+    setHTML(bar, `<span class="hb-msg">Seat claimed in another browser</span>${errLine}`);
+  } else if (hs.seatMode === "token" && !hs.token) {
     const existingInput = bar.querySelector("[data-human-seat-input]");
     if (existingInput && document.activeElement === existingInput) {
       pp.hidden = true;
@@ -2000,7 +2050,8 @@ function handleHumanDestination(c, game, fromSq, toSq) {
   return true;
 }
 async function submitHumanMove(c, game, uci, action) {
-  const token = getPlayToken();
+  const seatMode = (game && game.human_seat_mode) === "token" ? "token" : "auto";
+  const token = seatMode === "token" ? getPlayToken() : getOrCreateSeatToken(data && data.id ? String(data.id) : "");
   if (!token || c.humanSubmitting) return;
   const ply = (game.moves || []).length;
   c.humanSubmitting = true;
@@ -2025,9 +2076,16 @@ async function submitHumanMove(c, game, uci, action) {
       c.humanPendingPly = undefined;
       c.humanPendingUci = "";
       c.humanOptimisticMove = null;
-      if (res.status === 403 && body && body.error === "invalid_seat_token") {
-        setPlayToken("");
-        c.humanError = "Invalid or expired code - enter current match code";
+      if (res.status === 403 && body && body.error === "seat_claimed") {
+        c.humanSeatClaimedByOther = true;
+        c.humanError = "Seat already claimed in another browser";
+      } else if (res.status === 403 && body && body.error === "invalid_seat_token") {
+        if (seatMode === "token") {
+          setPlayToken("");
+          c.humanError = "Invalid or expired code - enter current match code";
+        } else {
+          c.humanError = "Seat not ready - please try again";
+        }
       } else {
         c.humanError = body && body.error ? `Move rejected: ${body.error}` : `Move failed (HTTP ${res.status})`;
       }
@@ -4874,6 +4932,7 @@ class Handler(BaseHTTPRequestHandler):
     human_lock = threading.Lock()
     human_seats: dict = {}
     human_moves: dict = {}
+    claimed_tokens: dict = {}
 
     @classmethod
     def current_state(cls) -> Path | None:
@@ -4952,11 +5011,21 @@ class Handler(BaseHTTPRequestHandler):
         ply = rec.get("ply")
         with self.human_lock:
             seat = self.human_seats.get(game_id) if isinstance(game_id, str) else None
-            expected_tok = seat["token"] if seat is not None else ""
-            tok_ok = isinstance(token, str) and len(token) > 0 and _hmac.compare_digest(token, expected_tok)
-            if seat is None or not tok_ok:
+            if seat is None:
                 self._json({"error": "invalid_seat_token"}, 403)
                 return
+            claim_mode = seat.get("claim_mode", "fixed")
+            expected_tok = seat.get("token", "")
+            is_claiming = claim_mode == "auto" and not expected_tok
+            if is_claiming:
+                if not isinstance(token, str) or not (8 <= len(token) <= 256):
+                    self._json({"error": "invalid_seat_token"}, 403)
+                    return
+            else:
+                tok_ok = isinstance(token, str) and len(token) > 0 and _hmac.compare_digest(token, expected_tok)
+                if not tok_ok:
+                    self._json({"error": "seat_claimed" if claim_mode == "auto" else "invalid_seat_token"}, 403)
+                    return
             if action not in ("move", "resign"):
                 self._json({"error": "invalid_action"}, 400)
                 return
@@ -4984,8 +5053,18 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._json({"error": "already_moved"}, 409)
                 return
+            if is_claiming:
+                seat["token"] = token
+                tid = seat.get("tournament_id")
+                if tid:
+                    self.claimed_tokens[tid] = token
+                    while len(self.claimed_tokens) > 20:
+                        self.claimed_tokens.pop(next(iter(self.claimed_tokens)))
             self.human_moves[(game_id, ply_int)] = {"uci": uci, "action": action}
-            self._json({"ok": True, "game_id": game_id, "ply": ply_int, "uci": uci, "action": action}, 200)
+            resp = {"ok": True, "game_id": game_id, "ply": ply_int, "uci": uci, "action": action}
+            if is_claiming:
+                resp["claimed"] = True
+            self._json(resp, 200)
 
     def _commentary_focus(self, url) -> None:
         game = (parse_qs(url.query).get("game") or [""])[0]
