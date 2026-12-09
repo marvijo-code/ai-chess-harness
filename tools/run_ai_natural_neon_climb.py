@@ -14,6 +14,7 @@ import base64
 import gzip
 import json
 import os
+import queue
 import re
 import shlex
 import subprocess
@@ -324,7 +325,26 @@ class UciClient:
             bufsize=1,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
+        self._stdout_queue: queue.Queue[str | None] = queue.Queue()
+        self._reader_thread = threading.Thread(
+            target=self._pump_stdout,
+            name=f"uci-reader-{self.name}",
+            daemon=True,
+        )
+        self._reader_thread.start()
         self._handshake()
+
+    def _pump_stdout(self) -> None:
+        if self.proc.stdout is None:
+            self._stdout_queue.put(None)
+            return
+        try:
+            for line in self.proc.stdout:
+                self._stdout_queue.put(line)
+        except Exception:
+            pass
+        finally:
+            self._stdout_queue.put(None)
 
     def send(self, line: str) -> None:
         if self.proc.stdin is None or self.proc.poll() is not None:
@@ -334,20 +354,23 @@ class UciClient:
 
     def _read_until(self, token: str, timeout: float = 30.0) -> list[str]:
         lines: list[str] = []
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if self.proc.stdout is None:
-                break
-            line = self.proc.stdout.readline()
-            if not line:
-                if self.proc.poll() is not None:
-                    break
+        deadline = time.monotonic() + max(0.05, float(timeout))
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"{self.name} timed out waiting for {token}")
+            try:
+                raw = self._stdout_queue.get(timeout=min(remaining, 0.25))
+            except queue.Empty:
+                if self.proc.poll() is not None and self._stdout_queue.empty():
+                    raise RuntimeError(f"{self.name} exited before {token}")
                 continue
-            line = line.rstrip("\r\n")
+            if raw is None:
+                raise RuntimeError(f"{self.name} closed stdout before {token}")
+            line = raw.rstrip("\r\n")
             lines.append(line)
             if line == token or line.startswith(token + " "):
                 return lines
-        raise TimeoutError(f"{self.name} timed out waiting for {token}")
 
     def _handshake(self) -> None:
         self.send("uci")
@@ -440,11 +463,11 @@ class UciClient:
         self.last_info = parsed_info
         return bestmove, eval_cp, " | ".join(notes[-2:])
 
-    def close(self) -> None:
+    def close(self, timeout: float = 3.0) -> None:
         try:
             if self.proc.poll() is None:
                 self.send("quit")
-                self.proc.wait(timeout=3.0)
+                self.proc.wait(timeout=max(0.05, float(timeout)))
         except Exception:
             try:
                 self.proc.kill()
