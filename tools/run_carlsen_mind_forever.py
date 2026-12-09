@@ -426,15 +426,19 @@ def run_single_tournament(
         cfg = json.loads(config_path.read_text(encoding="utf-8"))
         players_spec = list(cfg["players"])
         title = str(cfg.get("title", f"Carlsen Mind {carlsen_ver} Self-Improving Arena"))
-        base_time_ms = int(cfg.get("baseTimeMs", 15000))
-        inc_ms = int(cfg.get("incrementMs", 200))
+        base_time_ms = max(60000, int(cfg.get("timeControlMs", cfg.get("baseTimeMs", max(60000, movetime_ms * 60)))))
+        inc_ms = max(1000, int(cfg.get("incrementMs", movetime_ms)))
+        max_attempts = int(cfg.get("maxAttempts", 1))
+        fmt = str(cfg.get("format", "round-robin"))
         start_elo = float(cfg.get("startElo", 1500))
         elo_k = float(cfg.get("eloK", 32))
     else:
         players_spec = default_players(carlsen_ver, sf_depth=sf_depth, include_sf_d2=include_sf_d2)
         title = f"Carlsen Mind ({carlsen_ver}) vs Natural Theory vs Playbook vs SF19"
-        base_time_ms = 15000
-        inc_ms = 200
+        base_time_ms = max(60000, movetime_ms * 60)
+        inc_ms = max(1000, movetime_ms)
+        max_attempts = 1
+        fmt = "round-robin"
         start_elo = 1500.0
         elo_k = 32.0
 
@@ -514,9 +518,11 @@ def run_single_tournament(
                 for p in players_spec
             ],
             "config": {
+                "format": fmt,
                 "timeControlMs": base_time_ms,
                 "incrementMs": inc_ms,
                 "movetimeMs": movetime_ms,
+                "maxAttempts": max_attempts,
                 "startElo": int(start_elo),
                 "eloK": int(elo_k),
                 "rounds": len(schedule),
