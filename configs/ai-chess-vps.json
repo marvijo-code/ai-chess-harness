@@ -57,6 +57,10 @@
      "path": "engines/uci-natural-theory/uci-natural-theory.sh",
      "options": {"AutoTrain": "true"},
      "route": "Local zero-LLM self-improving theory engine (Nimzowitsch/Watson/Silman + PyTorch AdamW)"},
+    {"name": "uci_carlsen_mind", "enabled": true, "provider": "uci", "model": "uci_carlsen_mind", "effort": "carlsen+pytorch",
+     "path": "engines/uci-carlsen-mind/uci-carlsen-mind.sh",
+     "options": {"AutoTrain": "true"},
+     "route": "Local zero-LLM pure Carlsen-mined self-improving engine (Bracket A/B/C + PyTorch AdamW)"},
     {"name": "Stockfish 19", "provider": "uci", "model": "stockfish-19", "effort": "ladder", "depth": 4,
      "path": "/home/marvijo/sf19/stockfish/stockfish-linux-x86-64-universal",
      "options": {"Threads": 1, "Hash": 128}, "route": "Local engine, own depth ladder per AI from 4"}

@@ -1383,6 +1383,7 @@ const MAKER_LABEL = __MAKER_LABELS__;
 const MAKER_RULES = [
   [/stockfish/i, "stockfish"],
   [/queen/i, "queen"],
+  [/carlsen[_ -]?mind|uci[_ -]?carlsen[_ -]?mind/i, "carlsen"],
   [/natural[_ -]?theory|uci[_ -]?natural[_ -]?theory/i, "theory"],
   [/claude|sonnet|opus|haiku|fable|anthropic/i, "anthropic"],
   [/deepseek/i, "deepseek"],

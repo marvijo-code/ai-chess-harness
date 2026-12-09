@@ -11,6 +11,17 @@
   "trainAfterEachGame": true,
   "players": [
     {
+      "name": "uci_carlsen_mind",
+      "provider": "uci",
+      "model": "uci_carlsen_mind",
+      "path": "engines/uci-carlsen-mind/uci-carlsen-mind.cmd",
+      "options": {
+        "Hash": "64",
+        "AutoTrain": "false",
+        "DrawContempt": "24"
+      }
+    },
+    {
       "name": "uci_natural_theory",
       "provider": "uci",
       "model": "uci_natural_theory",
