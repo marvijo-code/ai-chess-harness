@@ -3,7 +3,7 @@
 
 Plays two-engine matches between Queen (princeton-nlp/queen_pawn-8) and
 Stockfish 19 starting at --start-depth (default 4) up to --target-depth
-(default 12) at 5+0 (--base-ms 300000, --inc-ms 0) with real wall-clock
+(default 12) at 10+0 (--base-ms 600000, --inc-ms 0) with real wall-clock
 tracking, FIDE insufficient-material dead-draw checks on flag, alternating
 colors, Best-of-3 rung gates (clinch at score > rung_games / 2, retry current
 depth on non-win), hot-reloaded Queen endpoint/token files, /move-stream
@@ -49,6 +49,7 @@ from run_human_vs_llm_match import (  # noqa: E402
     QUEEN_OPPONENT_NAME,
     MoveDecision,
     QueenHTTPPlayer,
+    QueenTimeoutError,
     ReasoningLLMError,
     sanitize_no_dashes,
 )
@@ -63,7 +64,7 @@ DEFAULT_OUT_DIR = Path("out/queen-sf19-climb")
 DEFAULT_ENDPOINT_FILE = Path("out/queen-sf19-climb/colab/endpoint.json")
 DEFAULT_QUEEN_TOKEN_FILE = Path("out/queen-sf19-climb/colab/token.txt")
 DEFAULT_RELAY_URL = "http://127.0.0.1:18781"
-DEFAULT_BASE_MS = 300_000
+DEFAULT_BASE_MS = 600_000
 DEFAULT_INC_MS = 0
 DEFAULT_START_DEPTH = 4
 DEFAULT_TARGET_DEPTH = 12
@@ -897,20 +898,23 @@ def run_rung(
                     board.turn == chess.BLACK and not queen_is_white
                 )
 
-                game_dict["thinking"] = {
-                    "side": side_str,
-                    "since_epoch_ms": int(time.time() * 1000),
-                }
-                _save_rung_state(state_path, state, counters)
-                if relay is not None:
-                    relay.push_state(state, retries=1)
+                if clocks[side_str] <= 0:
+                    clocks[side_str] = 0
+                    game_dict["clocks"] = dict(clocks)
+                    game_dict["thinking"] = None
+                    mover_name = QUEEN_NAME if is_queen_turn else SF_NAME
+                    opp_name = SF_NAME if is_queen_turn else QUEEN_NAME
+                    game_dict["result"], game_dict["termination"] = _handle_flag(
+                        board, side_str, mover_name, opp_name, counters
+                    )
+                    break
 
                 if is_queen_turn:
                     try:
                         prev_url = queen_player.queen_url if queen_player is not None else None
                         effective_timeout = min(
                             float(args.queen_timeout),
-                            max(2.0, clocks[side_str] / 1000.0 + 1.5),
+                            max(0.05, clocks[side_str] / 1000.0),
                         )
                         queen_player = _refresh_queen_player(
                             explicit_url=args.queen_url,
@@ -937,10 +941,22 @@ def run_rung(
                         )
                         break
 
+                    turn_start = time.monotonic()
+                    turn_since_epoch_ms = int(time.time() * 1000)
+                    turn_deadline = turn_start + (clocks[side_str] / 1000.0)
+                    game_dict["thinking"] = {
+                        "side": side_str,
+                        "since_epoch_ms": turn_since_epoch_ms,
+                    }
+                    _save_rung_state(state_path, state, counters)
+                    if relay is not None:
+                        relay.push_state(state, retries=1)
+
                     thinking_header = f"{QUEEN_NAME} analyzing ply {ply}...\n"
                     thinking_buf = thinking_header
                     last_push_ts = 0.0
                     last_push_len = 0
+                    cancel_event = threading.Event()
 
                     if relay is not None:
                         relay.push_thinking(slug, gid, ply, thinking_buf)
@@ -949,8 +965,10 @@ def run_rung(
 
                     def _on_delta(delta: str) -> None:
                         nonlocal thinking_buf, last_push_ts, last_push_len
+                        if cancel_event.is_set() or time.monotonic() >= turn_deadline:
+                            return
                         thinking_buf += delta
-                        if relay is None:
+                        if relay is None or cancel_event.is_set() or time.monotonic() >= turn_deadline:
                             return
                         now_m = time.monotonic()
                         if (now_m - last_push_ts >= 0.35) or (len(thinking_buf) - last_push_len >= 160):
@@ -961,55 +979,105 @@ def run_rung(
                     decision: MoveDecision | None = None
                     last_err: Exception | None = None
                     used_tries = 1
+                    flagged_during_think = False
                     max_attempts = max(1, int(args.queen_retries))
-                    turn_start = time.monotonic()
                     for attempt_idx in range(1, max_attempts + 1):
                         used_tries = attempt_idx
-                        elapsed_so_far = int((time.monotonic() - turn_start) * 1000)
-                        remaining_ms = clocks[side_str] - elapsed_so_far
-                        if remaining_ms <= 0:
+                        remaining_s = turn_deadline - time.monotonic()
+                        if remaining_s <= 0:
+                            flagged_during_think = True
                             break
-                        queen_player.timeout_seconds = min(
-                            float(args.queen_timeout),
-                            max(1.0, remaining_ms / 1000.0 + 1.0),
+                        attempt_deadline = min(
+                            turn_deadline,
+                            time.monotonic() + float(args.queen_timeout),
                         )
-                        try:
-                            cand = queen_player.choose_move(
-                                board,
-                                game_id=f"{slug}-{gid}",
-                                ply=ply,
-                                fen_history=list(fen_history),
-                                game_idx=total_games,
-                                record_dataset=True,
-                                on_thinking_delta=_on_delta,
-                            )
-                            if cand.move not in board.legal_moves or cand.uci != cand.move.uci():
-                                raise ReasoningLLMError(f"Queen returned non-legal move {cand.uci!r}")
-                            decision = cand
+                        queen_player.timeout_seconds = max(0.05, attempt_deadline - time.monotonic())
+                        active_player = queen_player
+                        board_snapshot = board.copy(stack=False)
+                        fen_hist_snapshot = list(fen_history)
+                        attempt_out: dict[str, Any] = {}
+
+                        def _run_queen_attempt() -> None:
+                            try:
+                                cand = active_player.choose_move(
+                                    board_snapshot,
+                                    game_id=f"{slug}-{gid}",
+                                    ply=ply,
+                                    fen_history=fen_hist_snapshot,
+                                    game_idx=total_games,
+                                    record_dataset=True,
+                                    on_thinking_delta=_on_delta,
+                                    deadline_monotonic=attempt_deadline,
+                                )
+                                if cand.move not in board_snapshot.legal_moves or cand.uci != cand.move.uci():
+                                    raise ReasoningLLMError(f"Queen returned non-legal move {cand.uci!r}")
+                                attempt_out["decision"] = cand
+                            except Exception as exc:
+                                attempt_out["error"] = exc
+
+                        worker = threading.Thread(
+                            target=_run_queen_attempt,
+                            name=f"queen-move-p{ply}-a{attempt_idx}",
+                            daemon=True,
+                        )
+                        worker.start()
+                        while worker.is_alive():
+                            rem_clock_s = turn_deadline - time.monotonic()
+                            if rem_clock_s <= 0:
+                                cancel_event.set()
+                                flagged_during_think = True
+                                break
+                            worker.join(timeout=min(0.15, rem_clock_s))
+
+                        if flagged_during_think:
                             break
-                        except ReasoningLLMError as exc:
+
+                        if "decision" in attempt_out:
+                            decision = attempt_out["decision"]
+                            break
+
+                        exc = attempt_out.get("error")
+                        if isinstance(exc, QueenTimeoutError):
+                            last_err = exc
+                            if time.monotonic() >= turn_deadline:
+                                flagged_during_think = True
+                                break
+                            counters[QUEEN_NAME]["invalid_attempts"] += 1
+                            if attempt_idx < max_attempts:
+                                queen_player = _refresh_queen_player(
+                                    explicit_url=args.queen_url,
+                                    endpoint_file=args.endpoint_file,
+                                    queen_token_file=args.queen_token_file,
+                                    timeout_s=max(0.05, turn_deadline - time.monotonic()),
+                                    max_tokens=args.queen_max_tokens,
+                                    fast_stop=args.queen_fast_stop,
+                                    dataset_path=out_dir / "games.jsonl",
+                                    current_player=queen_player,
+                                )
+                        elif isinstance(exc, ReasoningLLMError):
                             last_err = exc
                             counters[QUEEN_NAME]["invalid_attempts"] += 1
-                            if "random_legal_fallback" in str(exc):
+                            if "random_legal_fallback" in str(exc) or time.monotonic() >= turn_deadline:
                                 break
                             if attempt_idx < max_attempts:
                                 queen_player = _refresh_queen_player(
                                     explicit_url=args.queen_url,
                                     endpoint_file=args.endpoint_file,
                                     queen_token_file=args.queen_token_file,
-                                    timeout_s=queen_player.timeout_seconds,
+                                    timeout_s=max(0.05, turn_deadline - time.monotonic()),
                                     max_tokens=args.queen_max_tokens,
                                     fast_stop=args.queen_fast_stop,
                                     dataset_path=out_dir / "games.jsonl",
                                     current_player=queen_player,
                                 )
-                        except Exception as exc:
-                            last_err = exc
+                        else:
+                            last_err = exc if isinstance(exc, Exception) else RuntimeError("Queen attempt failed")
                             counters[QUEEN_NAME]["invalid_attempts"] += 1
                             break
 
+                    cancel_event.set()
                     elapsed_ms = max(1, int((time.monotonic() - turn_start) * 1000))
-                    if elapsed_ms >= clocks[side_str]:
+                    if flagged_during_think or time.monotonic() >= turn_deadline or elapsed_ms >= clocks[side_str]:
                         clocks[side_str] = 0
                         game_dict["clocks"] = dict(clocks)
                         game_dict["thinking"] = None
@@ -1065,7 +1133,17 @@ def run_rung(
 
                 else:
                     turn_start = time.monotonic()
-                    go_timeout_s = max(30.0, clocks[side_str] / 1000.0 + 10.0)
+                    turn_since_epoch_ms = int(time.time() * 1000)
+                    turn_deadline = turn_start + (clocks[side_str] / 1000.0)
+                    game_dict["thinking"] = {
+                        "side": side_str,
+                        "since_epoch_ms": turn_since_epoch_ms,
+                    }
+                    _save_rung_state(state_path, state, counters)
+                    if relay is not None:
+                        relay.push_state(state, retries=1)
+
+                    go_timeout_s = max(0.05, turn_deadline - time.monotonic())
                     try:
                         best_uci, eval_cp, info_comment = sf.go(
                             chess.STARTING_FEN,
@@ -1075,7 +1153,12 @@ def run_rung(
                         )
                     except Exception as exc:
                         elapsed_ms = max(1, int((time.monotonic() - turn_start) * 1000))
-                        if elapsed_ms >= clocks[side_str]:
+                        if isinstance(exc, TimeoutError) or time.monotonic() >= turn_deadline or elapsed_ms >= clocks[side_str]:
+                            try:
+                                sf.close(timeout=0.2)
+                            except Exception:
+                                pass
+                            sf = UciClient([sf_path], SF_NAME, is_sf=True)
                             clocks[side_str] = 0
                             game_dict["clocks"] = dict(clocks)
                             game_dict["thinking"] = None
@@ -1092,7 +1175,7 @@ def run_rung(
                         break
 
                     elapsed_ms = max(1, int((time.monotonic() - turn_start) * 1000))
-                    if elapsed_ms >= clocks[side_str]:
+                    if time.monotonic() >= turn_deadline or elapsed_ms >= clocks[side_str]:
                         clocks[side_str] = 0
                         game_dict["clocks"] = dict(clocks)
                         game_dict["thinking"] = None
@@ -1311,6 +1394,8 @@ def _load_or_init_climb_state(args: argparse.Namespace) -> tuple[Path, dict[str,
     if climb_state_path.is_file():
         data = json.loads(climb_state_path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
+            data["base_ms"] = args.base_ms
+            data["inc_ms"] = args.inc_ms
             data.setdefault("attempt_by_depth", {})
             data.setdefault("steps", [])
             data.setdefault("history", [])

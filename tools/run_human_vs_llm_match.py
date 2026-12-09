@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -93,6 +94,24 @@ def load_optional_queen_token(token_file: Path | None) -> str | None:
     return env_val or None
 
 
+class QueenTimeoutError(ReasoningLLMError):
+    """Raised when a Queen HTTP move request exceeds its wall-clock deadline."""
+
+
+def _set_response_socket_timeout(resp: Any, timeout_s: float) -> None:
+    """Best-effort update of the underlying HTTPResponse socket timeout."""
+    bounded = max(0.05, float(timeout_s))
+    fp = getattr(resp, "fp", None)
+    for obj in (getattr(fp, "raw", None), fp, getattr(resp, "raw", None), resp):
+        sock = getattr(obj, "_sock", None)
+        if sock is not None and hasattr(sock, "settimeout"):
+            try:
+                sock.settimeout(bounded)
+                return
+            except OSError:
+                pass
+
+
 class QueenHTTPPlayer:
     """HTTP player calling queen_server.py POST /move with strict no-fallback validation."""
 
@@ -129,18 +148,42 @@ class QueenHTTPPlayer:
         self,
         raw: bytes,
         headers: dict[str, str],
+        *,
+        deadline: float | None = None,
     ) -> dict[str, Any]:
+        eff_deadline = (
+            float(deadline)
+            if deadline is not None
+            else (time.monotonic() + max(0.05, self.timeout_seconds))
+        )
+        rem = eff_deadline - time.monotonic()
+        if rem <= 0:
+            raise QueenTimeoutError("Queen move deadline exceeded before request")
         req = urllib.request.Request(
             f"{self.queen_url}/move", data=raw, method="POST", headers=headers
         )
         try:
-            with self._opener.open(req, timeout=self.timeout_seconds) as resp:
+            with self._opener.open(req, timeout=max(0.05, rem)) as resp:
+                rem = eff_deadline - time.monotonic()
+                if rem <= 0:
+                    raise QueenTimeoutError("Queen move deadline exceeded")
+                _set_response_socket_timeout(resp, rem)
                 raw_resp = resp.read().decode("utf-8")
                 data = json.loads(raw_resp) if raw_resp else {}
+        except QueenTimeoutError:
+            raise
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:200]
             raise ReasoningLLMError(f"Queen HTTP {exc.code}: {detail}") from exc
-        except (OSError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, (TimeoutError, socket.timeout)) or time.monotonic() >= eff_deadline:
+                raise QueenTimeoutError(f"Queen request timed out: {exc}") from exc
+            raise ReasoningLLMError(f"Queen request failed: {exc}") from exc
+        except (TimeoutError, socket.timeout) as exc:
+            raise QueenTimeoutError(f"Queen request timed out: {exc}") from exc
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            if time.monotonic() >= eff_deadline:
+                raise QueenTimeoutError(f"Queen request timed out: {exc}") from exc
             raise ReasoningLLMError(f"Queen request failed: {exc}") from exc
         if not isinstance(data, dict):
             raise ReasoningLLMError("Queen returned non-object JSON")
@@ -151,26 +194,43 @@ class QueenHTTPPlayer:
         raw: bytes,
         headers: dict[str, str],
         on_thinking_delta: Callable[[str], None] | None,
+        *,
+        deadline: float | None = None,
     ) -> dict[str, Any]:
+        eff_deadline = (
+            float(deadline)
+            if deadline is not None
+            else (time.monotonic() + max(0.05, self.timeout_seconds))
+        )
+        rem = eff_deadline - time.monotonic()
+        if rem <= 0:
+            raise QueenTimeoutError("Queen stream deadline exceeded before request")
         req = urllib.request.Request(
             f"{self.queen_url}/move-stream", data=raw, method="POST", headers=headers
         )
         data: dict[str, Any] | None = None
         try:
-            with self._opener.open(req, timeout=self.timeout_seconds) as resp:
-                for raw_line in resp:
+            with self._opener.open(req, timeout=max(0.05, rem)) as resp:
+                while True:
+                    rem = eff_deadline - time.monotonic()
+                    if rem <= 0:
+                        raise QueenTimeoutError("Queen stream deadline exceeded")
+                    _set_response_socket_timeout(resp, rem)
+                    raw_line = resp.readline()
+                    if not raw_line:
+                        break
                     line = raw_line.decode("utf-8", errors="replace").strip()
                     if not line:
+                        if time.monotonic() >= eff_deadline:
+                            raise QueenTimeoutError("Queen stream deadline exceeded")
                         continue
                     event = json.loads(line)
                     if not isinstance(event, dict):
+                        if time.monotonic() >= eff_deadline:
+                            raise QueenTimeoutError("Queen stream deadline exceeded")
                         continue
                     ev_type = event.get("type")
-                    if ev_type == "delta":
-                        delta_text = sanitize_no_dashes(str(event.get("text") or ""))
-                        if delta_text and on_thinking_delta is not None:
-                            on_thinking_delta(delta_text)
-                    elif ev_type == "done":
+                    if ev_type == "done":
                         status = int(event.get("status") or 200)
                         payload = event.get("payload")
                         if not isinstance(payload, dict):
@@ -180,12 +240,28 @@ class QueenHTTPPlayer:
                             raise ReasoningLLMError(f"Queen HTTP {status}: {detail}")
                         data = payload
                         break
+                    if time.monotonic() >= eff_deadline:
+                        raise QueenTimeoutError("Queen stream deadline exceeded")
+                    if ev_type == "delta":
+                        delta_text = sanitize_no_dashes(str(event.get("text") or ""))
+                        if delta_text and on_thinking_delta is not None:
+                            on_thinking_delta(delta_text)
+        except QueenTimeoutError:
+            raise
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
-                return self._request_move_blocking(raw, headers)
+                return self._request_move_blocking(raw, headers, deadline=eff_deadline)
             detail = exc.read().decode("utf-8", errors="replace")[:200]
             raise ReasoningLLMError(f"Queen HTTP {exc.code}: {detail}") from exc
-        except (OSError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, (TimeoutError, socket.timeout)) or time.monotonic() >= eff_deadline:
+                raise QueenTimeoutError(f"Queen stream timed out: {exc}") from exc
+            raise ReasoningLLMError(f"Queen stream failed: {exc}") from exc
+        except (TimeoutError, socket.timeout) as exc:
+            raise QueenTimeoutError(f"Queen stream timed out: {exc}") from exc
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            if time.monotonic() >= eff_deadline:
+                raise QueenTimeoutError(f"Queen stream timed out: {exc}") from exc
             raise ReasoningLLMError(f"Queen stream failed: {exc}") from exc
 
         if data is None:
@@ -205,12 +281,18 @@ class QueenHTTPPlayer:
         record_dataset: bool = True,
         on_thinking_delta: Callable[[str], None] | None = None,
         fast_stop: bool | None = None,
+        deadline_monotonic: float | None = None,
     ) -> MoveDecision:
         del history_san, last_move_san
         if board.is_game_over() or not any(board.legal_moves):
             raise ReasoningLLMError("No legal moves available in current position")
 
         t0 = time.monotonic()
+        effective_deadline = t0 + max(0.05, self.timeout_seconds)
+        if deadline_monotonic is not None:
+            effective_deadline = min(effective_deadline, float(deadline_monotonic))
+        if t0 >= effective_deadline:
+            raise QueenTimeoutError("Queen move deadline exceeded before request")
         use_fast_stop = self.fast_stop if fast_stop is None else bool(fast_stop)
         payload = {
             "fen": board.fen(),
@@ -223,7 +305,12 @@ class QueenHTTPPlayer:
         headers = {"Content-Type": "application/json"}
         if self._token:
             headers["X-Queen-Token"] = self._token
-        data = self._request_move_stream(raw, headers, on_thinking_delta)
+        data = self._request_move_stream(
+            raw,
+            headers,
+            on_thinking_delta,
+            deadline=effective_deadline,
+        )
 
         move_source = str(data.get("move_source") or "").strip()
         if move_source == "random_legal_fallback":
@@ -874,8 +961,14 @@ def run_human_vs_llm_match(
                         state["eval_track"][gid]["best"].append(best_san)
                         push_state()
                 else:
+                    turn_start = clock_fn()
+                    start_clock_ms = clocks[side_str]
                     game_dict["human_turn"] = False
                     game_dict["legal_moves"] = []
+                    game_dict["thinking"] = {
+                        "side": side_str,
+                        "since_epoch_ms": int(time.time() * 1000),
+                    }
                     push_state()
 
                     thinking_header = ""
@@ -893,6 +986,10 @@ def run_human_vs_llm_match(
                         choose_kwargs["fen_history"] = list(fen_history)
                         choose_kwargs["game_idx"] = game_idx
                     if isinstance(player, QueenHTTPPlayer):
+                        choose_kwargs["deadline_monotonic"] = (
+                            (turn_start if clock_fn is time.monotonic else time.monotonic())
+                            + max(0.0, start_clock_ms / 1000.0)
+                        )
                         thinking_header = f"Queen (pawn-8) analyzing ply {ply_idx}...\n"
                         thinking_buf = thinking_header
                         relay.post_json(
@@ -938,12 +1035,21 @@ def run_human_vs_llm_match(
 
                     ai_thread = threading.Thread(target=_run_ai, daemon=True)
                     ai_thread.start()
+                    ai_flagged = False
                     while ai_thread.is_alive():
-                        ai_thread.join(timeout=0.4)
+                        elapsed_so_far_ms = max(0, int((clock_fn() - turn_start) * 1000))
+                        remaining_ms = max(0, start_clock_ms - elapsed_so_far_ms)
+                        if remaining_ms <= 0:
+                            cancel_event.set()
+                            ai_flagged = True
+                            break
+                        ai_thread.join(timeout=min(0.25, remaining_ms / 1000.0))
                         if poll_new_game():
                             cancel_event.set()
                             aborted_new_game = True
                             break
+
+                    game_dict["thinking"] = None
 
                     if aborted_new_game:
                         game_dict["status"] = "done"
@@ -953,6 +1059,23 @@ def run_human_vs_llm_match(
                         game_dict["legal_moves"] = []
                         game_dict["end"] = iso_now()
                         state["rounds"][-1]["status"] = "done"
+                        push_state()
+                        break
+
+                    wall_elapsed_ms = max(0, int((clock_fn() - turn_start) * 1000))
+                    if ai_flagged or wall_elapsed_ms >= start_clock_ms:
+                        clocks[side_str] = 0
+                        game_dict["clocks"] = dict(clocks)
+                        opp_color = not board.turn
+                        if board.has_insufficient_material(opp_color):
+                            game_dict["result"] = "1/2-1/2"
+                            game_dict["termination"] = (
+                                f"{opponent_name} ran out of time, but {HUMAN_NAME} cannot checkmate: "
+                                "draw (insufficient material)"
+                            )
+                        else:
+                            game_dict["result"] = "0-1" if side_str == "white" else "1-0"
+                            game_dict["termination"] = f"{opponent_name} lost on time"
                         push_state()
                         break
 
@@ -981,7 +1104,23 @@ def run_human_vs_llm_match(
                                 "done": True,
                             },
                         )
-                    clocks[side_str] = max(0, clocks[side_str] - decision.elapsed_ms + inc_ms)
+                    used_ms = max(1, wall_elapsed_ms) if clock_fn is time.monotonic else max(1, decision.elapsed_ms)
+                    if used_ms >= start_clock_ms:
+                        clocks[side_str] = 0
+                        game_dict["clocks"] = dict(clocks)
+                        opp_color = not board.turn
+                        if board.has_insufficient_material(opp_color):
+                            game_dict["result"] = "1/2-1/2"
+                            game_dict["termination"] = (
+                                f"{opponent_name} ran out of time, but {HUMAN_NAME} cannot checkmate: "
+                                "draw (insufficient material)"
+                            )
+                        else:
+                            game_dict["result"] = "0-1" if side_str == "white" else "1-0"
+                            game_dict["termination"] = f"{opponent_name} lost on time"
+                        push_state()
+                        break
+                    clocks[side_str] = max(0, start_clock_ms - used_ms + inc_ms)
                     game_dict["clocks"] = dict(clocks)
                     fen_history.append(board.fen())
                     board.push(decision.move)
