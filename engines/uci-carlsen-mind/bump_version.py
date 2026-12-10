@@ -109,6 +109,110 @@ def _update_principles_header(principles_path: Path, new_version: str, reason: s
     _atomic_write_text(principles_path, "\n".join(lines).rstrip("\n") + "\n")
 
 
+def _run_git(args: list[str], cwd: Path, timeout: float = 60.0) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+
+
+def _short_git_error(proc: subprocess.CompletedProcess[str], fallback: str) -> str:
+    raw = (proc.stderr or "").strip() or (proc.stdout or "").strip() or fallback
+    cleaned = _clean_ascii_no_dashes(raw)
+    return (cleaned or fallback)[:240]
+
+
+def _push_scoped_files(repo_root: Path, staged: list[str], msg: str) -> dict[str, Any]:
+    committed = False
+    try:
+        add_proc = _run_git(["add", "--", *staged], repo_root)
+        if add_proc.returncode != 0:
+            return {
+                "pushed": False,
+                "committed": False,
+                "files": staged,
+                "error": _short_git_error(add_proc, "git add failed"),
+            }
+
+        diff_check = _run_git(["diff", "--cached", "--quiet"], repo_root)
+        if diff_check.returncode == 0:
+            return {"pushed": False, "committed": False, "reason": "no_staged_diff"}
+
+        commit_proc = _run_git(["commit", "-m", msg], repo_root)
+        if commit_proc.returncode != 0:
+            return {
+                "pushed": False,
+                "committed": False,
+                "files": staged,
+                "message": msg,
+                "error": _short_git_error(commit_proc, "git commit failed"),
+            }
+        committed = True
+
+        push_proc = _run_git(["push"], repo_root)
+        if push_proc.returncode == 0:
+            return {"pushed": True, "committed": True, "files": staged, "message": msg}
+
+        first_err = _short_git_error(push_proc, "git push failed")
+
+        # Attempt one safe recovery: fetch origin/main and rebase with --autostash.
+        fetch_proc = _run_git(["fetch", "origin", "main"], repo_root)
+        if fetch_proc.returncode != 0:
+            return {
+                "pushed": False,
+                "committed": True,
+                "files": staged,
+                "message": msg,
+                "error": _short_git_error(fetch_proc, first_err),
+            }
+
+        rebase_proc = _run_git(["rebase", "--autostash", "origin/main"], repo_root)
+        if rebase_proc.returncode != 0:
+            _run_git(["rebase", "--abort"], repo_root)
+            return {
+                "pushed": False,
+                "committed": True,
+                "rebase_aborted": True,
+                "files": staged,
+                "message": msg,
+                "error": _short_git_error(rebase_proc, first_err),
+            }
+
+        retry_proc = _run_git(["push"], repo_root)
+        if retry_proc.returncode == 0:
+            return {
+                "pushed": True,
+                "committed": True,
+                "recovered_by_rebase": True,
+                "files": staged,
+                "message": msg,
+            }
+
+        return {
+            "pushed": False,
+            "committed": True,
+            "recovered_by_rebase": True,
+            "files": staged,
+            "message": msg,
+            "error": _short_git_error(retry_proc, first_err),
+        }
+    except Exception as exc:
+        err = _clean_ascii_no_dashes(f"{type(exc).__name__}: {exc}")[:240]
+        return {
+            "pushed": False,
+            "committed": committed,
+            "files": staged,
+            "message": msg,
+            "error": err or "git operation failed",
+        }
+
+
 def bump_version(
     bump: str = "minor",
     reason: str = "wisdom update",
@@ -164,18 +268,10 @@ def bump_version(
                 rel = fpath.relative_to(repo_root).as_posix()
                 staged.append(rel)
         if staged:
-            subprocess.run(["git", "add", "--", *staged], cwd=str(repo_root), check=True)
-            diff_check = subprocess.run(
-                ["git", "diff", "--cached", "--quiet"],
-                cwd=str(repo_root),
-            )
-            if diff_check.returncode != 0:
-                msg = _clean_ascii_no_dashes(f"chore(carlsen-mind): bump uci_carlsen_mind to {new_ver} - {clean_reason}")
-                subprocess.run(["git", "commit", "-m", msg], cwd=str(repo_root), check=True)
-                subprocess.run(["git", "push"], cwd=str(repo_root), check=True)
-                git_result = {"pushed": True, "files": staged, "message": msg}
-            else:
-                git_result = {"pushed": False, "reason": "no_staged_diff"}
+            msg = _clean_ascii_no_dashes(f"chore(carlsen-mind): bump uci_carlsen_mind to {new_ver} - {clean_reason}")
+            git_result = _push_scoped_files(repo_root, staged, msg)
+        else:
+            git_result = {"pushed": False, "committed": False, "reason": "no_scoped_files"}
 
     return {
         "old_version": old_ver,
