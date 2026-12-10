@@ -19,8 +19,9 @@ Completely separate from `uci_natural_theory` with **zero textbook priors** (no 
 - **PyTorch Trainer (`torch_trainer.py`):**
   - `--pretrain-carlsen`: Pre-trains linear weights, residual MLP, and Bracket C tie-breakers stratified across all 5 completed Carlsen career batches (`batch_01_childhood`, `batch_02_rising_gm`, `batch_03_lichess`, `batch_04_peak_wcc_otb`, `batch_05_modern_otb`: 10,125 games, 362,827 MultiPV=3 positions).
   - `--train`: Incremental online self-improvement on `replay_buffer.jsonl` after every played game using `AdamW`, gradient clipping, Texel sigmoid BCE+MSE loss, TD(lambda) `SmoothL1Loss`, and L2 Carlsen-prior anchor.
-- **Version Bumping (`bump_version.py`):**
-  - Increments `VERSION`, appends to `weights.json` `wisdom_changelog`, updates `CARLSEN_PRINCIPLES.md` header, and optionally commits/pushes ONLY `engines/uci-carlsen-mind/{VERSION,weights.json,CARLSEN_PRINCIPLES.md,principles_stats.json,training_log.jsonl}`.
+- **Tracked Training State & Version Bumping (`bump_version.py`):**
+  - `training_state.json` (compact live/latest snapshot with standings, Stockfish depth `ladder`, `tournaments_history`, `tournament_wins`, compact games with `moves_san`, and per-game PyTorch progression) and `training_history.jsonl` (append-only per-cycle ledger) live in tracked repo files so training can be understood and reconstructed without gitignored `out/` files.
+  - `bump_version.py` increments `VERSION`, appends to `weights.json` `wisdom_changelog`, updates `CARLSEN_PRINCIPLES.md` header and tracked training version metadata, and optionally commits/pushes ONLY `engines/uci-carlsen-mind/{VERSION,weights.json,CARLSEN_PRINCIPLES.md,principles_stats.json,training_log.jsonl,training_state.json,training_history.jsonl}` (plus `engines/uci-natural-theory/{weights.json,training_log.jsonl}` when Natural Theory trained in the cycle).
 
 ## Usage
 
