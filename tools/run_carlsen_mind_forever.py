@@ -14,12 +14,14 @@ from __future__ import annotations
 import argparse
 import base64
 import gzip
+import http.client
 import importlib.util
 import itertools
 import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -27,7 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import chess
 import chess.pgn
@@ -39,10 +41,49 @@ THEORY_DIR = ROOT / "engines" / "uci-natural-theory"
 DEFAULT_OUT_DIR = ROOT / "out" / "uci-carlsen-mind-tournament"
 SF_ANALYSIS_NAME = "Stockfish 19"
 SF_PLAYER_NAME = "Stockfish 19"
+QUEEN_PLAYER_NAME = "Queen (pawn-8)"
+QUEEN_MODEL_NAME = "princeton-nlp/queen_pawn-8"
+DEFAULT_QUEEN_ENDPOINT_FILE = Path("out/ai-natural-neon-orch/queen-colab/endpoint.json")
+DEFAULT_QUEEN_TOKEN_FILE = Path("out/ai-natural-neon-orch/queen-colab/.queen_token")
+DEFAULT_BASE_TIME_MS = 300_000
+DEFAULT_QUEEN_BASE_TIME_MS = 600_000
+DEFAULT_QUEEN_INC_MS = 0
+DEFAULT_QUEEN_FAST_STOP_AFTER = "best_move"
+DEFAULT_QUEEN_DISCONNECT_RETRIES = 3
+DEFAULT_QUEEN_DISCONNECT_RETRY_WAIT = 10.0
 LADDER_SERIES_GAMES = 3
 LADDER_WINS_TO_STEP = 2
 _CARLSEN_VERSION_RE = re.compile(r"^(uci_carlsen_mind)\s+v\d+(?:\.\d+)*$", re.IGNORECASE)
 _SF_DEPTH_SUFFIX_RE = re.compile(r"^stockfish\s*19(?:\s*\(d\d+\))?$", re.IGNORECASE)
+_HTTP_DISCONNECT_RE = re.compile(
+    r"\b(?:http|status|error)\s*(?:code\s*)?(?:502|503|504)\b",
+    re.IGNORECASE,
+)
+_DISCONNECT_TEXT_MARKERS = (
+    "getaddrinfo",
+    "connectionrefused",
+    "connection refused",
+    "connectionreset",
+    "connection reset",
+    "remotedisconnected",
+    "remote end closed",
+    "connectionerror",
+    "timeouterror",
+    "timed out",
+    "trycloudflare",
+    "ngrok",
+    "name or service not known",
+    "failed to establish",
+    "bad gateway",
+    "service unavailable",
+    "gateway timeout",
+    "temporary failure in name resolution",
+    "queen stream ended without done event",
+    "winerror 10054",
+    "winerror 10060",
+    "winerror 10061",
+    "winerror 11001",
+)
 
 
 def canonical_player_name(name: str) -> str:
@@ -54,12 +95,30 @@ def canonical_player_name(name: str) -> str:
         return SF_PLAYER_NAME
     if _CARLSEN_VERSION_RE.match(raw):
         return "uci_carlsen_mind"
+    if "queen" in raw.lower() and "pawn-8" in raw.lower():
+        return QUEEN_PLAYER_NAME
     return raw
 
 
 def is_stockfish_player(name: str) -> bool:
     raw = str(name or "").strip()
     return canonical_player_name(raw) == SF_PLAYER_NAME or "stockfish" in raw.lower()
+
+
+def is_queen_player(name: str) -> bool:
+    raw = str(name or "").strip()
+    if not raw:
+        return False
+    canon = canonical_player_name(raw)
+    return canon == QUEEN_PLAYER_NAME or "queen" in canon.lower()
+
+
+def is_queen_spec(spec: dict[str, Any]) -> bool:
+    return (
+        str(spec.get("provider") or "").strip().lower() == "queen"
+        or str(spec.get("key") or "").strip().lower() == "queen"
+        or is_queen_player(str(spec.get("name") or ""))
+    )
 
 
 def _normalize_players_spec(players_spec: list[dict[str, Any]], sf_depth: int = 1) -> list[dict[str, Any]]:
@@ -443,6 +502,202 @@ def _atomic_write_text(path: Path, text: str) -> None:
         pass
 
 
+def _resolve_repo_path(path: Path) -> Path:
+    """Resolve relative paths against worktree ROOT, falling back to MAIN_REPO_FALLBACK."""
+    p = Path(path)
+    if p.is_absolute():
+        return p
+    local = ROOT / p
+    if local.exists():
+        return local
+    fallback = MAIN_REPO_FALLBACK / p
+    if fallback.exists():
+        return fallback
+    return local
+
+
+def resolve_queen_url(explicit_url: str | None, endpoint_file: Path) -> str:
+    """Resolve Queen HTTP URL from --queen-url, --queen-endpoint-file JSON, or QUEEN_URL."""
+    if explicit_url and explicit_url.strip():
+        return explicit_url.strip().rstrip("/")
+    resolved = _resolve_repo_path(endpoint_file)
+    if resolved.is_file():
+        try:
+            data = json.loads(resolved.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"Failed to read Queen endpoint file {resolved}: {exc}") from exc
+        if isinstance(data, dict):
+            for key in ("url", "queen_url", "endpoint"):
+                val = str(data.get(key) or "").strip()
+                if val:
+                    return val.rstrip("/")
+        raise RuntimeError(f"Queen endpoint file {resolved} has no 'url' field")
+    env_url = os.environ.get("QUEEN_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    raise RuntimeError(f"Missing Queen endpoint: pass --queen-url or create {resolved}")
+
+
+def resolve_queen_token(token_file: Path | None) -> str | None:
+    """Read optional Queen auth token from file or QUEEN_AUTH_TOKEN without printing it."""
+    if token_file is not None:
+        resolved = _resolve_repo_path(token_file)
+        if resolved.is_file():
+            token = resolved.read_text(encoding="utf-8").strip()
+            if token:
+                return token
+    env_token = os.environ.get("QUEEN_AUTH_TOKEN", "").strip()
+    return env_token or None
+
+
+def _is_backend_disconnect_error(exc: Exception) -> bool:
+    """Return True when exc (or its cause/context chain) indicates a Colab/tunnel/network disconnect."""
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        obj_id = id(cur)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+
+        if isinstance(cur, urllib.error.HTTPError):
+            if int(getattr(cur, "code", 0) or 0) in (502, 503, 504):
+                return True
+        elif isinstance(
+            cur,
+            (
+                urllib.error.URLError,
+                socket.gaierror,
+                ConnectionError,
+                TimeoutError,
+                http.client.RemoteDisconnected,
+            ),
+        ):
+            return True
+
+        reason_obj = getattr(cur, "reason", None)
+        if isinstance(reason_obj, BaseException) and id(reason_obj) not in seen:
+            stack.append(reason_obj)
+
+        for linked in (getattr(cur, "__cause__", None), getattr(cur, "__context__", None)):
+            if isinstance(linked, BaseException) and id(linked) not in seen:
+                stack.append(linked)
+
+        text = f"{type(cur).__name__}: {cur}".lower()
+        if any(marker in text for marker in _DISCONNECT_TEXT_MARKERS):
+            return True
+        if _HTTP_DISCONNECT_RE.search(text):
+            return True
+    return False
+
+
+def _probe_queen_health(
+    url: str,
+    timeout_s: float = 8.0,
+    token: str | None = None,
+) -> tuple[bool, str]:
+    """Probe `<url>/health` on the Queen HTTP server without proxy interference."""
+    base = str(url or "").strip().rstrip("/")
+    if not base:
+        return False, "empty Queen URL"
+    headers = {"User-Agent": "carlsen-mind-runner/1.0"}
+    if token:
+        headers["X-Queen-Token"] = token
+    req = urllib.request.Request(f"{base}/health", headers=headers, method="GET")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=max(1.0, float(timeout_s))) as resp:
+            body = resp.read().decode("utf-8", errors="replace").strip()[:160]
+            if 200 <= resp.status < 300:
+                return True, _clean_no_dashes(body or "ok")
+            return False, _clean_no_dashes(f"HTTP {resp.status}: {body}")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace").strip()[:160] if exc.fp else str(exc)
+        return False, _clean_no_dashes(f"HTTP {exc.code}: {detail}")
+    except Exception as exc:
+        return False, _clean_no_dashes(f"{type(exc).__name__}: {exc}")
+
+
+def _sleep_interruptible(seconds: float) -> None:
+    """Sleep in short slices so Ctrl+C / SIGTERM exits promptly."""
+    remaining = max(0.0, float(seconds))
+    deadline = time.monotonic() + remaining
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(0.25, left))
+
+
+def _summarize_queen_comment(decoded_text: str, san: str) -> str:
+    """Extract a concise single-line move comment from Queen's decoded analysis."""
+    cleaned = _clean_no_dashes(decoded_text or "").strip()
+    if not cleaned:
+        return _clean_no_dashes(f"Queen played {san}")
+    body_lines: list[str] = []
+    for line in cleaned.splitlines():
+        s = " ".join(line.split()).strip()
+        if not s:
+            continue
+        upper = s.upper()
+        if upper in ("ANALYSIS:", "CRITICAL_LINE:", "BEST_MOVE:", "EVALUATION:"):
+            continue
+        if upper.startswith("BEST_MOVE:") or upper.startswith("CRITICAL_LINE:") or upper.startswith("PROMISING_MOVES:"):
+            break
+        if upper.startswith("ANALYSIS:"):
+            s = s[len("ANALYSIS:"):].strip()
+            if not s:
+                continue
+        body_lines.append(s)
+        if len(" ".join(body_lines)) >= 200:
+            break
+    summary = " ".join(body_lines).strip()
+    if not summary:
+        return _clean_no_dashes(f"Queen played {san}")
+    if len(summary) > 220:
+        summary = summary[:217].rstrip() + "..."
+    return _clean_no_dashes(f"Queen ({san}): {summary}")
+
+
+def _handle_time_flag(
+    board: chess.Board,
+    side_str: str,
+    mover_name: str,
+    opp_name: str,
+    stats: dict[str, dict[str, Any]],
+) -> tuple[str, str]:
+    """Apply FIDE insufficient-material dead-draw check on time flag."""
+    stats[mover_name]["flags"] += 1
+    opp_color = not board.turn
+    if board.has_insufficient_material(opp_color):
+        return (
+            "1/2-1/2",
+            _clean_no_dashes(
+                f"{mover_name} ran out of time, but {opp_name} cannot checkmate: draw (insufficient material)"
+            ),
+        )
+    result = "0-1" if side_str == "white" else "1-0"
+    return result, _clean_no_dashes(f"{mover_name} lost on time")
+
+
+class QueenDisconnectError(RuntimeError):
+    """Raised when Queen remains unreachable after bounded reconnect retries."""
+
+
+def _load_queen_http_classes() -> tuple[Any, Any, Any]:
+    """Import QueenHTTPPlayer, QueenTimeoutError, and ReasoningLLMError from run_human_vs_llm_match."""
+    tools_dir = str(Path(__file__).resolve().parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    from run_human_vs_llm_match import (  # noqa: PLC0415
+        QueenHTTPPlayer,
+        QueenTimeoutError,
+        ReasoningLLMError,
+    )
+    return QueenHTTPPlayer, QueenTimeoutError, ReasoningLLMError
+
+
 def resolve_engine_path(raw_path: str) -> Path:
     p = Path(raw_path)
     if p.is_absolute() and p.exists():
@@ -484,13 +739,22 @@ def default_players(
     sf_depth: int = 1,
     include_sf_d2: bool = False,
     include_playbook: bool = True,
+    include_queen: bool = False,
 ) -> list[dict[str, Any]]:
     is_win = os.name == "nt"
     carlsen_bin = "engines/uci-carlsen-mind/uci-carlsen-mind.cmd" if is_win else "engines/uci-carlsen-mind/uci-carlsen-mind.sh"
     theory_bin = "engines/uci-natural-theory/uci-natural-theory.cmd" if is_win else "engines/uci-natural-theory/uci-natural-theory.sh"
     playbook_bin = "engines/playbook-chess/playbook-chess.cmd" if is_win else "engines/playbook-chess/playbook_chess_uci.py"
     sf_bin = _default_sf_bin()
-    players: list[dict[str, Any]] = [
+    players: list[dict[str, Any]] = []
+    if include_queen:
+        players.append({
+            "key": "queen",
+            "name": QUEEN_PLAYER_NAME,
+            "provider": "queen",
+            "model": QUEEN_MODEL_NAME,
+        })
+    players.extend([
         {
             "key": "carlsen",
             "name": f"uci_carlsen_mind {carlsen_ver}",
@@ -507,7 +771,7 @@ def default_players(
             "path": theory_bin,
             "options": {"Hash": "64", "AutoTrain": "false", "DrawContempt": "20"},
         },
-    ]
+    ])
     if include_playbook:
         players.append({
             "key": "playbook",
@@ -605,7 +869,9 @@ class UciClient:
         self.send(f"position fen {board.fen()}")
         if self.depth:
             self.send(f"go depth {int(self.depth)}")
-        elif wtime_ms is not None and btime_ms is not None and "carlsen" in self.name.lower():
+        elif wtime_ms is not None and btime_ms is not None and (
+            "carlsen" in self.name.lower() or "theory" in self.name.lower()
+        ):
             # Pass real clocks alongside movetime so Bracket B clock_pressure_complexity activates!
             self.send(f"go movetime {int(movetime_ms)} wtime {int(wtime_ms)} btime {int(btime_ms)}")
         else:
@@ -639,6 +905,217 @@ class UciClient:
                 self.proc.wait(timeout=5)
             except Exception:
                 self.proc.kill()
+
+
+class QueenTournamentClient:
+    """Adapter wrapping QueenHTTPPlayer with UciClient-like interface, LC0 history, streaming, and reconnect retries."""
+
+    def __init__(
+        self,
+        spec: dict[str, Any],
+        *,
+        queen_url: str = "",
+        endpoint_file: Path = DEFAULT_QUEEN_ENDPOINT_FILE,
+        token_file: Path = DEFAULT_QUEEN_TOKEN_FILE,
+        fast_stop_after: str = DEFAULT_QUEEN_FAST_STOP_AFTER,
+        disconnect_retries: int = DEFAULT_QUEEN_DISCONNECT_RETRIES,
+        disconnect_retry_wait: float = DEFAULT_QUEEN_DISCONNECT_RETRY_WAIT,
+        thinking_file: Path | None = None,
+        dataset_path: Path | None = None,
+        max_tokens: int = 900,
+    ) -> None:
+        self.spec = dict(spec)
+        self.key = str(spec.get("key") or "queen")
+        self.name = str(spec.get("name") or QUEEN_PLAYER_NAME)
+        self.depth = None
+        self.thinking_file = thinking_file
+        self.dataset_path = dataset_path
+        self.queen_url = str(queen_url or "").strip()
+        self.endpoint_file = Path(endpoint_file)
+        self.token_file = Path(token_file)
+        self.fast_stop_after = str(fast_stop_after or DEFAULT_QUEEN_FAST_STOP_AFTER).strip()
+        self.disconnect_retries = max(0, int(disconnect_retries))
+        self.disconnect_retry_wait = max(0.0, float(disconnect_retry_wait))
+        self.max_tokens = max(1, int(max_tokens))
+
+        self.history: list[str] = []
+        self.game_counter: int = 0
+        self.last_thinking: str = ""
+        self.last_comment: str = ""
+        self._player: Any = None
+        self._queen_cls, self._timeout_cls, self._llm_err_cls = _load_queen_http_classes()
+
+    def new_game(self) -> None:
+        self.history = []
+        self.last_thinking = ""
+        self.last_comment = ""
+        self.game_counter += 1
+
+    def record_fen(self, fen: str) -> None:
+        if fen:
+            self.history.append(fen)
+
+    def _refresh_player(self, timeout_s: float) -> Any:
+        url = resolve_queen_url(self.queen_url, self.endpoint_file)
+        token = resolve_queen_token(self.token_file)
+        bounded_timeout = max(0.05, float(timeout_s))
+        if (
+            self._player is not None
+            and self._player.queen_url == url
+            and self._player._token == token
+            and self._player.fast_stop_after == (self.fast_stop_after or None)
+        ):
+            self._player.timeout_seconds = bounded_timeout
+            return self._player
+        self._player = self._queen_cls(
+            queen_url=url,
+            queen_token=token,
+            timeout_seconds=bounded_timeout,
+            max_tokens=self.max_tokens,
+            fast_stop=True,
+            fast_stop_after=self.fast_stop_after,
+            dataset_path=self.dataset_path,
+        )
+        return self._player
+
+    def go(
+        self,
+        board: chess.Board,
+        movetime_ms: int,
+        wtime_ms: int | None = None,
+        btime_ms: int | None = None,
+        *,
+        game_id: str | None = None,
+        deadline_monotonic: float | None = None,
+        on_stream_delta: Callable[[str], None] | None = None,
+        on_retry_status: Callable[[str, int, int, str, float], None] | None = None,
+    ) -> tuple[chess.Move | None, list[str], int]:
+        del movetime_ms, wtime_ms, btime_ms
+        if deadline_monotonic is not None:
+            remaining_clock_s = float(deadline_monotonic) - time.monotonic()
+            if remaining_clock_s <= 0:
+                raise self._timeout_cls("Queen clock expired before move request")
+        else:
+            remaining_clock_s = float(DEFAULT_QUEEN_BASE_TIME_MS) / 1000.0
+
+        retry_idx = 0
+        last_disconnect_err: Exception | None = None
+
+        while True:
+            thinking_buf = ""
+            last_push_ts = 0.0
+            last_push_len = 0
+
+            def _on_delta(delta: str) -> None:
+                nonlocal thinking_buf, last_push_ts, last_push_len
+                cleaned_delta = _clean_no_dashes(delta)
+                if not cleaned_delta:
+                    return
+                thinking_buf += cleaned_delta
+                if on_stream_delta is None:
+                    return
+                now_m = time.monotonic()
+                if (now_m - last_push_ts >= 0.35) or (len(thinking_buf) - last_push_len >= 160):
+                    on_stream_delta(thinking_buf)
+                    last_push_ts = now_m
+                    last_push_len = len(thinking_buf)
+
+            attempt_start = time.monotonic()
+            attempt_deadline = attempt_start + max(0.05, remaining_clock_s)
+            try:
+                player = self._refresh_player(remaining_clock_s)
+                decision = player.choose_move(
+                    board,
+                    game_id=game_id,
+                    ply=board.ply() + 1,
+                    fen_history=list(self.history),
+                    game_idx=self.game_counter,
+                    record_dataset=self.dataset_path is not None,
+                    on_thinking_delta=_on_delta,
+                    fast_stop=True,
+                    fast_stop_after=self.fast_stop_after,
+                    deadline_monotonic=attempt_deadline,
+                )
+            except Exception as exc:
+                is_timeout = isinstance(exc, self._timeout_cls)
+                if is_timeout and time.monotonic() >= attempt_deadline - 0.15:
+                    raise
+                if _is_backend_disconnect_error(exc):
+                    last_disconnect_err = exc
+                    reconnected = False
+                    while retry_idx < self.disconnect_retries:
+                        retry_idx += 1
+                        err_summary = _clean_no_dashes(
+                            f"{type(last_disconnect_err).__name__}: {last_disconnect_err}"
+                        )[:220]
+                        if on_retry_status is not None:
+                            on_retry_status(
+                                "retrying",
+                                retry_idx,
+                                self.disconnect_retries,
+                                err_summary,
+                                self.disconnect_retry_wait,
+                            )
+                        print(
+                            f"[queen] Transient disconnect ({err_summary}); "
+                            f"retrying {retry_idx}/{self.disconnect_retries} in {self.disconnect_retry_wait:.1f}s "
+                            "(clock paused)",
+                            flush=True,
+                        )
+                        _sleep_interruptible(self.disconnect_retry_wait)
+                        try:
+                            player = self._refresh_player(remaining_clock_s)
+                            healthy, health_msg = _probe_queen_health(
+                                player.queen_url,
+                                timeout_s=8.0,
+                                token=player._token,
+                            )
+                        except Exception as ref_exc:
+                            last_disconnect_err = ref_exc
+                            continue
+                        if healthy:
+                            if on_retry_status is not None:
+                                on_retry_status(
+                                    "resumed",
+                                    retry_idx,
+                                    self.disconnect_retries,
+                                    health_msg,
+                                    0.0,
+                                )
+                            print(
+                                f"[queen] Reconnected to {player.queen_url} ({health_msg}); resuming move",
+                                flush=True,
+                            )
+                            reconnected = True
+                            break
+                        last_disconnect_err = RuntimeError(f"Queen health check failed: {health_msg}")
+                    if reconnected:
+                        continue
+                    raise QueenDisconnectError(
+                        _clean_no_dashes(
+                            f"{self.name} unreachable after {self.disconnect_retries} retries: {last_disconnect_err}"
+                        )
+                    ) from last_disconnect_err
+                raise
+
+            elapsed_ms = max(1, int((time.monotonic() - attempt_start) * 1000))
+            mv = decision.move
+            if mv not in board.legal_moves:
+                raise self._llm_err_cls(f"{self.name} returned illegal move {decision.uci!r}")
+            decoded_text = _clean_no_dashes(decision.reasoning or "").strip()
+            if not decoded_text:
+                decoded_text = _clean_no_dashes(thinking_buf or decision.comment or f"Queen played {decision.san}").strip()
+            self.last_thinking = decoded_text
+            self.last_comment = _summarize_queen_comment(decoded_text, decision.san)
+            if self.thinking_file is not None and decoded_text:
+                try:
+                    _atomic_write_text(self.thinking_file, decoded_text + "\n")
+                except OSError:
+                    pass
+            return mv, [f"info string COMMENT {self.last_comment}"], elapsed_ms
+
+    def close(self) -> None:
+        return None
 
 
 class RelayStreamer:
@@ -996,7 +1473,7 @@ def _format_uci_thinking(
 
 
 def _build_move_thinking(
-    stm_cli: UciClient,
+    stm_cli: UciClient | QueenTournamentClient,
     board_before: chess.Board,
     mv: chess.Move,
     san: str,
@@ -1004,6 +1481,12 @@ def _build_move_thinking(
     elapsed_ms: int,
     comment: str,
 ) -> str:
+    if isinstance(stm_cli, QueenTournamentClient):
+        if stm_cli.last_thinking:
+            return _clean_no_dashes(stm_cli.last_thinking)
+        if comment:
+            return _clean_no_dashes(comment)
+        return _clean_no_dashes(f"Queen played {san} ({mv.uci()}) in {elapsed_ms} ms")
     if stm_cli.thinking_file and stm_cli.thinking_file.exists():
         try:
             tf_text = stm_cli.thinking_file.read_text(encoding="utf-8", errors="replace").strip()
@@ -1126,6 +1609,27 @@ def _elo_update(r_w: float, r_b: float, s_w: float, k: float = 32.0) -> tuple[fl
     return r_w + delta, r_b - delta
 
 
+def _order_round_robin_pairs(players_spec: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """Build round-robin pairings, placing Queen (pawn-8) vs uci_carlsen_mind in Game 1 when Queen plays."""
+    names = [str(p["name"]) for p in players_spec]
+    pairs = list(itertools.combinations(names, 2))
+    queen_name = next((n for n in names if is_queen_player(n)), None)
+    if not queen_name:
+        return pairs
+    carlsen_name = next((n for n in names if "carlsen" in n.lower()), None)
+    first_pair: tuple[str, str] | None = None
+    rest: list[tuple[str, str]] = []
+    for a, b in pairs:
+        if carlsen_name and {a, b} == {queen_name, carlsen_name} and first_pair is None:
+            first_pair = (queen_name, carlsen_name)
+        elif not carlsen_name and queen_name in (a, b) and first_pair is None:
+            other = b if a == queen_name else a
+            first_pair = (queen_name, other)
+        else:
+            rest.append((a, b))
+    return ([first_pair] + rest) if first_pair is not None else pairs
+
+
 def run_single_tournament(
     cycle_idx: int,
     out_dir: Path,
@@ -1142,15 +1646,42 @@ def run_single_tournament(
     config_path: Path | None = None,
     eval_depth: int = 6,
     no_playbook: bool = False,
+    include_queen: bool = False,
+    queen_url: str = "",
+    queen_endpoint_file: Path = DEFAULT_QUEEN_ENDPOINT_FILE,
+    queen_token_file: Path = DEFAULT_QUEEN_TOKEN_FILE,
+    queen_fast_stop_after: str = DEFAULT_QUEEN_FAST_STOP_AFTER,
+    queen_disconnect_retries: int = DEFAULT_QUEEN_DISCONNECT_RETRIES,
+    queen_disconnect_retry_wait: float = DEFAULT_QUEEN_DISCONNECT_RETRY_WAIT,
+    base_time_ms: int = DEFAULT_BASE_TIME_MS,
+    queen_base_time_ms: int = DEFAULT_QUEEN_BASE_TIME_MS,
+    queen_inc_ms: int = DEFAULT_QUEEN_INC_MS,
 ) -> dict[str, Any]:
     carlsen_ver = read_carlsen_version()
+    base_time_ms = max(60000, int(base_time_ms))
+    queen_base_time_ms = max(60000, int(queen_base_time_ms))
+    queen_inc_ms = max(0, int(queen_inc_ms))
     if config_path is not None and config_path.exists():
         cfg = json.loads(config_path.read_text(encoding="utf-8"))
         players_spec = list(cfg["players"])
         if no_playbook:
             players_spec = [p for p in players_spec if "playbook" not in str(p.get("name", "")).lower()]
+        if include_queen and not any(is_queen_spec(p) for p in players_spec):
+            players_spec.insert(
+                0,
+                {
+                    "key": "queen",
+                    "name": QUEEN_PLAYER_NAME,
+                    "provider": "queen",
+                    "model": QUEEN_MODEL_NAME,
+                },
+            )
         title = str(cfg.get("title", f"Carlsen Mind {carlsen_ver} Self-Improving Arena"))
-        base_time_ms = max(60000, int(cfg.get("timeControlMs", cfg.get("baseTimeMs", max(60000, movetime_ms * 60)))))
+        if include_queen and "queen" not in title.lower():
+            title = f"{title} + Queen (4-bit L4)"
+        cfg_base = cfg.get("timeControlMs", cfg.get("baseTimeMs"))
+        if cfg_base is not None:
+            base_time_ms = max(60000, int(cfg_base))
         inc_ms = max(1000, int(cfg.get("incrementMs", movetime_ms)))
         max_attempts = int(cfg.get("maxAttempts", 1))
         fmt = str(cfg.get("format", "round-robin"))
@@ -1162,12 +1693,17 @@ def run_single_tournament(
             sf_depth=sf_depth,
             include_sf_d2=include_sf_d2,
             include_playbook=not no_playbook,
+            include_queen=include_queen,
         )
-        if no_playbook:
+        if include_queen:
+            if no_playbook:
+                title = f"Carlsen Mind ({carlsen_ver}) vs Queen (4-bit L4) vs Natural Theory vs SF19"
+            else:
+                title = f"Carlsen Mind ({carlsen_ver}) vs Queen (4-bit L4) vs Natural Theory vs Playbook vs SF19"
+        elif no_playbook:
             title = f"Carlsen Mind ({carlsen_ver}) & Natural Theory Live Training vs Stockfish 19"
         else:
             title = f"Carlsen Mind ({carlsen_ver}) vs Natural Theory vs Playbook vs SF19"
-        base_time_ms = max(60000, movetime_ms * 60)
         inc_ms = max(1000, movetime_ms)
         max_attempts = 1
         fmt = "round-robin"
@@ -1179,6 +1715,8 @@ def run_single_tournament(
     out_dir.mkdir(parents=True, exist_ok=True)
     thinking_carlsen = out_dir / "carlsen_thinking.txt"
     thinking_theory = out_dir / "theory_thinking.txt"
+    thinking_queen = out_dir / "queen_thinking.txt"
+    queen_dataset_path = out_dir / "queen_games.jsonl"
     state_path = out_dir / "state.json"
     pgn_path = out_dir / "games.pgn"
     summary_path = out_dir / "summary.json"
@@ -1202,7 +1740,7 @@ def run_single_tournament(
     slug = _sanitize_slug(f"carlsen-mind-{carlsen_ver}-c{cycle_idx}-{time.strftime('%Y%m%d-%H%M%S')}")
     live_url = f"https://marvijo.com/ai-chess?id={slug}"
     created_at = _iso_now()
-    clients: dict[str, UciClient] = {}
+    clients: dict[str, UciClient | QueenTournamentClient] = {}
     eval_cli: UciClient | None = None
     carlsen_player_name: str | None = None
     theory_player_name: str | None = None
@@ -1215,10 +1753,17 @@ def run_single_tournament(
 
     eval_depth = max(0, int(eval_depth))
     schedule: list[tuple[str, str]] = []
-    pairs = list(itertools.combinations([str(p["name"]) for p in players_spec], 2))
+    pairs = _order_round_robin_pairs(players_spec)
     for g_idx in range(games_per_pair):
         for a, b in pairs:
             schedule.append((a, b) if (g_idx % 2 == 0) else (b, a))
+
+    first_is_queen = bool(schedule) and (
+        is_queen_player(schedule[0][0]) or is_queen_player(schedule[0][1])
+    )
+    active_time_control_ms = queen_base_time_ms if first_is_queen else base_time_ms
+    active_inc_ms = queen_inc_ms if first_is_queen else inc_ms
+    backend_status: dict[str, Any] | None = None
 
     elos: dict[str, float] = {str(p["name"]): start_elo for p in players_spec}
     stats: dict[str, dict[str, Any]] = {
@@ -1295,8 +1840,11 @@ def run_single_tournament(
             ],
             "config": {
                 "format": fmt,
-                "timeControlMs": base_time_ms,
-                "incrementMs": inc_ms,
+                "timeControlMs": active_time_control_ms,
+                "incrementMs": active_inc_ms,
+                "baseTimeMs": base_time_ms,
+                "queenTimeControlMs": queen_base_time_ms,
+                "queenIncrementMs": queen_inc_ms,
                 "movetimeMs": movetime_ms,
                 "maxAttempts": max_attempts,
                 "startElo": int(start_elo),
@@ -1311,6 +1859,7 @@ def run_single_tournament(
             "analysis_engine": SF_ANALYSIS_NAME if eval_depth > 0 and eval_cli is not None else None,
             "finished": finished_all,
             "abandoned": abandoned,
+            "backend_status": backend_status,
             "winner": winner,
             "champion": winner,
             "runner_up": runner_up,
@@ -1352,6 +1901,19 @@ def run_single_tournament(
 
         for p in players_spec:
             pname = str(p["name"])
+            if is_queen_spec(p):
+                clients[pname] = QueenTournamentClient(
+                    p,
+                    queen_url=queen_url,
+                    endpoint_file=queen_endpoint_file,
+                    token_file=queen_token_file,
+                    fast_stop_after=queen_fast_stop_after,
+                    disconnect_retries=queen_disconnect_retries,
+                    disconnect_retry_wait=queen_disconnect_retry_wait,
+                    thinking_file=thinking_queen,
+                    dataset_path=queen_dataset_path,
+                )
+                continue
             tfile = None
             if "carlsen" in pname.lower():
                 tfile = thinking_carlsen
@@ -1366,6 +1928,16 @@ def run_single_tournament(
             gid = f"r{game_num}b1"
             w_cli = clients[white_name]
             b_cli = clients[black_name]
+            is_queen_game = is_queen_player(white_name) or is_queen_player(black_name)
+            game_base_time_ms = queen_base_time_ms if is_queen_game else base_time_ms
+            game_inc_ms = queen_inc_ms if is_queen_game else inc_ms
+            active_time_control_ms = game_base_time_ms
+            active_inc_ms = game_inc_ms
+            backend_status = None
+            queen_game_clients: list[QueenTournamentClient] = [
+                cli for cli in (w_cli, b_cli) if isinstance(cli, QueenTournamentClient)
+            ]
+
             sf_challenger_name: str | None = None
             game_sf_depth: int | None = None
             w_is_sf = is_stockfish_player(white_name)
@@ -1393,9 +1965,10 @@ def run_single_tournament(
             pgn_game.headers["Round"] = str(game_num)
             pgn_game.headers["White"] = white_name
             pgn_game.headers["Black"] = black_name
+            pgn_game.headers["TimeControl"] = f"{game_base_time_ms // 1000}+{game_inc_ms // 1000}"
             pgn_node = pgn_game
 
-            clocks = {"white": base_time_ms, "black": base_time_ms}
+            clocks = {"white": game_base_time_ms, "black": game_base_time_ms}
             state_games[gid] = {
                 "id": gid,
                 "board": 1,
@@ -1408,6 +1981,8 @@ def run_single_tournament(
                 "fen": board.fen(),
                 "moves": moves_log,
                 "clocks": dict(clocks),
+                "time_control_ms": game_base_time_ms,
+                "increment_ms": game_inc_ms,
                 "thinking": None,
             }
             if game_sf_depth is not None:
@@ -1444,19 +2019,124 @@ def run_single_tournament(
             termination = ""
             while not board.is_game_over(claim_draw=True) and board.ply() < max_plies:
                 stm_cli = w_cli if board.turn == chess.WHITE else b_cli
+                opp_name = black_name if board.turn == chess.WHITE else white_name
                 side_str = "white" if board.turn == chess.WHITE else "black"
 
+                if clocks[side_str] <= 0:
+                    clocks[side_str] = 0
+                    state_games[gid]["clocks"] = dict(clocks)
+                    state_games[gid]["thinking"] = None
+                    result, termination = _handle_time_flag(board, side_str, stm_cli.name, opp_name, stats)
+                    break
+
+                turn_start_mono = time.monotonic()
                 state_games[gid]["thinking"] = {
                     "side": side_str,
                     "since_epoch_ms": int(time.time() * 1000),
                 }
                 build_and_save_state(game_num, False)
 
-                mv, raw_lines, elapsed_ms = stm_cli.go(
-                    board, movetime_ms, wtime_ms=clocks["white"], btime_ms=clocks["black"]
-                )
-                state_games[gid]["thinking"] = None
-                clocks[side_str] = max(500, clocks[side_str] - elapsed_ms + inc_ms)
+                if isinstance(stm_cli, QueenTournamentClient):
+                    ply_next = board.ply() + 1
+                    deadline_mono = turn_start_mono + (clocks[side_str] / 1000.0)
+
+                    def _on_queen_delta(decoded_text: str) -> None:
+                        if relay.enabled and decoded_text:
+                            relay.push_thinking(slug, gid, ply_next, decoded_text)
+
+                    def _on_queen_retry(
+                        state_label: str,
+                        attempt_idx: int,
+                        max_retries: int,
+                        reason_text: str,
+                        wait_s: float,
+                    ) -> None:
+                        nonlocal backend_status
+                        if state_label == "retrying":
+                            state_games[gid]["thinking"] = None
+                            backend_status = {
+                                "state": "retrying",
+                                "player": stm_cli.name,
+                                "reason": reason_text,
+                                "attempt": attempt_idx,
+                                "max_attempts": max_retries,
+                                "next_retry_epoch_ms": int((time.time() + wait_s) * 1000),
+                                "updated_epoch_ms": int(time.time() * 1000),
+                            }
+                            build_and_save_state(game_num, False)
+                        else:
+                            backend_status = None
+                            state_games[gid]["thinking"] = {
+                                "side": side_str,
+                                "since_epoch_ms": int(time.time() * 1000),
+                            }
+                            build_and_save_state(game_num, False)
+
+                    try:
+                        mv, raw_lines, elapsed_ms = stm_cli.go(
+                            board,
+                            movetime_ms,
+                            wtime_ms=clocks["white"],
+                            btime_ms=clocks["black"],
+                            game_id=f"{slug}-{gid}",
+                            deadline_monotonic=deadline_mono,
+                            on_stream_delta=_on_queen_delta,
+                            on_retry_status=_on_queen_retry,
+                        )
+                        backend_status = None
+                    except stm_cli._timeout_cls:
+                        backend_status = None
+                        clocks[side_str] = 0
+                        state_games[gid]["clocks"] = dict(clocks)
+                        state_games[gid]["thinking"] = None
+                        result, termination = _handle_time_flag(
+                            board, side_str, stm_cli.name, opp_name, stats
+                        )
+                        break
+                    except QueenDisconnectError:
+                        backend_status = None
+                        state_games[gid]["thinking"] = None
+                        result = "0-1" if board.turn == chess.WHITE else "1-0"
+                        termination = _clean_no_dashes(f"{stm_cli.name} disconnected")
+                        stats[stm_cli.name]["forfeits"] += 1
+                        break
+                    except Exception as exc:
+                        backend_status = None
+                        state_games[gid]["thinking"] = None
+                        result = "0-1" if board.turn == chess.WHITE else "1-0"
+                        err_short = _clean_no_dashes(f"{type(exc).__name__}: {exc}")[:160]
+                        termination = _clean_no_dashes(f"{stm_cli.name} forfeit ({err_short})")
+                        stats[stm_cli.name]["forfeits"] += 1
+                        break
+
+                    state_games[gid]["thinking"] = None
+                    clocks[side_str] = max(0, clocks[side_str] - elapsed_ms)
+                    if clocks[side_str] <= 0:
+                        clocks[side_str] = 0
+                        state_games[gid]["clocks"] = dict(clocks)
+                        result, termination = _handle_time_flag(
+                            board, side_str, stm_cli.name, opp_name, stats
+                        )
+                        break
+                    clocks[side_str] += game_inc_ms
+                else:
+                    eff_movetime_ms = movetime_ms
+                    if is_queen_game and not stm_cli.depth:
+                        eff_movetime_ms = max(50, min(movetime_ms, max(50, clocks[side_str] - 500)))
+                    mv, raw_lines, elapsed_ms = stm_cli.go(
+                        board, eff_movetime_ms, wtime_ms=clocks["white"], btime_ms=clocks["black"]
+                    )
+                    state_games[gid]["thinking"] = None
+                    clocks[side_str] = max(0, clocks[side_str] - elapsed_ms)
+                    if clocks[side_str] <= 0:
+                        clocks[side_str] = 0
+                        state_games[gid]["clocks"] = dict(clocks)
+                        result, termination = _handle_time_flag(
+                            board, side_str, stm_cli.name, opp_name, stats
+                        )
+                        break
+                    clocks[side_str] += game_inc_ms
+
                 if mv is None:
                     result = "0-1" if board.turn == chess.WHITE else "1-0"
                     termination = f"{stm_cli.name} forfeit (0000)"
@@ -1472,6 +2152,8 @@ def run_single_tournament(
                     stm_cli, board_before, mv, san, raw_lines, elapsed_ms, comment
                 )
 
+                for qcli in queen_game_clients:
+                    qcli.record_fen(board.fen())
                 board.push(mv)
                 ply_now = board.ply()
                 pgn_node = pgn_node.add_variation(mv, comment=comment)
@@ -1772,6 +2454,65 @@ def main(argv: list[str] | None = None) -> int:
         help="Omit Playbook-chess to focus live training on Carlsen Mind & Natural Theory vs Stockfish 19",
     )
     parser.add_argument(
+        "--include-queen",
+        action="store_true",
+        help="Include live 4-bit Queen (pawn-8) competitor in the round-robin (10 min per player when Queen plays)",
+    )
+    parser.add_argument(
+        "--queen-url",
+        type=str,
+        default="",
+        help="Explicit Queen HTTP base URL (overrides --queen-endpoint-file)",
+    )
+    parser.add_argument(
+        "--queen-endpoint-file",
+        type=Path,
+        default=DEFAULT_QUEEN_ENDPOINT_FILE,
+        help="Path to Queen endpoint.json (resolved via worktree ROOT or main repo fallback)",
+    )
+    parser.add_argument(
+        "--queen-token-file",
+        type=Path,
+        default=DEFAULT_QUEEN_TOKEN_FILE,
+        help="Path to Queen auth token file (resolved via worktree ROOT or main repo fallback; never printed)",
+    )
+    parser.add_argument(
+        "--queen-fast-stop-after",
+        type=str,
+        default=DEFAULT_QUEEN_FAST_STOP_AFTER,
+        help="Queen fast-stop boundary sent to /move-stream (default: best_move)",
+    )
+    parser.add_argument(
+        "--queen-disconnect-retries",
+        type=int,
+        default=DEFAULT_QUEEN_DISCONNECT_RETRIES,
+        help="Bounded reconnect retries on transient Queen Colab disconnects (clock paused)",
+    )
+    parser.add_argument(
+        "--queen-disconnect-retry-wait",
+        type=float,
+        default=DEFAULT_QUEEN_DISCONNECT_RETRY_WAIT,
+        help="Seconds between Queen reconnect health-probe retries",
+    )
+    parser.add_argument(
+        "--base-time-ms",
+        type=int,
+        default=DEFAULT_BASE_TIME_MS,
+        help="Base clock per player in ms for non-Queen games (default: 300000 = 5 min)",
+    )
+    parser.add_argument(
+        "--queen-base-time-ms",
+        type=int,
+        default=DEFAULT_QUEEN_BASE_TIME_MS,
+        help="Base clock per player in ms for games involving Queen (default: 600000 = 10 min)",
+    )
+    parser.add_argument(
+        "--queen-inc-ms",
+        type=int,
+        default=DEFAULT_QUEEN_INC_MS,
+        help="Per-move increment in ms for games involving Queen (default: 0 = strict 10+0)",
+    )
+    parser.add_argument(
         "--pid-file",
         type=Path,
         default=None,
@@ -1850,6 +2591,16 @@ def main(argv: list[str] | None = None) -> int:
                 config_path=args.config,
                 eval_depth=args.eval_depth,
                 no_playbook=args.no_playbook,
+                include_queen=args.include_queen,
+                queen_url=args.queen_url,
+                queen_endpoint_file=args.queen_endpoint_file,
+                queen_token_file=args.queen_token_file,
+                queen_fast_stop_after=args.queen_fast_stop_after,
+                queen_disconnect_retries=args.queen_disconnect_retries,
+                queen_disconnect_retry_wait=args.queen_disconnect_retry_wait,
+                base_time_ms=args.base_time_ms,
+                queen_base_time_ms=args.queen_base_time_ms,
+                queen_inc_ms=args.queen_inc_ms,
             )
             if args.max_tournaments <= 0 or cycle < args.max_tournaments:
                 time.sleep(max(1, args.pause_seconds))
