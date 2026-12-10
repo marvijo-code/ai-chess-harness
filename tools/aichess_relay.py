@@ -64,7 +64,7 @@ VOLATILE = ("state_age_s", "server_now_ms", "hosted", "relay_received_epoch_ms")
 LOG_ROTATE_BYTES = 20 * 1024 * 1024
 ARCHIVE_KEEP = 300                   # earlier tournaments kept (oldest pruned beyond this)
 MAX_MEMORY_JSON = 2 * 1024 * 1024    # the /api/memory body
-SUMMARY_KEYS = ("id", "number", "title", "finished", "champion", "players", "games", "rounds",
+SUMMARY_KEYS = ("id", "number", "title", "finished", "champion", "runner_up", "players", "games", "rounds",
                 "created_at", "updated_at", "updated_epoch_ms")
 
 
@@ -125,6 +125,41 @@ def bounded_gunzip(data: bytes, limit: int) -> bytes:
     if len(out) > limit or inflater.unconsumed_tail:
         raise ValueError("decompressed body too large")
     return out
+
+
+def _tournament_wins(archive_rows, players) -> dict:
+    """Count recorded titles and runner-up finishes once per completed id (matches viewer schema)."""
+    counts: dict[str, int] = {}
+    for p in players or []:
+        if isinstance(p, dict) and p.get("name"):
+            counts[str(p["name"])] = 0
+        elif isinstance(p, str) and p:
+            counts[p] = 0
+    runners: dict[str, int] = {}
+    seen: set[str] = set()
+    for row in archive_rows or []:
+        if not isinstance(row, dict):
+            continue
+        tid, champion = row.get("id"), row.get("champion")
+        for name in row.get("players") or []:
+            if isinstance(name, str) and name:
+                counts.setdefault(name, 0)
+        if not tid or tid in seen or not row.get("finished") or not champion:
+            continue
+        seen.add(str(tid))
+        champ_str = str(champion)
+        counts[champ_str] = counts.get(champ_str, 0) + 1
+        runner = row.get("runner_up")
+        if isinstance(runner, str) and runner and runner != champ_str:
+            counts.setdefault(runner, 0)
+            runners[runner] = runners.get(runner, 0) + 1
+    return {
+        "completed": len(seen),
+        "players": [
+            {"name": name, "wins": wins, "runners_up": runners.get(name, 0)}
+            for name, wins in sorted(counts.items(), key=lambda item: (-item[1], -runners.get(item[0], 0), item[0].casefold()))
+        ],
+    }
 
 
 def is_wav(data: bytes) -> bool:
@@ -324,6 +359,29 @@ class Store:
         for key in VOLATILE:
             obj.pop(key, None)
         scrub_public(obj)
+        existing_tw = obj.get("tournament_wins")
+        if not (isinstance(existing_tw, dict) and existing_tw):
+            with self.lock:
+                archive_rows = list(self.archive.values())
+            if obj.get("finished") and not obj.get("abandoned"):
+                ko = obj.get("knockout") if isinstance(obj.get("knockout"), dict) else {}
+                champ = ko.get("champion") or obj.get("champion") or obj.get("winner") or ""
+                runner = ko.get("runner_up") or obj.get("runner_up") or ""
+                if not runner:
+                    standings = obj.get("standings")
+                    if isinstance(standings, list) and len(standings) >= 2 and isinstance(standings[1], dict):
+                        cand = standings[1].get("name")
+                        if isinstance(cand, str) and cand and cand != champ:
+                            runner = cand
+                if isinstance(champ, str) and champ:
+                    archive_rows.append({
+                        "id": obj.get("id"),
+                        "finished": True,
+                        "champion": champ,
+                        "runner_up": runner if isinstance(runner, str) else "",
+                        "players": [p["name"] for p in (obj.get("players") or []) if isinstance(p, dict) and p.get("name")],
+                    })
+            obj["tournament_wins"] = _tournament_wins(archive_rows, obj.get("players") or [])
         body = scrub_body(json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
         self._set_state(body, self.clock(), age)
         return {"ok": True, "id": obj.get("id"), "updated_epoch_ms": obj.get("updated_epoch_ms"), "bytes": len(body)}

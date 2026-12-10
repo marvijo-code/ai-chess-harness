@@ -551,7 +551,9 @@ body:not(.stream) .topbracket:not([hidden]) { display: block; }
 .lb-r { display: grid; grid-template-columns: 20px minmax(0, 1fr) 30px 46px; gap: 4px; align-items: center; padding: 3px 4px; border-radius: 6px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .lb-r.lb-head { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; padding-top: 0; padding-bottom: 1px; }
 .lb-k { color: var(--muted); text-align: center; font-size: 11.5px; }
-.lb-n { min-width: 0; overflow-wrap: anywhere; line-height: 1.2; font-weight: 600; }
+.lb-n { display: flex; flex-direction: column; gap: 1px; min-width: 0; overflow-wrap: anywhere; line-height: 1.2; font-weight: 600; }
+.lb-name-row { display: block; min-width: 0; }
+.lb-n .ladder-line { font-size: 10.5px; line-height: 1.2; }
 .lb-n .sd { display: inline-block; font-size: 10px; color: #ffd479; border: 1px solid rgba(245, 185, 66, .5); border-radius: 4px; padding: 0 3px; margin-left: 4px; font-weight: 700; line-height: 1.3; white-space: nowrap; }
 .lb-n .cr { display: inline-block; width: 13px; height: 12px; margin-left: 4px; vertical-align: -1px; }
 .lb-p { text-align: right; font-weight: 700; }
@@ -1560,6 +1562,12 @@ function ladderTag(name, game) { const d = ladderDepth(name, game); return d ? `
 function ladderLine(name) {
   const lad = data.ladder, p = lad && lad.players ? lad.players[name] : null;
   if (!p) return "";
+  const sg = Number(p.series_games || lad.series_games || 0);
+  if (sg > 0 && p.score !== undefined && p.score !== null) {
+    const num = Number(p.score);
+    const scoreStr = Number.isFinite(num) ? (Number.isInteger(num) ? String(num) : String(num).replace(/\.0+$/, "")) : String(p.score);
+    return `<span class="ladder-line" title="Stockfish plays this AI at depth ${esc(p.depth)}; score ${esc(scoreStr)}/${esc(sg)} in current ${esc(sg)}-game series (over ${esc(sg / 2)}/${esc(sg)} raises depth by 1)">v SF depth ${esc(p.depth)} \u00b7 ${esc(scoreStr)}/${esc(sg)} vs SF</span>`;
+  }
   const need = lad.wins_to_step || 2;
   return `<span class="ladder-line" title="Stockfish plays this AI at depth ${esc(p.depth)}; ${need} wins without a loss raise it by 1">v SF depth ${esc(p.depth)}, ${esc(p.streak || 0)} of ${esc(need)} wins</span>`;
 }
@@ -2722,8 +2730,9 @@ function leaderboardHtml(game) {
     const d = Math.round(r.elo_delta || 0);
     const seed = seeds[r.name] ? `<span class="sd" title="Knockout seed ${seeds[r.name]}">S${seeds[r.name]}</span>` : "";
     const crown = k && k.champion === r.name ? crownSvg("cr", "lb" + i) : "";
+    const ll = ladderLine(r.name);
     html += `<div class="lb-r ${side ? "me" : ""} ${size && i < size ? "zone" : ""}"${side ? ` title="Playing ${side === "w" ? "White" : "Black"} in this game"` : ""}>`
-      + `<span class="lb-k">${r.rank || i + 1}</span><span class="lb-n">${side ? `<span class="dot ${side}"></span>` : ""}${pn(r.name)}${ladderTag(r.name)}${seed}${crown}</span>`
+      + `<span class="lb-k">${r.rank || i + 1}</span><span class="lb-n"><span class="lb-name-row">${side ? `<span class="dot ${side}"></span>` : ""}${pn(r.name)}${ladderTag(r.name)}${seed}${crown}</span>${ll}</span>`
       + `<span class="lb-p">${esc(r.points ?? 0)}</span><span class="lb-e">${r.elo ? Math.round(r.elo) : ""}<i class="${d > 0 ? "up" : d < 0 ? "down" : ""}">${d ? (d > 0 ? "+" : "") + d : ""}</i></span></div>`;
     if (size && i === size - 1 && rows.length > size) html += `<div class="lb-cut">&uarr; knockout zone</div>`;
   });
@@ -4913,15 +4922,25 @@ _memory_cache: dict = {"at": 0.0, "key": None, "payload": None}
 def tournament_summary(state: dict) -> dict:
     """The small public row for the "Earlier tournaments" list."""
     ko = state.get("knockout") if isinstance(state.get("knockout"), dict) else {}
-    champion = ko.get("champion") or state.get("winner") or ""
+    champion = ko.get("champion") or state.get("champion") or state.get("winner") or ""
+    champion_str = champion if isinstance(champion, str) else ""
+    runner_up = ko.get("runner_up") if isinstance(ko.get("runner_up"), str) and ko.get("runner_up") else ""
+    if not runner_up and isinstance(state.get("runner_up"), str) and state.get("runner_up"):
+        runner_up = state.get("runner_up")
+    if not runner_up and bool(state.get("finished")) and not bool(state.get("abandoned")):
+        standings = state.get("standings")
+        if isinstance(standings, list) and len(standings) >= 2 and isinstance(standings[1], dict):
+            cand = standings[1].get("name")
+            if isinstance(cand, str) and cand and cand != champion_str:
+                runner_up = cand
     games = state.get("games") if isinstance(state.get("games"), dict) else {}
     return {
         "id": state.get("id"),
         "number": state.get("number"),
         "title": str(state.get("title") or ""),
         "finished": bool(state.get("finished")),
-        "champion": champion if isinstance(champion, str) else "",
-        "runner_up": ko.get("runner_up") if isinstance(ko.get("runner_up"), str) else "",
+        "champion": champion_str,
+        "runner_up": runner_up,
         "players": [p["name"] for p in state.get("players") or [] if isinstance(p, dict) and p.get("name")],
         "games": sum(1 for g in games.values() if isinstance(g, dict) and g.get("status") != "live" and g.get("moves")),
         "rounds": len(state.get("rounds") or []),

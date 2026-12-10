@@ -843,6 +843,79 @@ class PerModelLadderPageTest(unittest.TestCase):
         self.assertIn("depth 6", tag)
         self.assertEqual(line, "")
 
+    def test_series_score_over_3_ladder_line(self):
+        ladder = {
+            "player": "Stockfish 19",
+            "start_depth": 1,
+            "wins_to_step": 2,
+            "series_games": 3,
+            "players": {
+                "uci_carlsen_mind v0.9": {"depth": 2, "score": 1.5, "games": 2, "series_games": 3, "streak": 1},
+                "uci_natural_theory": {"depth": 1, "score": 1.0, "games": 1, "series_games": 3, "streak": 1},
+                "Playbook-chess": {"depth": 1, "score": 0.0, "games": 0, "series_games": 3, "streak": 0},
+            },
+        }
+        out = self.run_js(
+            ladder,
+            'console.log([ladderLine("uci_carlsen_mind v0.9"), ladderLine("uci_natural_theory"), '
+            'ladderLine("Playbook-chess"), ladderLine("Stockfish 19")].join("|"));',
+        )
+        c_line, t_line, p_line, sf_line = out.split("|")
+        self.assertIn("v SF depth 2 \u00b7 1.5/3 vs SF", c_line)
+        self.assertIn("score 1.5/3 in current 3-game series", c_line)
+        self.assertIn("v SF depth 1 \u00b7 1/3 vs SF", t_line)
+        self.assertIn("v SF depth 1 \u00b7 0/3 vs SF", p_line)
+        self.assertEqual(sf_line, "")
+
+    def test_focus_leaderboard_includes_ladder_line(self):
+        page = viewer.PAGE
+        lad_src = page[page.index("// Stockfish ladder: the player keeps one name"):page.index("function renderAgents()")]
+        lb_src = page[page.index("function leaderboardHtml(game)"):page.index("// ---- auto-focus: which board")]
+        state = {
+            "standings": [
+                {"rank": 1, "name": "uci_carlsen_mind v0.9", "points": 2.5, "elo": 1525, "elo_delta": 25},
+                {"rank": 2, "name": "Stockfish 19", "points": 1.5, "elo": 1495, "elo_delta": -5},
+            ],
+            "ladder": {
+                "player": "Stockfish 19",
+                "start_depth": 1,
+                "wins_to_step": 2,
+                "series_games": 3,
+                "players": {
+                    "uci_carlsen_mind v0.9": {"depth": 3, "score": 1.5, "games": 2, "series_games": 3, "streak": 1},
+                },
+            },
+        }
+        script = (
+            "const esc = s => String(s);\n"
+            "const pn = n => `<span class=\"pn-wrap\">${n}</span>`;\n"
+            "const fmtInfo = () => null;\n"
+            "const ko = () => null;\n"
+            "const crownSvg = () => '';\n"
+            f"let data = {json.dumps(state)};\n"
+            + lad_src
+            + "\n"
+            + lb_src
+            + "\nconsole.log(leaderboardHtml({white: 'uci_carlsen_mind v0.9', black: 'Stockfish 19'}));"
+        )
+        html = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+        self.assertIn('class="lb-name-row"', html)
+        self.assertIn('class="ladder-line"', html)
+        self.assertIn("v SF depth 3 \u00b7 1.5/3 vs SF", html)
+
+    def test_round_robin_tournament_summary_runner_up_fallback(self):
+        row = viewer.tournament_summary({
+            "id": "rr-1",
+            "finished": True,
+            "winner": "uci_carlsen_mind v0.9",
+            "standings": [
+                {"name": "uci_carlsen_mind v0.9", "points": 5.0},
+                {"name": "uci_natural_theory", "points": 3.5},
+            ],
+        })
+        self.assertEqual(row["champion"], "uci_carlsen_mind v0.9")
+        self.assertEqual(row["runner_up"], "uci_natural_theory")
+
 
 class StateClassClashTest(unittest.TestCase):
     """2026-10-16: the Commentary chip's "click to start" state and the hosted "Connecting" banner used the class
