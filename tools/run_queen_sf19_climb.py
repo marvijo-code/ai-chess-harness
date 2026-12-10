@@ -17,11 +17,13 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import gzip
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -70,6 +72,38 @@ DEFAULT_START_DEPTH = 4
 DEFAULT_TARGET_DEPTH = 12
 DEFAULT_RUNG_GAMES = 3
 DEFAULT_MAX_PLIES = 300
+DEFAULT_DISCONNECT_RETRIES = 4
+DEFAULT_DISCONNECT_RETRY_WAIT = 15.0
+
+_HTTP_DISCONNECT_RE = re.compile(
+    r"\b(?:http|status|error)\s*(?:code\s*)?(?:502|503|504)\b",
+    re.IGNORECASE,
+)
+_DISCONNECT_TEXT_MARKERS = (
+    "getaddrinfo",
+    "connectionrefused",
+    "connection refused",
+    "connectionreset",
+    "connection reset",
+    "remotedisconnected",
+    "remote end closed",
+    "connectionerror",
+    "timeouterror",
+    "timed out",
+    "trycloudflare",
+    "ngrok",
+    "name or service not known",
+    "failed to establish",
+    "bad gateway",
+    "service unavailable",
+    "gateway timeout",
+    "temporary failure in name resolution",
+    "queen stream ended without done event",
+    "winerror 10054",
+    "winerror 10060",
+    "winerror 10061",
+    "winerror 11001",
+)
 
 _TOKEN_FILE_ARG_RE = re.compile(r"--token-file\s+(?:\"([^\"]+)\"|'([^']+)'|(\S+))")
 _ENV_TOKEN_RE = re.compile(
@@ -638,6 +672,100 @@ def _handle_flag(
     return result, f"{mover_name} lost on time"
 
 
+def _is_backend_disconnect_error(exc: Exception) -> bool:
+    """Return True when exc (or its cause/context chain) indicates a Colab/tunnel/network disconnect."""
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        obj_id = id(cur)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+
+        if isinstance(cur, urllib.error.HTTPError):
+            if int(getattr(cur, "code", 0) or 0) in (502, 503, 504):
+                return True
+        elif isinstance(
+            cur,
+            (
+                urllib.error.URLError,
+                socket.gaierror,
+                ConnectionError,
+                TimeoutError,
+                http.client.RemoteDisconnected,
+            ),
+        ):
+            return True
+
+        reason_obj = getattr(cur, "reason", None)
+        if isinstance(reason_obj, BaseException) and id(reason_obj) not in seen:
+            stack.append(reason_obj)
+
+        for linked in (getattr(cur, "__cause__", None), getattr(cur, "__context__", None)):
+            if isinstance(linked, BaseException) and id(linked) not in seen:
+                stack.append(linked)
+
+        text = f"{type(cur).__name__}: {cur}".lower()
+        if any(marker in text for marker in _DISCONNECT_TEXT_MARKERS):
+            return True
+        if _HTTP_DISCONNECT_RE.search(text):
+            return True
+    return False
+
+
+def _probe_queen_health(
+    url: str,
+    timeout_s: float = 8.0,
+    token: str | None = None,
+) -> tuple[bool, str]:
+    """Probe `<url>/health` on the Queen HTTP server without proxy interference."""
+    base = str(url or "").strip().rstrip("/")
+    if not base:
+        return False, "empty Queen URL"
+    headers = {"User-Agent": "chess-harness-codex/1.0"}
+    if token:
+        headers["X-Queen-Token"] = token
+    req = urllib.request.Request(f"{base}/health", headers=headers, method="GET")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=max(1.0, float(timeout_s))) as resp:
+            body = resp.read().decode("utf-8", errors="replace").strip()[:160]
+            if 200 <= resp.status < 300:
+                return True, sanitize_no_dashes(body or "ok")
+            return False, sanitize_no_dashes(f"HTTP {resp.status}: {body}")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace").strip()[:160] if exc.fp else str(exc)
+        return False, sanitize_no_dashes(f"HTTP {exc.code}: {detail}")
+    except Exception as exc:
+        return False, sanitize_no_dashes(f"{type(exc).__name__}: {exc}")
+
+
+def _sleep_interruptible(seconds: float) -> None:
+    """Sleep in short slices so Ctrl+C / SIGTERM exits promptly."""
+    remaining = max(0.0, float(seconds))
+    deadline = time.monotonic() + remaining
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(0.25, left))
+
+
+def _reset_sf_after_eval_error(sf: UciClient, sf_path: str) -> UciClient:
+    """Stop or restart Stockfish after an eval-bar timeout so late bestmove lines never desync play."""
+    try:
+        sf.send("stop")
+        sf._read_until("bestmove", timeout=2.0)
+        return sf
+    except Exception:
+        try:
+            sf.close()
+        except Exception:
+            pass
+        return UciClient([sf_path], SF_NAME, is_sf=True)
+
+
 def _refresh_queen_player(
     *,
     explicit_url: str | None,
@@ -690,11 +818,12 @@ def _build_archive_summary(
     losses: int,
     gate: str,
 ) -> dict[str, Any]:
-    return {
+    summary = {
         "id": state["id"],
         "number": state["number"],
         "title": state["title"],
         "finished": bool(state.get("finished")),
+        "abandoned": bool(state.get("abandoned")),
         "champion": state.get("champion"),
         "players": [p["name"] for p in state["players"]],
         "games": len(state["games"]),
@@ -709,6 +838,9 @@ def _build_archive_summary(
         "updated_at": state["updated_at"],
         "updated_epoch_ms": state["updated_epoch_ms"],
     }
+    if state.get("stop_reason"):
+        summary["stop_reason"] = state["stop_reason"]
+    return summary
 
 
 def run_rung(
@@ -781,6 +913,9 @@ def run_rung(
         "annotation_engine": SF_NAME,
         "commentary": False,
         "finished": False,
+        "abandoned": False,
+        "stop_reason": None,
+        "backend_status": None,
         "winner": None,
         "champion": None,
         "live_url": f"https://marvijo.com/ai-chess?id={slug}",
@@ -845,9 +980,22 @@ def run_rung(
 
             sf.new_game()
             eval_depth = max(0, int(args.eval_depth))
-            cp0, mate0, best0, pv0, d0 = _evaluate_position_sf(
-                sf, chess.Board(), min(eval_depth, depth) if eval_depth else 0
-            )
+            try:
+                cp0, mate0, best0, pv0, d0 = _evaluate_position_sf(
+                    sf, chess.Board(), min(eval_depth, depth) if eval_depth else 0
+                )
+            except Exception as eval_exc:
+                append_climb_log(
+                    out_dir,
+                    "sf_eval_warning",
+                    depth=depth,
+                    attempt=attempt,
+                    game_id=gid,
+                    ply=0,
+                    error=f"{type(eval_exc).__name__}: {eval_exc}",
+                )
+                sf = _reset_sf_after_eval_error(sf, sf_path)
+                cp0, mate0, best0, pv0, d0 = None, None, "", "", eval_depth
             state["eval_track"][gid] = {
                 "depth": d0 or eval_depth,
                 "cp": [cp0 if cp0 is not None else 20],
@@ -910,6 +1058,44 @@ def run_rung(
                     break
 
                 if is_queen_turn:
+                    disconnect_retries = max(
+                        0, int(getattr(args, "disconnect_retries", DEFAULT_DISCONNECT_RETRIES))
+                    )
+                    disconnect_retry_wait = max(
+                        0.0,
+                        float(getattr(args, "disconnect_retry_wait", DEFAULT_DISCONNECT_RETRY_WAIT)),
+                    )
+                    thinking_header = f"{QUEEN_NAME} analyzing ply {ply}...\n"
+                    thinking_buf = thinking_header
+                    last_push_ts = 0.0
+                    last_push_len = 0
+
+                    def _on_delta(delta: str) -> None:
+                        nonlocal thinking_buf, last_push_ts, last_push_len
+                        thinking_buf += delta
+                        if relay is None:
+                            return
+                        now_m = time.monotonic()
+                        if (now_m - last_push_ts >= 0.35) or (len(thinking_buf) - last_push_len >= 160):
+                            relay.push_thinking(slug, gid, ply, thinking_buf)
+                            last_push_ts = now_m
+                            last_push_len = len(thinking_buf)
+
+                    def _push_thinking_header() -> None:
+                        nonlocal thinking_buf, last_push_ts, last_push_len
+                        thinking_buf = thinking_header
+                        if relay is not None:
+                            relay.push_thinking(slug, gid, ply, thinking_buf)
+                            last_push_ts = time.monotonic()
+                            last_push_len = len(thinking_buf)
+
+                    decision: MoveDecision | None = None
+                    last_err: Exception | None = None
+                    disconnect_exc: Exception | None = None
+                    used_tries = 1
+                    max_attempts = max(1, int(args.queen_retries))
+                    active_elapsed_ms = 0
+
                     try:
                         prev_url = queen_player.queen_url if queen_player is not None else None
                         effective_timeout = min(
@@ -933,151 +1119,358 @@ def run_rung(
                                 url=queen_player.queen_url,
                             )
                     except Exception as exc:
-                        counters[QUEEN_NAME]["forfeits"] += 1
-                        game_dict["thinking"] = None
-                        game_dict["result"] = "0-1" if side_str == "white" else "1-0"
-                        game_dict["termination"] = sanitize_no_dashes(
-                            f"{QUEEN_NAME} endpoint error: {exc}"
-                        )
-                        break
-
-                    turn_start = time.monotonic()
-                    turn_since_epoch_ms = int(time.time() * 1000)
-                    turn_deadline = turn_start + (clocks[side_str] / 1000.0)
-                    game_dict["thinking"] = {
-                        "side": side_str,
-                        "since_epoch_ms": turn_since_epoch_ms,
-                    }
-                    _save_rung_state(state_path, state, counters)
-                    if relay is not None:
-                        relay.push_state(state, retries=1)
-
-                    thinking_header = f"{QUEEN_NAME} analyzing ply {ply}...\n"
-                    thinking_buf = thinking_header
-                    last_push_ts = 0.0
-                    last_push_len = 0
-                    cancel_event = threading.Event()
-
-                    if relay is not None:
-                        relay.push_thinking(slug, gid, ply, thinking_buf)
-                        last_push_ts = time.monotonic()
-                        last_push_len = len(thinking_buf)
-
-                    def _on_delta(delta: str) -> None:
-                        nonlocal thinking_buf, last_push_ts, last_push_len
-                        if cancel_event.is_set() or time.monotonic() >= turn_deadline:
-                            return
-                        thinking_buf += delta
-                        if relay is None or cancel_event.is_set() or time.monotonic() >= turn_deadline:
-                            return
-                        now_m = time.monotonic()
-                        if (now_m - last_push_ts >= 0.35) or (len(thinking_buf) - last_push_len >= 160):
-                            relay.push_thinking(slug, gid, ply, thinking_buf)
-                            last_push_ts = now_m
-                            last_push_len = len(thinking_buf)
-
-                    decision: MoveDecision | None = None
-                    last_err: Exception | None = None
-                    used_tries = 1
-                    flagged_during_think = False
-                    max_attempts = max(1, int(args.queen_retries))
-                    for attempt_idx in range(1, max_attempts + 1):
-                        used_tries = attempt_idx
-                        remaining_s = turn_deadline - time.monotonic()
-                        if remaining_s <= 0:
-                            flagged_during_think = True
+                        if _is_backend_disconnect_error(exc):
+                            disconnect_exc = exc
+                        else:
+                            counters[QUEEN_NAME]["forfeits"] += 1
+                            game_dict["thinking"] = None
+                            game_dict["result"] = "0-1" if side_str == "white" else "1-0"
+                            game_dict["termination"] = sanitize_no_dashes(
+                                f"{QUEEN_NAME} endpoint error: {exc}"
+                            )
                             break
-                        attempt_deadline = min(
-                            turn_deadline,
-                            time.monotonic() + float(args.queen_timeout),
-                        )
-                        queen_player.timeout_seconds = max(0.05, attempt_deadline - time.monotonic())
-                        active_player = queen_player
-                        board_snapshot = board.copy(stack=False)
-                        fen_hist_snapshot = list(fen_history)
-                        attempt_out: dict[str, Any] = {}
 
-                        def _run_queen_attempt() -> None:
+                    flagged_during_think = False
+                    if disconnect_exc is None and queen_player is not None:
+                        turn_start = time.monotonic()
+                        turn_since_epoch_ms = int(time.time() * 1000)
+                        turn_deadline = turn_start + (clocks[side_str] / 1000.0)
+                        game_dict["thinking"] = {
+                            "side": side_str,
+                            "since_epoch_ms": turn_since_epoch_ms,
+                        }
+                        _save_rung_state(state_path, state, counters)
+                        if relay is not None:
+                            relay.push_state(state, retries=1)
+
+                        cancel_event = threading.Event()
+                        _push_thinking_header()
+
+                        def _on_delta_guarded(delta: str) -> None:
+                            if cancel_event.is_set() or time.monotonic() >= turn_deadline:
+                                return
+                            _on_delta(delta)
+
+                        for attempt_idx in range(1, max_attempts + 1):
+                            used_tries = attempt_idx
+                            remaining_s = turn_deadline - time.monotonic()
+                            if remaining_s <= 0:
+                                flagged_during_think = True
+                                break
+                            attempt_deadline = min(
+                                turn_deadline,
+                                time.monotonic() + float(args.queen_timeout),
+                            )
+                            queen_player.timeout_seconds = max(0.05, attempt_deadline - time.monotonic())
+                            active_player = queen_player
+                            board_snapshot = board.copy(stack=False)
+                            fen_hist_snapshot = list(fen_history)
+                            attempt_out: dict[str, Any] = {}
+                            call_start = time.monotonic()
+
+                            def _run_queen_attempt() -> None:
+                                try:
+                                    cand = active_player.choose_move(
+                                        board_snapshot,
+                                        game_id=f"{slug}-{gid}",
+                                        ply=ply,
+                                        fen_history=fen_hist_snapshot,
+                                        game_idx=total_games,
+                                        record_dataset=True,
+                                        on_thinking_delta=_on_delta_guarded,
+                                        deadline_monotonic=attempt_deadline,
+                                    )
+                                    if cand.move not in board_snapshot.legal_moves or cand.uci != cand.move.uci():
+                                        raise ReasoningLLMError(f"Queen returned non-legal move {cand.uci!r}")
+                                    attempt_out["decision"] = cand
+                                except Exception as exc:
+                                    attempt_out["error"] = exc
+
+                            worker = threading.Thread(
+                                target=_run_queen_attempt,
+                                name=f"queen-move-p{ply}-a{attempt_idx}",
+                                daemon=True,
+                            )
+                            worker.start()
+                            while worker.is_alive():
+                                rem_clock_s = turn_deadline - time.monotonic()
+                                if rem_clock_s <= 0:
+                                    cancel_event.set()
+                                    flagged_during_think = True
+                                    break
+                                worker.join(timeout=min(0.15, rem_clock_s))
+
+                            if flagged_during_think:
+                                active_elapsed_ms = clocks[side_str]
+                                break
+
+                            if "decision" in attempt_out:
+                                active_elapsed_ms += max(1, int((time.monotonic() - call_start) * 1000))
+                                decision = attempt_out["decision"]
+                                break
+
+                            exc = attempt_out.get("error")
+                            if isinstance(exc, QueenTimeoutError):
+                                last_err = exc
+                                if time.monotonic() >= turn_deadline:
+                                    flagged_during_think = True
+                                    active_elapsed_ms = clocks[side_str]
+                                    break
+                                if _is_backend_disconnect_error(exc):
+                                    disconnect_exc = exc
+                                    break
+                                active_elapsed_ms += max(1, int((time.monotonic() - call_start) * 1000))
+                                counters[QUEEN_NAME]["invalid_attempts"] += 1
+                                if attempt_idx < max_attempts:
+                                    try:
+                                        queen_player = _refresh_queen_player(
+                                            explicit_url=args.queen_url,
+                                            endpoint_file=args.endpoint_file,
+                                            queen_token_file=args.queen_token_file,
+                                            timeout_s=max(0.05, turn_deadline - time.monotonic()),
+                                            max_tokens=args.queen_max_tokens,
+                                            fast_stop=args.queen_fast_stop,
+                                            dataset_path=out_dir / "games.jsonl",
+                                            current_player=queen_player,
+                                        )
+                                    except Exception as ref_exc:
+                                        if _is_backend_disconnect_error(ref_exc):
+                                            disconnect_exc = ref_exc
+                                            break
+                                        last_err = ref_exc
+                                        break
+                            elif isinstance(exc, ReasoningLLMError):
+                                if _is_backend_disconnect_error(exc):
+                                    disconnect_exc = exc
+                                    break
+                                active_elapsed_ms += max(1, int((time.monotonic() - call_start) * 1000))
+                                last_err = exc
+                                counters[QUEEN_NAME]["invalid_attempts"] += 1
+                                if "random_legal_fallback" in str(exc) or time.monotonic() >= turn_deadline:
+                                    break
+                                if attempt_idx < max_attempts:
+                                    try:
+                                        queen_player = _refresh_queen_player(
+                                            explicit_url=args.queen_url,
+                                            endpoint_file=args.endpoint_file,
+                                            queen_token_file=args.queen_token_file,
+                                            timeout_s=max(0.05, turn_deadline - time.monotonic()),
+                                            max_tokens=args.queen_max_tokens,
+                                            fast_stop=args.queen_fast_stop,
+                                            dataset_path=out_dir / "games.jsonl",
+                                            current_player=queen_player,
+                                        )
+                                    except Exception as ref_exc:
+                                        if _is_backend_disconnect_error(ref_exc):
+                                            disconnect_exc = ref_exc
+                                            break
+                                        last_err = ref_exc
+                                        break
+                            else:
+                                err_obj = exc if isinstance(exc, Exception) else RuntimeError("Queen attempt failed")
+                                if _is_backend_disconnect_error(err_obj):
+                                    disconnect_exc = err_obj
+                                    break
+                                active_elapsed_ms += max(1, int((time.monotonic() - call_start) * 1000))
+                                last_err = err_obj
+                                counters[QUEEN_NAME]["invalid_attempts"] += 1
+                                break
+
+                        cancel_event.set()
+
+                    if decision is None and disconnect_exc is not None:
+                        game_dict["thinking"] = None
+                        reconnected = False
+                        last_disconnect_err: Exception = disconnect_exc
+                        for retry_idx in range(1, disconnect_retries + 1):
+                            err_summary = sanitize_no_dashes(
+                                f"{type(last_disconnect_err).__name__}: {last_disconnect_err}"
+                            )[:220]
+                            now_ms = int(time.time() * 1000)
+                            state["backend_status"] = {
+                                "state": "retrying",
+                                "player": QUEEN_NAME,
+                                "reason": err_summary,
+                                "attempt": retry_idx,
+                                "max_attempts": disconnect_retries,
+                                "next_retry_epoch_ms": int((time.time() + disconnect_retry_wait) * 1000),
+                                "updated_epoch_ms": now_ms,
+                            }
+                            _save_rung_state(state_path, state, counters)
+                            if relay is not None:
+                                relay.push_state(state, retries=2)
+                            append_climb_log(
+                                out_dir,
+                                "queen_backend_retry",
+                                depth=depth,
+                                attempt=attempt,
+                                game_id=gid,
+                                ply=ply,
+                                retry=retry_idx,
+                                max_retries=disconnect_retries,
+                                wait_s=disconnect_retry_wait,
+                                reason=err_summary,
+                            )
+                            _sleep_interruptible(disconnect_retry_wait)
+
                             try:
-                                cand = active_player.choose_move(
-                                    board_snapshot,
+                                prev_url = queen_player.queen_url if queen_player is not None else None
+                                remaining_ms = max(1000, clocks[side_str] - active_elapsed_ms)
+                                effective_timeout = min(
+                                    float(args.queen_timeout),
+                                    max(2.0, remaining_ms / 1000.0 + 1.5),
+                                )
+                                queen_player = _refresh_queen_player(
+                                    explicit_url=args.queen_url,
+                                    endpoint_file=args.endpoint_file,
+                                    queen_token_file=args.queen_token_file,
+                                    timeout_s=effective_timeout,
+                                    max_tokens=args.queen_max_tokens,
+                                    fast_stop=args.queen_fast_stop,
+                                    dataset_path=out_dir / "games.jsonl",
+                                    current_player=queen_player,
+                                )
+                                if prev_url and queen_player.queen_url != prev_url:
+                                    append_climb_log(
+                                        out_dir,
+                                        "queen_endpoint_updated",
+                                        url=queen_player.queen_url,
+                                    )
+                            except Exception as ref_exc:
+                                last_disconnect_err = ref_exc
+                                continue
+
+                            healthy, health_msg = _probe_queen_health(
+                                queen_player.queen_url,
+                                timeout_s=8.0,
+                                token=queen_player._token,
+                            )
+                            if not healthy:
+                                last_disconnect_err = RuntimeError(
+                                    f"Queen health check failed: {health_msg}"
+                                )
+                                continue
+
+                            state["backend_status"] = None
+                            game_dict["thinking"] = {
+                                "side": side_str,
+                                "since_epoch_ms": int(time.time() * 1000),
+                            }
+                            _save_rung_state(state_path, state, counters)
+                            if relay is not None:
+                                relay.push_state(state, retries=2)
+                            append_climb_log(
+                                out_dir,
+                                "queen_backend_reconnected",
+                                depth=depth,
+                                attempt=attempt,
+                                game_id=gid,
+                                ply=ply,
+                                retry=retry_idx,
+                                url=queen_player.queen_url,
+                            )
+                            _push_thinking_header()
+                            call_start = time.monotonic()
+                            retry_rem_s = max(0.05, (clocks[side_str] - active_elapsed_ms) / 1000.0)
+                            retry_deadline = call_start + min(float(args.queen_timeout), retry_rem_s)
+                            try:
+                                cand = queen_player.choose_move(
+                                    board,
                                     game_id=f"{slug}-{gid}",
                                     ply=ply,
-                                    fen_history=fen_hist_snapshot,
+                                    fen_history=list(fen_history),
                                     game_idx=total_games,
                                     record_dataset=True,
                                     on_thinking_delta=_on_delta,
-                                    deadline_monotonic=attempt_deadline,
+                                    deadline_monotonic=retry_deadline,
                                 )
-                                if cand.move not in board_snapshot.legal_moves or cand.uci != cand.move.uci():
+                                if cand.move not in board.legal_moves or cand.uci != cand.move.uci():
                                     raise ReasoningLLMError(f"Queen returned non-legal move {cand.uci!r}")
-                                attempt_out["decision"] = cand
-                            except Exception as exc:
-                                attempt_out["error"] = exc
-
-                        worker = threading.Thread(
-                            target=_run_queen_attempt,
-                            name=f"queen-move-p{ply}-a{attempt_idx}",
-                            daemon=True,
-                        )
-                        worker.start()
-                        while worker.is_alive():
-                            rem_clock_s = turn_deadline - time.monotonic()
-                            if rem_clock_s <= 0:
-                                cancel_event.set()
-                                flagged_during_think = True
+                                active_elapsed_ms += max(1, int((time.monotonic() - call_start) * 1000))
+                                decision = cand
+                                reconnected = True
                                 break
-                            worker.join(timeout=min(0.15, rem_clock_s))
-
-                        if flagged_during_think:
-                            break
-
-                        if "decision" in attempt_out:
-                            decision = attempt_out["decision"]
-                            break
-
-                        exc = attempt_out.get("error")
-                        if isinstance(exc, QueenTimeoutError):
-                            last_err = exc
-                            if time.monotonic() >= turn_deadline:
-                                flagged_during_think = True
+                            except Exception as retry_exc:
+                                if _is_backend_disconnect_error(retry_exc):
+                                    game_dict["thinking"] = None
+                                    last_disconnect_err = retry_exc
+                                    continue
+                                active_elapsed_ms += max(1, int((time.monotonic() - call_start) * 1000))
+                                last_err = retry_exc
+                                counters[QUEEN_NAME]["invalid_attempts"] += 1
+                                reconnected = True
                                 break
-                            counters[QUEEN_NAME]["invalid_attempts"] += 1
-                            if attempt_idx < max_attempts:
-                                queen_player = _refresh_queen_player(
-                                    explicit_url=args.queen_url,
-                                    endpoint_file=args.endpoint_file,
-                                    queen_token_file=args.queen_token_file,
-                                    timeout_s=max(0.05, turn_deadline - time.monotonic()),
-                                    max_tokens=args.queen_max_tokens,
-                                    fast_stop=args.queen_fast_stop,
-                                    dataset_path=out_dir / "games.jsonl",
-                                    current_player=queen_player,
-                                )
-                        elif isinstance(exc, ReasoningLLMError):
-                            last_err = exc
-                            counters[QUEEN_NAME]["invalid_attempts"] += 1
-                            if "random_legal_fallback" in str(exc) or time.monotonic() >= turn_deadline:
-                                break
-                            if attempt_idx < max_attempts:
-                                queen_player = _refresh_queen_player(
-                                    explicit_url=args.queen_url,
-                                    endpoint_file=args.endpoint_file,
-                                    queen_token_file=args.queen_token_file,
-                                    timeout_s=max(0.05, turn_deadline - time.monotonic()),
-                                    max_tokens=args.queen_max_tokens,
-                                    fast_stop=args.queen_fast_stop,
-                                    dataset_path=out_dir / "games.jsonl",
-                                    current_player=queen_player,
-                                )
-                        else:
-                            last_err = exc if isinstance(exc, Exception) else RuntimeError("Queen attempt failed")
-                            counters[QUEEN_NAME]["invalid_attempts"] += 1
-                            break
 
-                    cancel_event.set()
-                    elapsed_ms = max(1, int((time.monotonic() - turn_start) * 1000))
-                    if flagged_during_think or time.monotonic() >= turn_deadline or elapsed_ms >= clocks[side_str]:
+                        if not reconnected:
+                            err_summary = sanitize_no_dashes(
+                                f"{type(last_disconnect_err).__name__}: {last_disconnect_err}"
+                            )[:220]
+                            game_dict["thinking"] = None
+                            game_dict["status"] = "aborted"
+                            game_dict["result"] = "*"
+                            game_dict["termination"] = sanitize_no_dashes(
+                                f"Stopped - {QUEEN_NAME} Colab disconnected after {disconnect_retries} retries ({err_summary})"
+                            )
+                            game_dict["end"] = iso_now()
+                            if state["rounds"]:
+                                state["rounds"][-1]["status"] = "aborted"
+                            state["finished"] = True
+                            state["abandoned"] = True
+                            state["stop_reason"] = sanitize_no_dashes(
+                                f"{QUEEN_NAME} Colab disconnected after {disconnect_retries} retries: {err_summary}"
+                            )
+                            state["backend_status"] = {
+                                "state": "stopped",
+                                "player": QUEEN_NAME,
+                                "reason": err_summary,
+                                "attempt": disconnect_retries,
+                                "max_attempts": disconnect_retries,
+                                "updated_epoch_ms": int(time.time() * 1000),
+                            }
+                            _save_rung_state(state_path, state, counters)
+                            stopped_summary = _build_archive_summary(
+                                state,
+                                depth=depth,
+                                attempt=attempt,
+                                wins=wins,
+                                draws=draws,
+                                losses=losses,
+                                gate="STOPPED_DISCONNECTED",
+                            )
+                            if relay is not None:
+                                relay.push_state(state, retries=2)
+                                relay.push_archive(stopped_summary, state, retries=3)
+                            match_pgn_path = matches_dir / f"{slug}.pgn"
+                            if pgn_chunks:
+                                _atomic_write_text(match_pgn_path, "\n\n".join(pgn_chunks) + "\n")
+                            append_climb_log(
+                                out_dir,
+                                "tournament_stopped_backend_disconnected",
+                                depth=depth,
+                                attempt=attempt,
+                                game_id=gid,
+                                ply=ply,
+                                retries=disconnect_retries,
+                                reason=err_summary,
+                                slug=slug,
+                            )
+                            return {
+                                "slug": slug,
+                                "depth": depth,
+                                "attempt": attempt,
+                                "wins": wins,
+                                "draws": draws,
+                                "losses": losses,
+                                "score": wins + 0.5 * draws,
+                                "gate": "STOPPED_DISCONNECTED",
+                                "total_games": total_games,
+                                "state_path": str(state_path),
+                                "pgn_path": str(match_pgn_path),
+                                "stop_reason": state["stop_reason"],
+                            }
+
+                    elapsed_ms = max(1, active_elapsed_ms)
+                    if flagged_during_think or elapsed_ms >= clocks[side_str]:
                         clocks[side_str] = 0
                         game_dict["clocks"] = dict(clocks)
                         game_dict["thinking"] = None
@@ -1110,9 +1503,28 @@ def run_rung(
                     moves_uci.append(decision.uci)
 
                     post_depth = min(eval_depth, max(4, depth)) if eval_depth > 0 else 0
-                    white_cp, white_mate, best_san, pv_san, used_depth = _evaluate_position_sf(
-                        sf, board, post_depth
-                    )
+                    try:
+                        white_cp, white_mate, best_san, pv_san, used_depth = _evaluate_position_sf(
+                            sf, board, post_depth
+                        )
+                    except Exception as eval_exc:
+                        append_climb_log(
+                            out_dir,
+                            "sf_eval_warning",
+                            depth=depth,
+                            attempt=attempt,
+                            game_id=gid,
+                            ply=ply,
+                            error=f"{type(eval_exc).__name__}: {eval_exc}",
+                        )
+                        sf = _reset_sf_after_eval_error(sf, sf_path)
+                        white_cp, white_mate, best_san, pv_san, used_depth = (
+                            None,
+                            None,
+                            "",
+                            "",
+                            post_depth,
+                        )
                     move_entry: dict[str, Any] = {
                         "ply": ply,
                         "side": side_str,
@@ -1385,6 +1797,50 @@ def run_rung(
             "state_path": str(state_path),
             "pgn_path": str(match_pgn_path),
         }
+    except BaseException as exc:
+        if not state.get("finished"):
+            try:
+                stop_reason = sanitize_no_dashes(
+                    f"Runner stopped unexpectedly: {type(exc).__name__}: {exc}"
+                )
+                now_iso = iso_now()
+                for g in state.get("games", {}).values():
+                    if isinstance(g, dict) and g.get("status") in ("live", "running", "pending"):
+                        g["thinking"] = None
+                        g["status"] = "aborted"
+                        if not g.get("result"):
+                            g["result"] = "*"
+                        if not g.get("termination"):
+                            g["termination"] = stop_reason
+                        if not g.get("end"):
+                            g["end"] = now_iso
+                for rnd in state.get("rounds", []):
+                    if isinstance(rnd, dict) and rnd.get("status") in ("live", "running", "playing"):
+                        rnd["status"] = "aborted"
+                state["finished"] = True
+                state["abandoned"] = True
+                state["stop_reason"] = stop_reason
+                if not isinstance(state.get("backend_status"), dict) or state["backend_status"].get("state") != "stopped":
+                    state["backend_status"] = {
+                        "state": "stopped",
+                        "player": QUEEN_NAME,
+                        "reason": stop_reason,
+                        "updated_epoch_ms": int(time.time() * 1000),
+                    }
+                _save_rung_state(state_path, state, counters)
+                if relay is not None:
+                    relay.push_state(state, retries=2)
+                append_climb_log(
+                    out_dir,
+                    "rung_aborted_unexpected",
+                    depth=depth,
+                    attempt=attempt,
+                    slug=slug,
+                    error=stop_reason,
+                )
+            except Exception:
+                pass
+        raise
     finally:
         sf.close()
 
@@ -1423,6 +1879,17 @@ def run_climb(args: argparse.Namespace) -> int:
     pid_file = claim_runner_pid(out_dir)
 
     relay: RelayClient | None = None
+    prev_sigterm: Any = None
+    sigterm_installed = False
+    if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
+        def _on_sigterm(_signum: int, _frame: Any) -> None:
+            raise SystemExit("SIGTERM received")
+
+        try:
+            prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+            sigterm_installed = True
+        except (ValueError, OSError):
+            sigterm_installed = False
     try:
         sf_path = resolve_sf_path(args.sf_path)
         if not args.no_relay and (args.relay_url or "").strip():
@@ -1471,6 +1938,13 @@ def run_climb(args: argparse.Namespace) -> int:
             climb_state["total_games"] = summary["total_games"]
             climb_state.setdefault("history", []).append(summary)
 
+            if summary["gate"] == "STOPPED_DISCONNECTED":
+                climb_state["updated_at"] = iso_now()
+                atomic_write_json(climb_state_path, climb_state)
+                if args.dry_run_rung:
+                    print(json.dumps(summary, indent=2))
+                return 4
+
             if summary["gate"] == "PASSED":
                 climb_state.setdefault("steps", []).append(
                     {
@@ -1506,6 +1980,11 @@ def run_climb(args: argparse.Namespace) -> int:
         append_climb_log(out_dir, "climb_completed", target_depth=args.target_depth)
         return 0
     finally:
+        if sigterm_installed and hasattr(signal, "SIGTERM"):
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except (ValueError, OSError):
+                pass
         if relay is not None:
             relay.close()
         try:
@@ -1556,6 +2035,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=2,
         help="Bounded attempts per Queen move on transient HTTP/stream errors.",
     )
+    parser.add_argument(
+        "--disconnect-retries",
+        type=int,
+        default=DEFAULT_DISCONNECT_RETRIES,
+        help="Bounded reconnect attempts when Queen Colab backend disconnects (default 4).",
+    )
+    parser.add_argument(
+        "--disconnect-retry-wait",
+        type=float,
+        default=DEFAULT_DISCONNECT_RETRY_WAIT,
+        help="Seconds to wait between Queen backend reconnect attempts (default 15.0).",
+    )
     parser.add_argument("--sf-path", default=None, help="Path to Stockfish 19 binary.")
     parser.add_argument(
         "--eval-depth",
@@ -1585,6 +2076,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--rung-games must be >= 1")
     if args.start_depth < 1 or args.target_depth < args.start_depth:
         parser.error("--target-depth must be >= --start-depth >= 1")
+    if args.disconnect_retries < 0:
+        parser.error("--disconnect-retries must be >= 0")
+    if args.disconnect_retry_wait < 0:
+        parser.error("--disconnect-retry-wait must be >= 0")
     return run_climb(args)
 
 
