@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+from operator import mul
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,12 @@ import chess
 ENGINE_DIR = Path(__file__).resolve().parent
 STATS_PATH = ENGINE_DIR / "principles_stats.json"
 VERSION_PATH = ENGINE_DIR / "VERSION"
+
+# Soft cap on total non-material positional + MLP contribution (centipawns).
+# Guarantees Carlsen positional terms can NEVER override losing a minor piece,
+# rook, queen, or mate, and enables mathematically exact lazy eval cutoffs in
+# quiescence search.
+POS_CLAMP_CP: float = 220.0
 
 FEATURE_META: list[tuple[str, str, str, float, float, float]] = [
     # (name, bracket, label, default_mg, default_eg, scale)
@@ -77,7 +84,7 @@ TIEBREAKER_NAMES: list[str] = [
 ]
 NUM_TIEBREAKERS: int = len(TIEBREAKER_NAMES)
 
-# Default tie-breaker weights seeded directly from Batch 1 + Batch 3 mined preference z-scores
+# Default tie-breaker weights seeded directly from mined Carlsen preference z-scores
 DEFAULT_TIEBREAKER_WEIGHTS: dict[str, float] = {
     "castle_now_vs_delay_castle": 10.5,
     "knight_dev_vs_bishop_dev": 5.0,
@@ -89,7 +96,20 @@ DEFAULT_TIEBREAKER_WEIGHTS: dict[str, float] = {
     "accept_pawn_flaw_for_activity": 2.5,
 }
 
-# Precomputed bitmasks for fast pure-Python feature extraction
+# Precomputed bitmasks and direct python-chess attack table bindings for fast pure-Python eval
+_BB_SQ = chess.BB_SQUARES
+_BB_ALL = chess.BB_ALL
+_NOT_FILE_A = ~chess.BB_FILE_A & _BB_ALL
+_NOT_FILE_H = ~chess.BB_FILE_H & _BB_ALL
+_BB_KNIGHT_ATK = chess.BB_KNIGHT_ATTACKS
+_BB_KING_ATK = chess.BB_KING_ATTACKS
+_BB_DIAG_MASKS = chess.BB_DIAG_MASKS
+_BB_DIAG_ATK = chess.BB_DIAG_ATTACKS
+_BB_FILE_MASKS = chess.BB_FILE_MASKS
+_BB_FILE_ATK = chess.BB_FILE_ATTACKS
+_BB_RANK_MASKS = chess.BB_RANK_MASKS
+_BB_RANK_ATK = chess.BB_RANK_ATTACKS
+
 _EXTENDED_CENTER_MASK = 0
 for _sq in (
     chess.C3, chess.D3, chess.E3, chess.F3,
@@ -97,32 +117,73 @@ for _sq in (
     chess.C5, chess.D5, chess.E5, chess.F5,
     chess.C6, chess.D6, chess.E6, chess.F6,
 ):
-    _EXTENDED_CENTER_MASK |= chess.BB_SQUARES[_sq]
+    _EXTENDED_CENTER_MASK |= _BB_SQ[_sq]
 
 _CENTRAL_FILES_MASK = chess.BB_FILE_C | chess.BB_FILE_D | chess.BB_FILE_E | chess.BB_FILE_F
 _FLANK_FILES_MASK = chess.BB_FILE_A | chess.BB_FILE_B | chess.BB_FILE_G | chess.BB_FILE_H
 _WHITE_CLAMP_RANKS = chess.BB_RANK_4 | chess.BB_RANK_5 | chess.BB_RANK_6
 _BLACK_CLAMP_RANKS = chess.BB_RANK_5 | chess.BB_RANK_4 | chess.BB_RANK_3
-_WHITE_LUFT_MASK = chess.BB_SQUARES[chess.A3] | chess.BB_SQUARES[chess.H3] | chess.BB_SQUARES[chess.G3]
-_BLACK_LUFT_MASK = chess.BB_SQUARES[chess.A6] | chess.BB_SQUARES[chess.H6] | chess.BB_SQUARES[chess.G6]
-_WHITE_CORNER_KINGS = chess.BB_SQUARES[chess.G1] | chess.BB_SQUARES[chess.H1] | chess.BB_SQUARES[chess.B1]
-_BLACK_CORNER_KINGS = chess.BB_SQUARES[chess.G8] | chess.BB_SQUARES[chess.H8] | chess.BB_SQUARES[chess.B8]
+_WHITE_CENTRAL_CLAMP = _CENTRAL_FILES_MASK & _WHITE_CLAMP_RANKS
+_BLACK_CENTRAL_CLAMP = _CENTRAL_FILES_MASK & _BLACK_CLAMP_RANKS
+_WHITE_EXT_CLAMP = _EXTENDED_CENTER_MASK & _WHITE_CLAMP_RANKS
+_BLACK_EXT_CLAMP = _EXTENDED_CENTER_MASK & _BLACK_CLAMP_RANKS
+_WHITE_FLANK_CLAMP = _FLANK_FILES_MASK & _WHITE_CLAMP_RANKS
+_BLACK_FLANK_CLAMP = _FLANK_FILES_MASK & _BLACK_CLAMP_RANKS
+_WHITE_LUFT_MASK = _BB_SQ[chess.A3] | _BB_SQ[chess.H3] | _BB_SQ[chess.G3]
+_BLACK_LUFT_MASK = _BB_SQ[chess.A6] | _BB_SQ[chess.H6] | _BB_SQ[chess.G6]
+_WHITE_CORNER_KINGS = _BB_SQ[chess.G1] | _BB_SQ[chess.H1] | _BB_SQ[chess.B1]
+_BLACK_CORNER_KINGS = _BB_SQ[chess.G8] | _BB_SQ[chess.H8] | _BB_SQ[chess.B8]
 
-_FILE_MASKS = [
+_FILE_MASKS = (
     chess.BB_FILE_A, chess.BB_FILE_B, chess.BB_FILE_C, chess.BB_FILE_D,
     chess.BB_FILE_E, chess.BB_FILE_F, chess.BB_FILE_G, chess.BB_FILE_H,
-]
-_ADJ_FILE_MASKS = [
+)
+_ADJ_FILE_MASKS = tuple(
     (_FILE_MASKS[f - 1] if f > 0 else 0) | (_FILE_MASKS[f + 1] if f < 7 else 0)
     for f in range(8)
-]
-_KING_RING_MASKS = [chess.BB_KING_ATTACKS[sq] | chess.BB_SQUARES[sq] for sq in range(64)]
+)
+_KING_RING_MASKS = tuple(_BB_KING_ATK[sq] | _BB_SQ[sq] for sq in range(64))
+
+_WHITE_SHIELD_MASKS = [0] * 64
+_BLACK_SHIELD_MASKS = [0] * 64
 _KING_CENTRALITY = [0.0] * 64
+_KING_ACT_W = [0.0] * 64
+_KING_ACT_B = [0.0] * 64
+_SQ_COLOR = [0] * 64
 for _sq in range(64):
-    _f = chess.square_file(_sq)
-    _r = chess.square_rank(_sq)
+    _f = _sq & 7
+    _r = _sq >> 3
+    _SQ_COLOR[_sq] = (_f + _r) & 1
     _dist = min(abs(_f - cf) + abs(_r - cr) for cf, cr in ((3, 3), (4, 3), (3, 4), (4, 4)))
-    _KING_CENTRALITY[_sq] = 6.0 - float(_dist)
+    _cent = 6.0 - float(_dist)
+    _KING_CENTRALITY[_sq] = _cent
+    _KING_ACT_W[_sq] = _cent + 0.35 * _r
+    _KING_ACT_B[_sq] = _cent + 0.35 * (7 - _r)
+    if _r < 7:
+        _m = 0
+        for _df in (-1, 0, 1):
+            _nf = _f + _df
+            if 0 <= _nf <= 7:
+                _m |= _BB_SQ[((_r + 1) << 3) | _nf]
+        _WHITE_SHIELD_MASKS[_sq] = _m
+    if _r > 0:
+        _m = 0
+        for _df in (-1, 0, 1):
+            _nf = _f + _df
+            if 0 <= _nf <= 7:
+                _m |= _BB_SQ[((_r - 1) << 3) | _nf]
+        _BLACK_SHIELD_MASKS[_sq] = _m
+
+_WHITE_SHIELD_MASKS_T = tuple(_WHITE_SHIELD_MASKS)
+_BLACK_SHIELD_MASKS_T = tuple(_BLACK_SHIELD_MASKS)
+_KING_ACT_W_T = tuple(_KING_ACT_W)
+_KING_ACT_B_T = tuple(_KING_ACT_B)
+_SQ_COLOR_T = tuple(_SQ_COLOR)
+
+_WHITE_CASTLE_KS = chess.BB_H1
+_WHITE_CASTLE_QS = chess.BB_A1
+_BLACK_CASTLE_KS = chess.BB_H8
+_BLACK_CASTLE_QS = chess.BB_A8
 
 _PIECE_BASE_CP = {
     chess.PAWN: 100,
@@ -157,9 +218,9 @@ def seed_tiebreakers_from_stats(stats_path: Path = STATS_PATH) -> dict[str, floa
             continue
         pref = float(row.get("preference_rate", 50.0)) / 100.0
         z = float(row.get("z_score", 0.0))
-        # Smooth signed centipawn tie-breaker bounded in [-12, +12] cp
-        signed = (pref - 0.5) * 24.0 + max(-4.0, min(4.0, z * 0.45))
-        weights[key] = round(max(-12.0, min(12.0, signed)), 3)
+        # Smooth signed centipawn tie-breaker bounded in [-10, +10] cp
+        signed = (pref - 0.5) * 20.0 + max(-3.0, min(3.0, z * 0.25))
+        weights[key] = round(max(-10.0, min(10.0, signed)), 3)
     return weights
 
 
@@ -264,126 +325,344 @@ def compile_weights(weights: dict[str, Any]) -> dict[str, Any]:
     eg_map = weights.get("eg_weights") or {}
     tb_map = weights.get("tiebreaker_weights") or DEFAULT_TIEBREAKER_WEIGHTS
     compiled = dict(weights)
-    compiled["mg_vec"] = [float(mg_map.get(n, DEFAULT_MG_WEIGHTS[i])) for i, n in enumerate(FEATURE_NAMES)]
-    compiled["eg_vec"] = [float(eg_map.get(n, DEFAULT_EG_WEIGHTS[i])) for i, n in enumerate(FEATURE_NAMES)]
-    compiled["tb_vec"] = [float(tb_map.get(n, DEFAULT_TIEBREAKER_WEIGHTS[n])) for n in TIEBREAKER_NAMES]
+    mg_vec = tuple(float(mg_map.get(n, DEFAULT_MG_WEIGHTS[i])) for i, n in enumerate(FEATURE_NAMES))
+    eg_vec = tuple(float(eg_map.get(n, DEFAULT_EG_WEIGHTS[i])) for i, n in enumerate(FEATURE_NAMES))
+    compiled["mg_vec"] = mg_vec
+    compiled["eg_vec"] = eg_vec
+    compiled["tb_vec"] = tuple(float(tb_map.get(n, DEFAULT_TIEBREAKER_WEIGHTS[n])) for n in TIEBREAKER_NAMES)
+    mlp = weights.get("mlp")
+    if mlp and mlp.get("enabled"):
+        w1 = mlp["w1"]
+        inv_scales = [1.0 / s for s in FEATURE_SCALES]
+        compiled["mlp_fast"] = (
+            tuple(tuple(row[i] * inv_scales[i] for i in range(NUM_FEATURES)) for row in w1),
+            tuple(float(v) for v in mlp["b1"]),
+            tuple(float(v) for v in mlp["w2"]),
+            float(mlp.get("b2", 0.0)),
+            float(mlp.get("scale_cp", 24.0)),
+        )
+    else:
+        compiled["mlp_fast"] = None
     return compiled
 
 
 def game_phase(board: chess.Board) -> float:
     """Return endgame phase in [0.0 (opening/MG), 1.0 (pure endgame)]."""
     phase_points = (
-        chess.popcount(board.knights)
-        + chess.popcount(board.bishops)
-        + 2 * chess.popcount(board.rooks)
-        + 4 * chess.popcount(board.queens)
+        board.knights.bit_count()
+        + board.bishops.bit_count()
+        + 2 * board.rooks.bit_count()
+        + 4 * board.queens.bit_count()
     )
-    return max(0.0, min(1.0, 1.0 - phase_points / 24.0))
+    if phase_points >= 24:
+        return 0.0
+    return 1.0 - phase_points / 24.0
+
+
+def fast_material_cp(board: chess.Board, weights: dict[str, Any]) -> float:
+    """Return exact White-POV tapered material score (features 0..4) in centipawns."""
+    occ_w = board.occupied_co[chess.WHITE]
+    occ_b = board.occupied_co[chess.BLACK]
+    pawns = board.pawns
+    knights = board.knights
+    bishops = board.bishops
+    rooks = board.rooks
+    queens = board.queens
+
+    dp = (pawns & occ_w).bit_count() - (pawns & occ_b).bit_count()
+    wn = (knights & occ_w).bit_count()
+    bn = (knights & occ_b).bit_count()
+    wb = (bishops & occ_w).bit_count()
+    bb = (bishops & occ_b).bit_count()
+    wr = (rooks & occ_w).bit_count()
+    br = (rooks & occ_b).bit_count()
+    wq = (queens & occ_w).bit_count()
+    bq = (queens & occ_b).bit_count()
+
+    phase_points = wn + bn + wb + bb + 2 * (wr + br) + 4 * (wq + bq)
+    phase = 0.0 if phase_points >= 24 else (1.0 - phase_points / 24.0)
+    one_minus = 1.0 - phase
+
+    mg_w = weights["mg_vec"]
+    eg_w = weights["eg_vec"]
+    dn = wn - bn
+    db = wb - bb
+    dr = wr - br
+    dq = wq - bq
+    mg_mat = dp * mg_w[0] + dn * mg_w[1] + db * mg_w[2] + dr * mg_w[3] + dq * mg_w[4]
+    eg_mat = dp * eg_w[0] + dn * eg_w[1] + db * eg_w[2] + dr * eg_w[3] + dq * eg_w[4]
+    return one_minus * mg_mat + phase * eg_mat
+
+
+_PAWN_FLAW_CACHE: dict[int, int] = {}
 
 
 def _pawn_flaw_score(pawns_mask: int) -> int:
-    doubled = 0
-    isolated = 0
+    if not pawns_mask:
+        return 0
+    cached = _PAWN_FLAW_CACHE.get(pawns_mask)
+    if cached is not None:
+        return cached
+    flaws = 0
     for f in range(8):
         f_pawns = pawns_mask & _FILE_MASKS[f]
         if f_pawns:
-            c = chess.popcount(f_pawns)
+            c = f_pawns.bit_count()
             if c > 1:
-                doubled += c - 1
+                flaws += c - 1
             if not (pawns_mask & _ADJ_FILE_MASKS[f]):
-                isolated += c
-    return doubled + isolated
+                flaws += c
+    if len(_PAWN_FLAW_CACHE) > 32_768:
+        _PAWN_FLAW_CACHE.clear()
+    _PAWN_FLAW_CACHE[pawns_mask] = flaws
+    return flaws
 
 
-def _king_shield_count(board: chess.Board, color: chess.Color) -> int:
-    ksq = board.king(color)
-    if ksq is None:
-        return 0
-    kf = chess.square_file(ksq)
-    kr = chess.square_rank(ksq)
-    fwd = 1 if color == chess.WHITE else -1
-    nr = kr + fwd
-    if not (0 <= nr <= 7):
-        return 0
-    pawns = board.pieces_mask(chess.PAWN, color)
-    shield = 0
-    for df in (-1, 0, 1):
-        nf = kf + df
-        if 0 <= nf <= 7 and (pawns & chess.BB_SQUARES[chess.square(nf, nr)]):
-            shield += 1
-    return shield
+def _fast_both_sides_attacks(
+    occ: int,
+    occ_w: int,
+    occ_b: int,
+    wp_bb: int,
+    bp_bb: int,
+    wn_bb: int,
+    bn_bb: int,
+    wb_bb: int,
+    bb_bb: int,
+    wr_bb: int,
+    br_bb: int,
+    wq_bb: int,
+    bq_bb: int,
+    w_king_sq: int | None,
+    b_king_sq: int | None,
+) -> tuple[int, int, int, int, int, int, int, int, float, float]:
+    """Single-pass bitboard computation of both sides' attack summaries and rook coordination.
 
+    Returns:
+        (w_mob, w_tens, w_over, w_kring, b_mob, b_tens, b_over, b_kring, w_rcoord, b_rcoord)
+    """
+    diag_masks = _BB_DIAG_MASKS
+    diag_atk = _BB_DIAG_ATK
+    file_masks = _BB_FILE_MASKS
+    file_atk = _BB_FILE_ATK
+    rank_masks = _BB_RANK_MASKS
+    rank_atk = _BB_RANK_ATK
+    knight_atk = _BB_KNIGHT_ATK
 
-def _rook_coordination_score(board: chess.Board, color: chess.Color) -> float:
-    own_pawns = board.pieces_mask(chess.PAWN, color)
-    opp_pawns = board.pieces_mask(chess.PAWN, not color)
-    rooks = board.pieces_mask(chess.ROOK, color)
-    seventh = 6 if color == chess.WHITE else 1
-    score = 0.0
-    for sq in chess.scan_forward(rooks):
-        f = chess.square_file(sq)
-        r = chess.square_rank(sq)
-        fm = _FILE_MASKS[f]
-        if not (own_pawns & fm):
-            score += 1.0 if (opp_pawns & fm) else 1.8
-        if r == seventh:
-            score += 1.4
-    # Connected rooks bonus
-    if chess.popcount(rooks) >= 2:
-        r_sqs = list(chess.scan_forward(rooks))
-        if board.attacks_mask(r_sqs[0]) & chess.BB_SQUARES[r_sqs[1]]:
-            score += 0.8
-    return score
+    w_king_mask = _BB_SQ[w_king_sq] if w_king_sq is not None else 0
+    b_king_mask = _BB_SQ[b_king_sq] if b_king_sq is not None else 0
+    w_ring = _KING_RING_MASKS[w_king_sq] if w_king_sq is not None else 0
+    b_ring = _KING_RING_MASKS[b_king_sq] if b_king_sq is not None else 0
+    w_non_king = occ_w & ~w_king_mask
+    b_non_king = occ_b & ~b_king_mask
+
+    not_occ_w = ~occ_w
+    not_occ_b = ~occ_b
+    b_rooks_queens = br_bb | bq_bb
+    w_rooks_queens = wr_bb | wq_bb
+    b_non_pawns = b_non_king & ~bp_bb
+    w_non_pawns = w_non_king & ~wp_bb
+
+    # --- White attacks ---
+    w_pawn_atk = (((wp_bb & _NOT_FILE_A) << 7) | ((wp_bb & _NOT_FILE_H) << 9)) & _BB_ALL
+    w_all_atk = w_pawn_atk | (_BB_KING_ATK[w_king_sq] if w_king_sq is not None else 0)
+    w_attacked_enemy = w_pawn_atk & b_non_king
+    w_lesser = w_pawn_atk & b_non_pawns
+    # Pawn ring hits (at most 2 pawns hit a given square, bit_count is close and fast)
+    w_kring = (w_pawn_atk & b_ring).bit_count()
+    w_mob = 0
+
+    bb = wn_bb
+    while bb:
+        lsb = bb & -bb
+        sq = lsb.bit_length() - 1
+        bb ^= lsb
+        atk = knight_atk[sq]
+        w_all_atk |= atk
+        w_mob += (atk & not_occ_w).bit_count()
+        if atk & b_ring:
+            w_kring += (atk & b_ring).bit_count()
+        hits = atk & b_non_king
+        if hits:
+            w_attacked_enemy |= hits
+            w_lesser |= hits & b_rooks_queens
+
+    bb = wb_bb
+    while bb:
+        lsb = bb & -bb
+        sq = lsb.bit_length() - 1
+        bb ^= lsb
+        atk = diag_atk[sq][diag_masks[sq] & occ]
+        w_all_atk |= atk
+        w_mob += (atk & not_occ_w).bit_count()
+        if atk & b_ring:
+            w_kring += (atk & b_ring).bit_count()
+        hits = atk & b_non_king
+        if hits:
+            w_attacked_enemy |= hits
+            w_lesser |= hits & b_rooks_queens
+
+    w_rcoord = 0.0
+    w_rook_atks = 0
+    w_rook_cnt = 0
+    bb = wr_bb
+    while bb:
+        lsb = bb & -bb
+        sq = lsb.bit_length() - 1
+        bb ^= lsb
+        w_rook_cnt += 1
+        atk = file_atk[sq][file_masks[sq] & occ] | rank_atk[sq][rank_masks[sq] & occ]
+        w_all_atk |= atk
+        w_rook_atks |= atk
+        w_mob += (atk & not_occ_w).bit_count()
+        if atk & b_ring:
+            w_kring += (atk & b_ring).bit_count()
+        hits = atk & b_non_king
+        if hits:
+            w_attacked_enemy |= hits
+            w_lesser |= hits & bq_bb
+        fm = _FILE_MASKS[sq & 7]
+        if not (wp_bb & fm):
+            w_rcoord += 1.0 if (bp_bb & fm) else 1.8
+        if (sq >> 3) == 6:
+            w_rcoord += 1.4
+    if w_rook_cnt >= 2 and (w_rook_atks & wr_bb):
+        w_rcoord += 0.8
+
+    bb = wq_bb
+    while bb:
+        lsb = bb & -bb
+        sq = lsb.bit_length() - 1
+        bb ^= lsb
+        atk = (
+            diag_atk[sq][diag_masks[sq] & occ]
+            | file_atk[sq][file_masks[sq] & occ]
+            | rank_atk[sq][rank_masks[sq] & occ]
+        )
+        w_all_atk |= atk
+        w_mob += (atk & not_occ_w).bit_count()
+        if atk & b_ring:
+            w_kring += (atk & b_ring).bit_count()
+        hits = atk & b_non_king
+        if hits:
+            w_attacked_enemy |= hits
+
+    # --- Black attacks ---
+    b_pawn_atk = ((bp_bb & _NOT_FILE_H) >> 7) | ((bp_bb & _NOT_FILE_A) >> 9)
+    b_all_atk = b_pawn_atk | (_BB_KING_ATK[b_king_sq] if b_king_sq is not None else 0)
+    b_attacked_enemy = b_pawn_atk & w_non_king
+    b_lesser = b_pawn_atk & w_non_pawns
+    b_kring = (b_pawn_atk & w_ring).bit_count()
+    b_mob = 0
+
+    bb = bn_bb
+    while bb:
+        lsb = bb & -bb
+        sq = lsb.bit_length() - 1
+        bb ^= lsb
+        atk = knight_atk[sq]
+        b_all_atk |= atk
+        b_mob += (atk & not_occ_b).bit_count()
+        if atk & w_ring:
+            b_kring += (atk & w_ring).bit_count()
+        hits = atk & w_non_king
+        if hits:
+            b_attacked_enemy |= hits
+            b_lesser |= hits & w_rooks_queens
+
+    bb = bb_bb
+    while bb:
+        lsb = bb & -bb
+        sq = lsb.bit_length() - 1
+        bb ^= lsb
+        atk = diag_atk[sq][diag_masks[sq] & occ]
+        b_all_atk |= atk
+        b_mob += (atk & not_occ_b).bit_count()
+        if atk & w_ring:
+            b_kring += (atk & w_ring).bit_count()
+        hits = atk & w_non_king
+        if hits:
+            b_attacked_enemy |= hits
+            b_lesser |= hits & w_rooks_queens
+
+    b_rcoord = 0.0
+    b_rook_atks = 0
+    b_rook_cnt = 0
+    bb = br_bb
+    while bb:
+        lsb = bb & -bb
+        sq = lsb.bit_length() - 1
+        bb ^= lsb
+        b_rook_cnt += 1
+        atk = file_atk[sq][file_masks[sq] & occ] | rank_atk[sq][rank_masks[sq] & occ]
+        b_all_atk |= atk
+        b_rook_atks |= atk
+        b_mob += (atk & not_occ_b).bit_count()
+        if atk & w_ring:
+            b_kring += (atk & w_ring).bit_count()
+        hits = atk & w_non_king
+        if hits:
+            b_attacked_enemy |= hits
+            b_lesser |= hits & wq_bb
+        fm = _FILE_MASKS[sq & 7]
+        if not (bp_bb & fm):
+            b_rcoord += 1.0 if (wp_bb & fm) else 1.8
+        if (sq >> 3) == 1:
+            b_rcoord += 1.4
+    if b_rook_cnt >= 2 and (b_rook_atks & br_bb):
+        b_rcoord += 0.8
+
+    bb = bq_bb
+    while bb:
+        lsb = bb & -bb
+        sq = lsb.bit_length() - 1
+        bb ^= lsb
+        atk = (
+            diag_atk[sq][diag_masks[sq] & occ]
+            | file_atk[sq][file_masks[sq] & occ]
+            | rank_atk[sq][rank_masks[sq] & occ]
+        )
+        b_all_atk |= atk
+        b_mob += (atk & not_occ_b).bit_count()
+        if atk & w_ring:
+            b_kring += (atk & w_ring).bit_count()
+        hits = atk & w_non_king
+        if hits:
+            b_attacked_enemy |= hits
+
+    w_tens = w_attacked_enemy.bit_count()
+    b_tens = b_attacked_enemy.bit_count()
+    # Multi-threat overload: targets attacked by lesser piece OR undefended by opponent
+    w_over = (w_lesser | (w_attacked_enemy & ~b_all_atk)).bit_count()
+    b_over = (b_lesser | (b_attacked_enemy & ~w_all_atk)).bit_count()
+
+    return (
+        w_mob, w_tens, w_over, w_kring,
+        b_mob, b_tens, b_over, b_kring,
+        w_rcoord, b_rcoord,
+    )
 
 
 def _side_attack_summary(board: chess.Board, color: chess.Color) -> tuple[int, int, int, int]:
-    """Return (attack_mobility, tension_hits, overload_targets, enemy_king_ring_hits)."""
-    enemy = not color
-    enemy_occ = board.occupied_co[enemy]
-    enemy_king_sq = board.king(enemy)
-    enemy_ring = _KING_RING_MASKS[enemy_king_sq] if enemy_king_sq is not None else 0
-    enemy_non_king = enemy_occ & ~(chess.BB_SQUARES[enemy_king_sq] if enemy_king_sq is not None else 0)
-    own_occ = board.occupied_co[color]
-
-    mobility = 0
-    attacked_enemy_mask = 0
-    ring_hits = 0
-    lesser_attack_mask = 0
-
-    for pt in (chess.PAWN, chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN):
-        pieces = board.pieces_mask(pt, color)
-        while pieces:
-            lsb = pieces & -pieces
-            sq = lsb.bit_length() - 1
-            pieces ^= lsb
-            atk = board.attacks_mask(sq)
-            if pt != chess.PAWN:
-                mobility += chess.popcount(atk & ~own_occ)
-            if atk & enemy_ring:
-                ring_hits += chess.popcount(atk & enemy_ring)
-            hits = atk & enemy_non_king
-            if hits:
-                attacked_enemy_mask |= hits
-                if pt == chess.PAWN:
-                    lesser_attack_mask |= hits & ~board.pieces_mask(chess.PAWN, enemy)
-                elif pt in (chess.KNIGHT, chess.BISHOP):
-                    lesser_attack_mask |= hits & (board.pieces_mask(chess.ROOK, enemy) | board.pieces_mask(chess.QUEEN, enemy))
-                elif pt == chess.ROOK:
-                    lesser_attack_mask |= hits & board.pieces_mask(chess.QUEEN, enemy)
-
-    tension_hits = chess.popcount(attacked_enemy_mask)
-
-    # Multi-threat overload: count enemy targets attacked by lesser piece or undefended
-    overload_targets = 0
-    scan = attacked_enemy_mask
-    while scan:
-        lsb = scan & -scan
-        sq = lsb.bit_length() - 1
-        scan ^= lsb
-        if (lesser_attack_mask & lsb) or not board.is_attacked_by(enemy, sq):
-            overload_targets += 1
-
-    return mobility, tension_hits, overload_targets, ring_hits
+    """Compatibility helper returning (mobility, tension_hits, overload_targets, king_ring_hits)."""
+    occ_w = board.occupied_co[chess.WHITE]
+    occ_b = board.occupied_co[chess.BLACK]
+    pawns = board.pawns
+    knights = board.knights
+    bishops = board.bishops
+    rooks = board.rooks
+    queens = board.queens
+    res = _fast_both_sides_attacks(
+        board.occupied, occ_w, occ_b,
+        pawns & occ_w, pawns & occ_b,
+        knights & occ_w, knights & occ_b,
+        bishops & occ_w, bishops & occ_b,
+        rooks & occ_w, rooks & occ_b,
+        queens & occ_w, queens & occ_b,
+        board.king(chess.WHITE), board.king(chess.BLACK),
+    )
+    if color == chess.WHITE:
+        return res[0], res[1], res[2], res[3]
+    return res[4], res[5], res[6], res[7]
 
 
 def extract_features(
@@ -399,17 +678,42 @@ def extract_features(
     practical board complexity (tension, imbalance, king anxiety, multi-threats)
     in favor of the side with more remaining clock.
     """
-    phase = game_phase(board)
-    wp = chess.popcount(board.pieces_mask(chess.PAWN, chess.WHITE))
-    bp = chess.popcount(board.pieces_mask(chess.PAWN, chess.BLACK))
-    wn = chess.popcount(board.pieces_mask(chess.KNIGHT, chess.WHITE))
-    bn = chess.popcount(board.pieces_mask(chess.KNIGHT, chess.BLACK))
-    wb = chess.popcount(board.pieces_mask(chess.BISHOP, chess.WHITE))
-    bb = chess.popcount(board.pieces_mask(chess.BISHOP, chess.BLACK))
-    wr = chess.popcount(board.pieces_mask(chess.ROOK, chess.WHITE))
-    br = chess.popcount(board.pieces_mask(chess.ROOK, chess.BLACK))
-    wq = chess.popcount(board.pieces_mask(chess.QUEEN, chess.WHITE))
-    bq = chess.popcount(board.pieces_mask(chess.QUEEN, chess.BLACK))
+    occ = board.occupied
+    occ_w = board.occupied_co[chess.WHITE]
+    occ_b = board.occupied_co[chess.BLACK]
+    pawns = board.pawns
+    knights = board.knights
+    bishops = board.bishops
+    rooks = board.rooks
+    queens = board.queens
+    kings = board.kings
+
+    wp_bb = pawns & occ_w
+    bp_bb = pawns & occ_b
+    wn_bb = knights & occ_w
+    bn_bb = knights & occ_b
+    wb_bb = bishops & occ_w
+    bb_bb = bishops & occ_b
+    wr_bb = rooks & occ_w
+    br_bb = rooks & occ_b
+    wq_bb = queens & occ_w
+    bq_bb = queens & occ_b
+    wk_bb = kings & occ_w
+    bk_bb = kings & occ_b
+
+    wp = wp_bb.bit_count()
+    bp = bp_bb.bit_count()
+    wn = wn_bb.bit_count()
+    bn = bn_bb.bit_count()
+    wb = wb_bb.bit_count()
+    bb = bb_bb.bit_count()
+    wr = wr_bb.bit_count()
+    br = br_bb.bit_count()
+    wq = wq_bb.bit_count()
+    bq = bq_bb.bit_count()
+
+    phase_points = wn + bn + wb + bb + 2 * (wr + br) + 4 * (wq + bq)
+    phase = 0.0 if phase_points >= 24 else (1.0 - phase_points / 24.0)
 
     mat_diff_cp = (
         100 * (wp - bp)
@@ -420,56 +724,59 @@ def extract_features(
     )
 
     # 5-6: Queen trade simplification vs Queen keep complexity
-    queens_off = 1.0 if (wq == 0 and bq == 0) else 0.0
-    queens_both = 1.0 if (wq > 0 and bq > 0) else 0.0
-    # When ahead by >= 70 cp, trading queens simplifies cleanly into Carlsen's technical conversion
     if mat_diff_cp >= 70:
-        f_q_trade_simp = queens_off * min(2.0, mat_diff_cp / 150.0)
+        f_q_trade_simp = (min(2.0, mat_diff_cp / 150.0) if (wq == 0 and bq == 0) else 0.0)
         f_q_keep_complex = 0.0
     elif mat_diff_cp <= -70:
-        f_q_trade_simp = -queens_off * min(2.0, (-mat_diff_cp) / 150.0)
+        f_q_trade_simp = (-min(2.0, (-mat_diff_cp) / 150.0) if (wq == 0 and bq == 0) else 0.0)
         f_q_keep_complex = 0.0
     else:
         f_q_trade_simp = 0.0
-        # Near-equal: keeping queens preserves winning complexity for side with initiative/turn
-        f_q_keep_complex = queens_both * (0.45 if board.turn == chess.WHITE else -0.45)
+        f_q_keep_complex = (0.45 if board.turn else -0.45) if (wq > 0 and bq > 0) else 0.0
 
     # 7: Prophylactic king/pawn nudge (middlegame shelter + luft / tucked king)
-    w_pawns_mask = board.pieces_mask(chess.PAWN, chess.WHITE)
-    b_pawns_mask = board.pieces_mask(chess.PAWN, chess.BLACK)
-    w_king_sq = board.king(chess.WHITE)
-    b_king_sq = board.king(chess.BLACK)
-    w_king_mask = chess.BB_SQUARES[w_king_sq] if w_king_sq is not None else 0
-    b_king_mask = chess.BB_SQUARES[b_king_sq] if b_king_sq is not None else 0
+    w_king_sq = (wk_bb.bit_length() - 1) if wk_bb else None
+    b_king_sq = (bk_bb.bit_length() - 1) if bk_bb else None
+    w_shield = (wp_bb & _WHITE_SHIELD_MASKS_T[w_king_sq]).bit_count() if w_king_sq is not None else 0
+    b_shield = (bp_bb & _BLACK_SHIELD_MASKS_T[b_king_sq]).bit_count() if b_king_sq is not None else 0
 
     w_proph = (
-        0.5 * _king_shield_count(board, chess.WHITE)
-        + (0.45 if (w_pawns_mask & _WHITE_LUFT_MASK) else 0.0)
-        + (0.55 if (w_king_mask & _WHITE_CORNER_KINGS) else 0.0)
+        0.5 * w_shield
+        + (0.45 if (wp_bb & _WHITE_LUFT_MASK) else 0.0)
+        + (0.55 if (wk_bb & _WHITE_CORNER_KINGS) else 0.0)
     )
     b_proph = (
-        0.5 * _king_shield_count(board, chess.BLACK)
-        + (0.45 if (b_pawns_mask & _BLACK_LUFT_MASK) else 0.0)
-        + (0.55 if (b_king_mask & _BLACK_CORNER_KINGS) else 0.0)
+        0.5 * b_shield
+        + (0.45 if (bp_bb & _BLACK_LUFT_MASK) else 0.0)
+        + (0.55 if (bk_bb & _BLACK_CORNER_KINGS) else 0.0)
     )
     f_proph = (w_proph - b_proph) * (1.0 - 0.7 * phase)
 
     # 8: Endgame king activation
-    w_k_act = (_KING_CENTRALITY[w_king_sq] + 0.35 * chess.square_rank(w_king_sq)) if w_king_sq is not None else 0.0
-    b_k_act = (_KING_CENTRALITY[b_king_sq] + 0.35 * (7 - chess.square_rank(b_king_sq))) if b_king_sq is not None else 0.0
+    w_k_act = _KING_ACT_W_T[w_king_sq] if w_king_sq is not None else 0.0
+    b_k_act = _KING_ACT_B_T[b_king_sq] if b_king_sq is not None else 0.0
     f_eg_king = (w_k_act - b_k_act) * (0.2 + 0.8 * phase)
 
+    # Single-pass attacks, mobility, tension, overload, king ring, and rook coordination
+    (
+        w_mob, w_tens, w_over, w_kring,
+        b_mob, b_tens, b_over, b_kring,
+        w_rcoord, b_rcoord,
+    ) = _fast_both_sides_attacks(
+        occ, occ_w, occ_b,
+        wp_bb, bp_bb, wn_bb, bn_bb, wb_bb, bb_bb, wr_bb, br_bb, wq_bb, bq_bb,
+        w_king_sq, b_king_sq,
+    )
+
     # 9: Piece coordination & regrouping
-    w_minors = board.pieces_mask(chess.KNIGHT, chess.WHITE) | board.pieces_mask(chess.BISHOP, chess.WHITE)
-    b_minors = board.pieces_mask(chess.KNIGHT, chess.BLACK) | board.pieces_mask(chess.BISHOP, chess.BLACK)
-    w_coord = _rook_coordination_score(board, chess.WHITE) + 0.65 * chess.popcount(w_minors & _EXTENDED_CENTER_MASK)
-    b_coord = _rook_coordination_score(board, chess.BLACK) + 0.65 * chess.popcount(b_minors & _EXTENDED_CENTER_MASK)
+    w_minors = wn_bb | wb_bb
+    b_minors = bn_bb | bb_bb
+    w_coord = w_rcoord + 0.65 * (w_minors & _EXTENDED_CENTER_MASK).bit_count()
+    b_coord = b_rcoord + 0.65 * (b_minors & _EXTENDED_CENTER_MASK).bit_count()
     f_coord = w_coord - b_coord
 
     # 10: Flank pawn probe (a/b/g/h pawns advanced to 4th-6th rank)
-    w_flank = chess.popcount(w_pawns_mask & _FLANK_FILES_MASK & _WHITE_CLAMP_RANKS)
-    b_flank = chess.popcount(b_pawns_mask & _FLANK_FILES_MASK & _BLACK_CLAMP_RANKS)
-    f_flank = float(w_flank - b_flank)
+    f_flank = float((wp_bb & _WHITE_FLANK_CLAMP).bit_count() - (bp_bb & _BLACK_FLANK_CLAMP).bit_count())
 
     # 11: Minor piece imbalance (bishop pair + asymmetric minor edge)
     w_bpair = 1.0 if wb >= 2 else 0.0
@@ -478,61 +785,45 @@ def extract_features(
     f_minor_imb = (w_bpair - b_bpair) + (asym_minor if (wb > bb) else (-asym_minor if bb > wb else 0.0))
 
     # 12: Opponent pawn structure micro-damage (enemy isolated + doubled minus own)
-    w_flaws = _pawn_flaw_score(w_pawns_mask)
-    b_flaws = _pawn_flaw_score(b_pawns_mask)
+    w_flaws = _pawn_flaw_score(wp_bb)
+    b_flaws = _pawn_flaw_score(bp_bb)
     f_pawn_dmg = float(b_flaws - w_flaws)
 
     # 13: Space gain / central clamp
-    w_space = (
-        chess.popcount(w_pawns_mask & _CENTRAL_FILES_MASK & _WHITE_CLAMP_RANKS)
-        + 0.7 * chess.popcount(w_minors & _EXTENDED_CENTER_MASK & _WHITE_CLAMP_RANKS)
-    )
-    b_space = (
-        chess.popcount(b_pawns_mask & _CENTRAL_FILES_MASK & _BLACK_CLAMP_RANKS)
-        + 0.7 * chess.popcount(b_minors & _EXTENDED_CENTER_MASK & _BLACK_CLAMP_RANKS)
-    )
+    w_space = (wp_bb & _WHITE_CENTRAL_CLAMP).bit_count() + 0.7 * (w_minors & _WHITE_EXT_CLAMP).bit_count()
+    b_space = (bp_bb & _BLACK_CENTRAL_CLAMP).bit_count() + 0.7 * (b_minors & _BLACK_EXT_CLAMP).bit_count()
     f_space = w_space - b_space
-
-    # Attack / mobility / tension / king anxiety summaries
-    w_mob, w_tens, w_over, w_kring = _side_attack_summary(board, chess.WHITE)
-    b_mob, b_tens, b_over, b_kring = _side_attack_summary(board, chess.BLACK)
 
     # 14: Move-order flexibility - keep tension (attacking tension maintained)
     f_keep_tens = float(w_tens - b_tens)
 
     # 15: Move-order flexibility - castling rights / early flexibility
-    w_castle_flex = (0.5 if board.has_kingside_castling_rights(chess.WHITE) else 0.0) + (
-        0.35 if board.has_queenside_castling_rights(chess.WHITE) else 0.0
-    )
-    b_castle_flex = (0.5 if board.has_kingside_castling_rights(chess.BLACK) else 0.0) + (
-        0.35 if board.has_queenside_castling_rights(chess.BLACK) else 0.0
-    )
+    cr = board.castling_rights
+    w_castle_flex = (0.5 if (cr & _WHITE_CASTLE_KS) else 0.0) + (0.35 if (cr & _WHITE_CASTLE_QS) else 0.0)
+    b_castle_flex = (0.5 if (cr & _BLACK_CASTLE_KS) else 0.0) + (0.35 if (cr & _BLACK_CASTLE_QS) else 0.0)
     f_delay_castle = (w_castle_flex - b_castle_flex) * (1.0 - phase)
 
     # Bracket B features (16..23)
-    # 16: Unresolved tension patience (total tension weighted toward side with better space/mobility)
+    # 16: Unresolved tension patience
     total_tension = float(w_tens + b_tens)
     pos_edge_sign = 1.0 if (w_mob + w_space >= b_mob + b_space) else -1.0
-    f_tension_patience = min(4.0, total_tension * 0.5) * pos_edge_sign
+    f_tension_patience = (4.0 if total_tension >= 8.0 else total_tension * 0.5) * pos_edge_sign
 
-    # 17: Quiet waiting impatience (positional squeeze when ahead in coordination/space with low material diff)
-    squeeze_edge = max(-3.0, min(3.0, 0.35 * (w_coord - b_coord) + 0.25 * (w_space - b_space)))
-    f_quiet_waiting = squeeze_edge if abs(mat_diff_cp) <= 180 else (0.3 * squeeze_edge)
+    # 17: Quiet waiting impatience
+    squeeze_raw = 0.35 * f_coord + 0.25 * f_space
+    squeeze_edge = -3.0 if squeeze_raw < -3.0 else (3.0 if squeeze_raw > 3.0 else squeeze_raw)
+    f_quiet_waiting = squeeze_edge if (-180 <= mat_diff_cp <= 180) else (0.3 * squeeze_edge)
 
-    # 18: Asymmetric imbalance complexity (material signature mismatch or opposite bishops)
-    asym_flag = 1.0 if (wq, wr, wb, wn) != (bq, br, bb, bn) else 0.0
+    # 18: Asymmetric imbalance complexity
+    asym_flag = 1.0 if (wq != bq or wr != br or wb != bb or wn != bn) else 0.0
     if not asym_flag and wb == 1 and bb == 1:
-        wsq = chess.lsb(board.pieces_mask(chess.BISHOP, chess.WHITE))
-        bsq = chess.lsb(board.pieces_mask(chess.BISHOP, chess.BLACK))
-        if ((chess.square_file(wsq) + chess.square_rank(wsq)) & 1) != (
-            (chess.square_file(bsq) + chess.square_rank(bsq)) & 1
-        ):
+        wsq = wb_bb.bit_length() - 1
+        bsq = bb_bb.bit_length() - 1
+        if _SQ_COLOR_T[wsq] != _SQ_COLOR_T[bsq]:
             asym_flag = 1.0
     f_asym_complex = asym_flag * (0.6 if (w_mob >= b_mob) else -0.6)
 
-    # 19: King safety anxiety (enemy king ring pressure amplified when enemy shield is weak and own queen is on)
-    w_shield = _king_shield_count(board, chess.WHITE)
-    b_shield = _king_shield_count(board, chess.BLACK)
+    # 19: King safety anxiety
     w_k_anxiety = float(w_kring) * (1.4 if (wq > 0 and b_shield <= 1) else (1.0 if wq > 0 else 0.35))
     b_k_anxiety = float(b_kring) * (1.4 if (bq > 0 and w_shield <= 1) else (1.0 if bq > 0 else 0.35))
     f_king_anxiety = w_k_anxiety - b_k_anxiety
@@ -540,30 +831,29 @@ def extract_features(
     # 20: Mobility bind squeeze
     f_mob_squeeze = float(w_mob - b_mob)
 
-    # 21: Multi-threat overload (super-linear reward when presenting >= 2 simultaneous targets)
+    # 21: Multi-threat overload
     w_multi = float(w_over) + (0.75 if w_over >= 2 else 0.0)
     b_multi = float(b_over) + (0.75 if b_over >= 2 else 0.0)
     f_multi_threat = w_multi - b_multi
 
-    # 22: Long equal endgame grind (endgame king + pawn-flaw + space edge in near-equal endgame)
-    if phase >= 0.55 and abs(mat_diff_cp) <= 150:
-        f_eg_grind = (0.4 * (w_k_act - b_k_act) + 0.5 * (b_flaws - w_flaws) + 0.3 * (w_coord - b_coord)) * phase
+    # 22: Long equal endgame grind
+    if phase >= 0.55 and (-150 <= mat_diff_cp <= 150):
+        f_eg_grind = (0.4 * (w_k_act - b_k_act) + 0.5 * f_pawn_dmg + 0.3 * f_coord) * phase
     else:
         f_eg_grind = 0.0
 
-    # 23: Clock pressure complexity (amplifies practical complexity for the side ahead on clock)
-    opp_ratio = max(0.1, min(2.0, float(opponent_time_ratio)))
-    pressure_amp = max(0.0, (0.85 - opp_ratio) / 0.75)
-    adv_color = board.turn if clock_adv_color is None else clock_adv_color
-    adv_sign = 1.0 if adv_color == chess.WHITE else -1.0
-    board_complexity = min(
-        4.0,
-        0.35 * total_tension
-        + 0.65 * asym_flag
-        + 0.35 * (w_over + b_over)
-        + 0.25 * (w_kring + b_kring),
-    )
-    f_clock_complex = pressure_amp * board_complexity * adv_sign
+    # 23: Clock pressure complexity
+    opp_ratio = 0.1 if opponent_time_ratio < 0.1 else (2.0 if opponent_time_ratio > 2.0 else opponent_time_ratio)
+    if opp_ratio < 0.85:
+        pressure_amp = (0.85 - opp_ratio) / 0.75
+        adv_color = board.turn if clock_adv_color is None else clock_adv_color
+        adv_sign = 1.0 if adv_color else -1.0
+        comp = 0.35 * total_tension + 0.65 * asym_flag + 0.35 * (w_over + b_over) + 0.25 * (w_kring + b_kring)
+        if comp > 4.0:
+            comp = 4.0
+        f_clock_complex = pressure_amp * comp * adv_sign
+    else:
+        f_clock_complex = 0.0
 
     vec = [
         float(wp - bp),
@@ -594,60 +884,101 @@ def extract_features(
     return vec, vec, phase
 
 
-def _silu(x: float) -> float:
-    if x < -40.0:
-        return 0.0
-    if x > 40.0:
-        return x
-    return x / (1.0 + math.exp(-x))
-
-
 def score_from_weights(
     mg_vec: list[float],
     eg_vec: list[float],
     phase: float,
     weights: dict[str, Any],
 ) -> float:
-    """Compute White-POV centipawn evaluation (tapered linear + residual SiLU/Tanh MLP)."""
+    """Compute White-POV centipawn evaluation (tapered linear + clamped positional + residual MLP).
+
+    Material (features 0..4) is unbounded; positional terms (features 5..23) plus
+    the residual MLP are smoothly clamped to [-POS_CLAMP_CP, +POS_CLAMP_CP] so
+    positional heuristics can NEVER override losing a minor piece, rook, queen, or mate.
+    """
     mg_w = weights.get("mg_vec")
     eg_w = weights.get("eg_vec")
     if mg_w is None or eg_w is None:
         mg_map = weights.get("mg_weights") or {}
         eg_map = weights.get("eg_weights") or {}
-        mg_w = [float(mg_map.get(n, DEFAULT_MG_WEIGHTS[i])) for i, n in enumerate(FEATURE_NAMES)]
-        eg_w = [float(eg_map.get(n, DEFAULT_EG_WEIGHTS[i])) for i, n in enumerate(FEATURE_NAMES)]
+        mg_w = tuple(float(mg_map.get(n, DEFAULT_MG_WEIGHTS[i])) for i, n in enumerate(FEATURE_NAMES))
+        eg_w = tuple(float(eg_map.get(n, DEFAULT_EG_WEIGHTS[i])) for i, n in enumerate(FEATURE_NAMES))
 
     one_minus = 1.0 - phase
-    mg_dot = 0.0
-    eg_dot = 0.0
-    for i in range(NUM_FEATURES):
-        mg_dot += mg_vec[i] * mg_w[i]
-        eg_dot += eg_vec[i] * eg_w[i]
-    linear_cp = one_minus * mg_dot + phase * eg_dot
+    if mg_vec is eg_vec:
+        v = mg_vec
+        mat_mg = v[0] * mg_w[0] + v[1] * mg_w[1] + v[2] * mg_w[2] + v[3] * mg_w[3] + v[4] * mg_w[4]
+        mat_eg = v[0] * eg_w[0] + v[1] * eg_w[1] + v[2] * eg_w[2] + v[3] * eg_w[3] + v[4] * eg_w[4]
+        material_cp = one_minus * mat_mg + phase * mat_eg
 
-    mlp = weights.get("mlp")
-    if not mlp or not mlp.get("enabled"):
-        return linear_cp
+        total_mg = sum(map(mul, v, mg_w))
+        total_eg = sum(map(mul, v, eg_w))
+        pos_cp = one_minus * (total_mg - mat_mg) + phase * (total_eg - mat_eg)
 
-    w1 = mlp["w1"]
-    b1 = mlp["b1"]
-    w2 = mlp["w2"]
-    b2 = float(mlp.get("b2", 0.0))
-    scale_cp = float(mlp.get("scale_cp", 24.0))
+        mlp_fast = weights.get("mlp_fast")
+        if mlp_fast is not None:
+            w1_scaled, b1, w2, b2, scale_cp = mlp_fast
+            exp = math.exp
+            out = b2
+            for row, bj, w2j in zip(w1_scaled, b1, w2):
+                acc = bj + sum(map(mul, row, v))
+                if acc < -40.0:
+                    continue
+                act = acc if acc > 40.0 else acc / (1.0 + exp(-acc))
+                out += w2j * act
+            pos_cp += scale_cp * math.tanh(out)
+        else:
+            mlp = weights.get("mlp")
+            if mlp and mlp.get("enabled"):
+                w1 = mlp["w1"]
+                b1 = mlp["b1"]
+                w2 = mlp["w2"]
+                b2 = float(mlp.get("b2", 0.0))
+                scale_cp = float(mlp.get("scale_cp", 24.0))
+                blended = [v[i] / FEATURE_SCALES[i] for i in range(NUM_FEATURES)]
+                exp = math.exp
+                out = b2
+                for j in range(len(b1)):
+                    row = w1[j]
+                    acc = b1[j]
+                    for i in range(NUM_FEATURES):
+                        acc += row[i] * blended[i]
+                    act = 0.0 if acc < -40.0 else (acc if acc > 40.0 else acc / (1.0 + exp(-acc)))
+                    out += w2[j] * act
+                pos_cp += scale_cp * math.tanh(out)
+    else:
+        mat_mg = sum(mg_vec[i] * mg_w[i] for i in range(5))
+        mat_eg = sum(eg_vec[i] * eg_w[i] for i in range(5))
+        material_cp = one_minus * mat_mg + phase * mat_eg
 
-    blended = [
-        (one_minus * mg_vec[i] + phase * eg_vec[i]) / FEATURE_SCALES[i]
-        for i in range(NUM_FEATURES)
-    ]
-    out = b2
-    for j in range(len(b1)):
-        row = w1[j]
-        acc = b1[j]
-        for i in range(NUM_FEATURES):
-            acc += row[i] * blended[i]
-        out += w2[j] * _silu(acc)
+        pos_mg = sum(mg_vec[i] * mg_w[i] for i in range(5, NUM_FEATURES))
+        pos_eg = sum(eg_vec[i] * eg_w[i] for i in range(5, NUM_FEATURES))
+        pos_cp = one_minus * pos_mg + phase * pos_eg
 
-    return linear_cp + scale_cp * math.tanh(out)
+        mlp = weights.get("mlp")
+        if mlp and mlp.get("enabled"):
+            w1 = mlp["w1"]
+            b1 = mlp["b1"]
+            w2 = mlp["w2"]
+            b2 = float(mlp.get("b2", 0.0))
+            scale_cp = float(mlp.get("scale_cp", 24.0))
+            blended = [
+                (one_minus * mg_vec[i] + phase * eg_vec[i]) / FEATURE_SCALES[i]
+                for i in range(NUM_FEATURES)
+            ]
+            exp = math.exp
+            out = b2
+            for j in range(len(b1)):
+                row = w1[j]
+                acc = b1[j]
+                for i in range(NUM_FEATURES):
+                    acc += row[i] * blended[i]
+                act = 0.0 if acc < -40.0 else (acc if acc > 40.0 else acc / (1.0 + exp(-acc)))
+                out += w2[j] * act
+            pos_cp += scale_cp * math.tanh(out)
+
+    clamped_pos = POS_CLAMP_CP * math.tanh(pos_cp / POS_CLAMP_CP)
+    return material_cp + clamped_pos
 
 
 def extract_tiebreaker_vector(board: chess.Board, move: chess.Move) -> list[float]:
@@ -657,10 +988,10 @@ def extract_tiebreaker_vector(board: chess.Board, move: chess.Move) -> list[floa
     captured_pt = board.piece_type_at(move.to_square)
     is_cap = board.is_capture(move)
     is_castle = board.is_castling(move)
-    from_file = chess.square_file(move.from_square)
-    from_rank = chess.square_rank(move.from_square)
-    to_file = chess.square_file(move.to_square)
-    to_rank = chess.square_rank(move.to_square)
+    from_file = move.from_square & 7
+    from_rank = move.from_square >> 3
+    to_file = move.to_square & 7
+    to_rank = move.to_square >> 3
     start_rank = 0 if color == chess.WHITE else 7
     rel_from = from_rank if color == chess.WHITE else (7 - from_rank)
     rel_to = to_rank if color == chess.WHITE else (7 - to_rank)
@@ -735,8 +1066,8 @@ def extract_tiebreaker_vector(board: chess.Board, move: chess.Move) -> list[floa
         tb_rook_pawn = 0.0
 
     # 7. accept_pawn_flaw_for_activity (+1 accepting doubled/isolated pawn for activity, -1 keeping clean pawns)
-    flaws_before = _pawn_flaw_score(board.pieces_mask(chess.PAWN, color))
-    flaws_after = _pawn_flaw_score(board_after.pieces_mask(chess.PAWN, color))
+    flaws_before = _pawn_flaw_score(board.pawns & board.occupied_co[color])
+    flaws_after = _pawn_flaw_score(board_after.pawns & board_after.occupied_co[color])
     tb_pawn_flaw = 1.0 if flaws_after > flaws_before else 0.0
 
     return [
@@ -759,15 +1090,14 @@ def score_root_tiebreaker(
 ) -> tuple[float, list[str]]:
     """Score a near-equal root move (<= 30 cp from best) using mined Carlsen Bracket C rules.
 
-    Returns (bonus_cp clamped to [-18, +18], list of fired tie-breaker descriptions).
+    Returns (bonus_cp clamped to [-12, +12], list of fired tie-breaker descriptions).
     """
     vec = extract_tiebreaker_vector(board, move)
     tb_vec = weights.get("tb_vec")
     if tb_vec is None:
         tb_map = weights.get("tiebreaker_weights") or DEFAULT_TIEBREAKER_WEIGHTS
-        tb_vec = [float(tb_map.get(n, DEFAULT_TIEBREAKER_WEIGHTS[n])) for n in TIEBREAKER_NAMES]
+        tb_vec = tuple(float(tb_map.get(n, DEFAULT_TIEBREAKER_WEIGHTS[n])) for n in TIEBREAKER_NAMES)
 
-    # When opponent is low on clock, slightly boost tension/imbalance practical tie-breakers
     opp_ratio = max(0.1, min(2.0, float(opponent_time_ratio)))
     clock_boost = 1.0 + max(0.0, (0.75 - opp_ratio) * 0.4)
 
@@ -788,7 +1118,7 @@ def score_root_tiebreaker(
             fired.append((abs(contrib), f"{name}({direction}{abs(contrib):.1f}cp)"))
 
     fired.sort(key=lambda item: item[0], reverse=True)
-    clamped = max(-18.0, min(18.0, total))
+    clamped = max(-12.0, min(12.0, total))
     return clamped, [label for _, label in fired[:3]]
 
 
