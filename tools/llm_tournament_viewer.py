@@ -76,6 +76,7 @@ h1 { font-size: 22px; margin: 0; letter-spacing: .2px; }
 .chip b { color: var(--text); font-weight: 600; }
 .chip.live { color: var(--ok); border-color: rgba(52, 199, 123, .45); }
 .chip.done { color: var(--warn); border-color: rgba(245, 185, 66, .45); }
+.chip.stopped { color: #ff9c9c; border-color: rgba(255, 93, 93, .5); background: rgba(255, 93, 93, .1); }
 main { display: grid; grid-template-columns: minmax(0, 1fr) 470px; gap: 18px; padding: 18px 22px; align-items: start; }
 .boards { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px; min-width: 0; align-items: start; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; min-width: 0; }
@@ -118,6 +119,7 @@ body.stream .side > .card, body.stream .boards { transform-origin: top left; }
 .game-head .head-right { display: flex; gap: 6px; align-items: center; flex: none; }
 .result-pill { font-weight: 700; font-size: 13px; padding: 2px 10px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); white-space: nowrap; }
 .result-pill.live { color: var(--ok); border-color: rgba(52, 199, 123, .45); }
+.result-pill.stopped { color: #ff9c9c; border-color: rgba(255, 93, 93, .5); background: rgba(255, 93, 93, .12); }
 .pbar { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 10px; background: var(--panel-2); margin: 6px 0; min-width: 0; border: 1px solid transparent; }
 .pbar.clickable { cursor: pointer; transition: border-color .15s ease, box-shadow .15s ease, background .15s ease; }
 .pbar.clickable:hover { border-color: rgba(91, 157, 255, .45); }
@@ -239,6 +241,7 @@ td .route { display: block; color: var(--muted); font-size: 11px; font-weight: 4
 .pair .b { min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.2; }
 .pair .r { text-align: center; font-weight: 700; }
 .pair .r.live { color: var(--ok); font-size: 12px; }
+.pair .r.stopped { color: #ff9c9c; font-size: 12px; }
 .pair .why { grid-column: 1 / -1; color: var(--muted); font-size: 11.5px; text-align: center; margin-top: -2px; }
 .bye { font-size: 12.5px; color: var(--muted); padding: 2px 8px; }
 .empty { color: var(--muted); padding: 30px; text-align: center; }
@@ -255,7 +258,7 @@ td .route { display: block; color: var(--muted); font-size: 11px; font-weight: 4
 .think-head .meta .live { color: var(--ok); }
 .think-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); animation: think-pulse 1.4s ease-in-out infinite; }
 @keyframes think-pulse { 0%, 100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
-@media (prefers-reduced-motion: reduce) { .think-dot { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .think-dot, .hosted-banner.retrying .dot { animation: none; } }
 /* Owner 2026-10-27: the panel must be resizable so a long chain of thought can be read in full. */
 .think-body { border-top: 1px solid var(--line); padding: 6px 10px 8px; height: 240px; max-height: 70vh; min-height: 60px; overflow-y: auto; resize: vertical;
   font: 11.5px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; color: #8a93a0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
@@ -657,6 +660,12 @@ body:not(.stream) .topbracket:not([hidden]) { display: block; }
 .hosted-banner.live .dot { background: var(--ok); box-shadow: 0 0 0 3px rgba(52, 199, 123, .18); }
 .hosted-banner.off { color: #ffd479; }
 .hosted-banner.off .dot { background: var(--warn); }
+.hosted-banner.retrying { background: rgba(245, 185, 66, .12); border-bottom-color: rgba(245, 185, 66, .45); color: #ffd479; }
+.hosted-banner.retrying .dot { background: var(--warn); box-shadow: 0 0 0 3px rgba(245, 185, 66, .24); animation: think-pulse 1.4s ease-in-out infinite; }
+.hosted-banner.retrying b { color: #ffe5a8; }
+.hosted-banner.stopped { background: rgba(255, 93, 93, .12); border-bottom-color: rgba(255, 93, 93, .45); color: #ff9c9c; }
+.hosted-banner.stopped .dot { background: var(--bad); box-shadow: 0 0 0 3px rgba(255, 93, 93, .22); }
+.hosted-banner.stopped b { color: #ffd2d2; }
 .hosted-banner.final { color: var(--text); }
 .hosted-banner.final .dot { background: #f5b942; }
 .hosted-banner.final b { color: #ffd479; }
@@ -835,11 +844,12 @@ if (STREAM) document.body.classList.add("stream");
 const AUTO_HOSTED = /^\/ai-chess(?:\/|$)/.test(location.pathname || "");
 const API_BASE = window.AICHESS_API_BASE || (AUTO_HOSTED ? "/api/aichess" : "");
 const HOSTED = !!(window.AICHESS_HOSTED || AUTO_HOSTED);
-if (HOSTED) {
+{
   const banner = document.createElement("div");
   banner.id = "hostedBanner";
   banner.className = "hosted-banner wait";
   banner.setAttribute("role", "status");
+  banner.style.display = HOSTED ? "" : "none";
   banner.innerHTML = `<span class="dot" aria-hidden="true"></span><span class="msg">Connecting to the tournament...</span>`;
   document.body.insertBefore(banner, document.body.firstChild);
 }
@@ -949,7 +959,14 @@ function setPlayToken(v, tidOverride) {
   const clean = location.pathname + (qs ? "?" + qs : "") + location.hash;
   try { history.replaceState(null, "", clean); } catch (e) { /* ignore */ }
 })();
-function isGameLive(game) { return !!game && (game.status === "live" || game.status === "running"); }
+function isGameAborted(game) {
+  return !!game && (game.status === "aborted" || game.status === "stopped" || !!(data && data.abandoned && game.status !== "finished" && game.status !== "done"));
+}
+function isGameLive(game) {
+  if (!game || (data && data.abandoned)) return false;
+  if (game.status === "aborted" || game.status === "stopped") return false;
+  return game.status === "live" || game.status === "running";
+}
 // An earlier tournament picked from the header list (or opened by ?id=): null = the live one. Such a state
 // carries "archived": it is loaded once, shown as it ended, with no commentary, no auto-focus and no shows.
 let archiveId = params.get("id") || null;
@@ -1135,7 +1152,11 @@ function gameScore(game) {
   if (r === "1/2-1/2") return { s: 0.5, text: "1/2-1/2", side: null };
   return null;
 }
-function gameOver(game) { return !!game && (game.status === "finished" || game.status === "done") && !!gameScore(game); }
+function gameOver(game) {
+  if (!game) return false;
+  if (isGameAborted(game)) return true;
+  return (game.status === "finished" || game.status === "done") && !!gameScore(game);
+}
 function winnerOf(game) {
   const sc = gameScore(game);
   return sc && sc.side ? String(game[sc.side === "w" ? "white" : "black"] || "") : "";
@@ -1254,7 +1275,7 @@ function sideMoveEval(game, side, maxPly, liveThink) {
   return null;
 }
 function externalEvalFor(game, ply, total) {
-  if (ply >= total && game.status === "live") {
+  if (ply >= total && isGameLive(game)) {
     const cur = (data.analysis || {})[game.id];
     if (hasScore(cur)) { liveEvalHold[game.id] = cur; return cur; }
     // A move was just played and the engine has no number for the new position yet (or the position is
@@ -1308,7 +1329,7 @@ function evalFor(game, ply, total, opts) {
   if (mode === "sf19") {
     const ext = externalEvalFor(game, ply, total);
     if (hasScore(ext)) return ext;
-    if (ply >= total && gameOver(game)) return resultEval(game);
+    if (ply >= total && gameOver(game) && gameScore(game)) return resultEval(game);
     return null;
   }
   if (mode === "white" || mode === "black") {
@@ -1318,8 +1339,8 @@ function evalFor(game, ply, total, opts) {
     if (hasScore(sf)) return { ...sf, fallback: true, engine: sf.engine || data.analysis_engine || "Stockfish 19" };
     return null;
   }
-  if (ply >= total && gameOver(game)) return resultEval(game);   // the final position: the result, not a score
-  if (ply >= total && game.status === "live") {
+  if (ply >= total && gameOver(game) && gameScore(game)) return resultEval(game);   // the final position: the result, not a score
+  if (ply >= total && isGameLive(game)) {
     const curSide = liveThinkingSide(game);
     if (liveThink && liveThink.live && liveThink.side === curSide && liveThink.text) {
       const curLive = parseThinkingEval(liveThink.text, curSide, game[curSide]);
@@ -1630,7 +1651,9 @@ function updateBar(el, game, side, now, engMode) {
   let clk = game.clocks ? game.clocks[side] : ((data.config || {}).timeControlMs || 0);
   if (ticking) clk = Math.max(0, clk - think);
   const waiting = live && game.waiting && game.waiting.side === side;
-  const thinking = waiting ? "waiting for usage limit" : ticking ? `thinking ${clock(think)}` : (moving ? "starting..." : "");
+  const bs = data && data.backend_status && typeof data.backend_status === "object" ? data.backend_status : null;
+  const retryingSide = live && bs && bs.state === "retrying" && (!bs.player || bs.player === name) && toMove === side;
+  const thinking = waiting ? "waiting for usage limit" : retryingSide ? `retrying ${bs.attempt || 1}/${bs.max_attempts || 1}` : ticking ? `thinking ${clock(think)}` : (moving ? "starting..." : "");
   const selectedEng = engMode === side;
   el.classList.toggle("to-move", moving);
   el.classList.toggle("live", live);
@@ -1740,7 +1763,7 @@ function thinkTarget(game, ply, total, mode) {
     return { ply, live: false, mode: "sf19", side: null, name: (data && data.analysis_engine) || "Stockfish 19", fallbackComment: "", emptyNote: "", skipFetch: true };
   }
   if (m === "white" || m === "black") {
-    const liveSide = game.status === "live" && ply >= total ? liveThinkingSide(game) : null;
+    const liveSide = isGameLive(game) && ply >= total ? liveThinkingSide(game) : null;
     if (liveSide === m) {
       return { ply: total + 1, live: true, mode: m, side: m, name: game[m] || m, fallbackComment: "", emptyNote: "", skipFetch: false };
     }
@@ -1753,7 +1776,7 @@ function thinkTarget(game, ply, total, mode) {
     return { ply: 0, live: false, mode: m, side: m, name: game[m] || m, fallbackComment: "", emptyNote: `No thinking recorded yet for ${game[m] || m}.`, skipFetch: true };
   }
   // Following a live game: the side to move is thinking about ply total + 1 right now.
-  if (game.status === "live" && ply >= total) {
+  if (isGameLive(game) && ply >= total) {
     const curSide = liveThinkingSide(game);
     if (curSide && curSide === game.human_side) {
       if (total > 0) {
@@ -1781,6 +1804,9 @@ function sf19SummaryText(game, ply, total) {
     return lines.join("\n");
   }
   if (ply >= total && gameOver(game)) {
+    if (isGameAborted(game)) {
+      return `Game stopped${game.termination ? " - " + game.termination : ""}.`;
+    }
     return `Game finished (${game.result || ""}${game.termination ? " - " + game.termination : ""}).`;
   }
   return `No ${eng} analysis recorded yet for this position.`;
@@ -2296,7 +2322,9 @@ function updateCard(c, game, now) {
   c.el.classList.toggle("focused", focused);
   const onAir = (!focusId || !focusPinned) && clipPlaying && caption && caption.game === game.id;
   c.el.classList.toggle("on-air", !!onAir);
+  const stopped = isGameAborted(game);
   const pill = live ? `<span class="result-pill live">LIVE - move ${Math.floor(total / 2) + 1}</span>`
+    : stopped ? `<span class="result-pill stopped">STOPPED</span>`
     : `<span class="result-pill">${esc(game.status === "pending" ? "next" : (game.result || "*"))}</span>`;
   const flipped = isBoardFlipped(game);
   c.el.classList.toggle("flipped", flipped);
@@ -2454,13 +2482,18 @@ function render() {
   setHTML(document.getElementById("rounds"), (data.rounds || []).slice().reverse().map(r => {
     const pairs = r.pairings.map(p => {
       const g = games[p.game_id] || {};
-      const res = g.status === "live" ? `<span class="r live">LIVE</span>` : `<span class="r">${esc(g.result && g.result !== "*" ? g.result.replace("1/2-1/2", "½-½") : "-")}</span>`;
+      const gLive = isGameLive(g);
+      const gStopped = isGameAborted(g);
+      const res = gLive ? `<span class="r live">LIVE</span>`
+        : gStopped ? `<span class="r stopped">STOPPED</span>`
+        : `<span class="r">${esc(g.result && g.result !== "*" ? g.result.replace("1/2-1/2", "½-½") : "-")}</span>`;
       const lbl = p.label ? `<span class="lbl">${esc(p.label)}${p.armageddon ? `<span class="a">ARMAGEDDON</span>` : ""}</span>` : "";
       return `<div class="pair ${selected === p.game_id ? "sel" : ""}" data-pick="${esc(p.game_id)}">${lbl}<span class="w">${pn(p.white)}</span>${res}<span class="b">${pn(p.black)}</span>`
         + (g.termination ? `<span class="why">${esc(g.termination)}</span>` : "") + `</div>`;
     }).join("");
     const title = r.label || (fmt && !r.stage ? `Round ${r.round} of ${fmt.rr_rounds || cfg.rounds}` : `Round ${r.round}`);
-    return `<div class="round"><div class="round-title"><span>${esc(title)}</span><span>${r.status === "finished" ? "done" : "playing"}</span></div>${pairs}${r.bye ? `<div class="bye">Bye: ${esc(r.bye)} (sits out this round${cfg.byePoints ? `, +${cfg.byePoints}` : ", no points"})</div>` : ""}</div>`;
+    const rStatus = r.status === "finished" ? "done" : (r.status === "aborted" || data.abandoned ? "stopped" : "playing");
+    return `<div class="round"><div class="round-title"><span>${esc(title)}</span><span>${rStatus}</span></div>${pairs}${r.bye ? `<div class="bye">Bye: ${esc(r.bye)} (sits out this round${cfg.byePoints ? `, +${cfg.byePoints}` : ", no points"})</div>` : ""}</div>`;
   }).join("") || `<div class="empty">No rounds yet</div>`);
   const formatRules = fmt ? [
     `Round robin, everyone plays everyone once; top ${koSize} to the knockouts.`,
@@ -2505,6 +2538,7 @@ function crownSvg(cls, uid, dim) {
     + `<circle cx="22" cy="48" r="2.3" fill="#ff5d5d"/><circle cx="32" cy="48" r="2.3" fill="#5b9dff"/><circle cx="42" cy="48" r="2.3" fill="#34c77b"/></svg>`;
 }
 function stageChip(cfg) {
+  if (data.finished && data.abandoned) return `<span class="chip stopped">Stopped</span>`;
   const k = ko(), st = stageOf(), f = fmtInfo();
   if (k && k.champion) return `<span class="chip stage ko champ btn" data-show-champion title="Show the champion moment again">${crownSvg("ico", "chip")}Champion: <b>${pn(k.champion)}</b></span>`;
   if (f) {
@@ -2956,22 +2990,61 @@ function lastUpdateText() {
   try { return d.toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); }
   catch (e) { return d.toLocaleString(); }
 }
+function humanAgeText(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ${m % 60}m`;
+  const d = Math.floor(h / 24);
+  return `${d}d ${h % 24}h`;
+}
 function renderBanner() {
-  const el = HOSTED ? document.getElementById("hostedBanner") : null;
+  const el = document.getElementById("hostedBanner");
   if (!el) return;
-  el.style.display = archiveId && (!data || isArchive()) ? "none" : "";   // an earlier tournament has its own bar
+  const bs = data && data.backend_status && typeof data.backend_status === "object" ? data.backend_status : null;
+  const isStopped = !!(data && data.id && data.finished && data.abandoned);
+  const isRetrying = !!(data && data.id && !data.finished && bs && bs.state === "retrying");
+  if (!HOSTED && !isStopped && !isRetrying) {
+    el.style.display = "none";
+    return;
+  }
+  if (archiveId && (!data || isArchive())) {
+    el.style.display = "none";   // an earlier tournament has its own bar
+    return;
+  }
+  el.style.display = "";
   let cls, msg;
   const k = data && data.id ? ko() : null;
   const champ = (k && k.champion) || (data && data.winner) || "";
-  if (data && data.id && data.finished && champ) {
+  if (isStopped) {
+    cls = "stopped";
+    msg = "<b>Tournament stopped</b> - " + esc(data.stop_reason || (bs && bs.reason) || "backend disconnected");
+  } else if (isRetrying) {
+    cls = "retrying";
+    const rem = Math.max(0, Math.ceil((Number(bs.next_retry_epoch_ms || 0) - (Date.now() + serverSkewMs)) / 1000));
+    msg = "<b>Retrying " + esc(bs.player || "backend") + "</b> (" + esc(bs.reason || "disconnected") + ") - attempt "
+      + esc(bs.attempt || 1) + "/" + esc(bs.max_attempts || 1)
+      + (rem > 0 ? ", next retry in " + rem + "s" : ", retrying now...");
+  } else if (data && data.id && data.finished && champ) {
     cls = "final"; msg = `<b>Final result</b> - champion ${esc(champ)}`;
   } else if (!data || !data.id) {
     cls = feedFailed ? "off" : "connecting";
     msg = feedFailed ? "Offline: the tournament feed cannot be reached right now" : "Connecting to the tournament...";
   } else {
-    const age = stateAgeS();
+    let age = stateAgeS();
+    if (age === null && data && data.updated_epoch_ms) {
+      age = Math.max(0, (Date.now() + serverSkewMs - Number(data.updated_epoch_ms)) / 1000);
+    }
     if (typeof age === "number" && age < 90) { cls = "live"; msg = "Live from the tournament"; }
-    else { cls = "off"; msg = `Offline: showing the last update from ${esc(lastUpdateText())}`; }
+    else {
+      cls = "off";
+      const ageLabel = typeof age === "number" ? humanAgeText(age) : "";
+      msg = ageLabel
+        ? `Offline / stalled: no updates for ${esc(ageLabel)} (last update ${esc(lastUpdateText())})`
+        : `Offline / stalled: last update ${esc(lastUpdateText())}`;
+    }
   }
   const name = `hosted-banner ${cls}`;
   if (el.className !== name) el.className = name;
@@ -3231,9 +3304,9 @@ function waitWinners(d) {
 }
 // null while a game is live or before the first game has ended. nowMs is on the server's clock.
 function waitPlan(d, nowMs) {
-  if (!d || !d.id || d.archived) return null;
+  if (!d || !d.id || d.archived || d.abandoned) return null;
   const all = Object.values(d.games || {});
-  if (all.some(g => g.status === "live")) return null;
+  if (all.some(g => isGameLive(g))) return null;
   const ends = all.filter(g => g.status === "finished").map(g => Date.parse(g.end || "")).filter(x => !isNaN(x));
   if (!ends.length) return null;
   const ws = d.wait_stats && typeof d.wait_stats === "object" ? d.wait_stats : {};
@@ -4264,7 +4337,7 @@ async function pollLoop() {
 pollLoop();
 setInterval(render, 500);   // clocks tick between polls; unchanged parts are not touched
 setInterval(autoTick, 500);   // the dwell limits hold to half a second, also when a poll is slow
-if (HOSTED) setInterval(renderBanner, 1000);   // the age grows between answers, also with no data at all
+setInterval(renderBanner, 1000);   // the age and retry countdown tick between answers, also with no data at all
 </script>
 </body>
 </html>
