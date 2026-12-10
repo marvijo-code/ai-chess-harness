@@ -537,3 +537,87 @@ def test_human_seat_and_move_roundtrip_and_guards(rl):
     assert rl.ingest("/ingest/human-seat", json.dumps({"game_id": "g1", "clear": True}).encode())[0] == 200
     assert post_move({"game_id": "g1", "ply": 2, "uci": "", "action": "resign", "token": seat_tok})[0] == 403
     assert not any(seat_tok in line for line in rl.logs)
+
+
+def test_ingest_state_injects_fallback_tournament_wins_from_archive(rl):
+    arch1 = {
+        "summary": {
+            "id": "cup-0001",
+            "number": 1,
+            "finished": True,
+            "champion": "uci_carlsen_mind",
+            "runner_up": "Stockfish 19",
+            "players": ["uci_carlsen_mind", "Stockfish 19"],
+            "updated_epoch_ms": 100,
+        },
+        "state": {"id": "cup-0001", "finished": True, "champion": "uci_carlsen_mind"},
+    }
+    arch2 = {
+        "summary": {
+            "id": "cup-0002",
+            "number": 2,
+            "finished": True,
+            "champion": "uci_carlsen_mind",
+            "runner_up": "uci_natural_theory",
+            "players": ["uci_carlsen_mind", "uci_natural_theory", "Stockfish 19"],
+            "updated_epoch_ms": 200,
+        },
+        "state": {"id": "cup-0002", "finished": True, "champion": "uci_carlsen_mind"},
+    }
+    assert rl.ingest("/ingest/archive", json.dumps(arch1).encode())[0] == 200
+    assert rl.ingest("/ingest/archive", json.dumps(arch2).encode())[0] == 200
+
+    live = state_payload(
+        id="cup-0003",
+        players=[{"name": "uci_carlsen_mind"}, {"name": "uci_natural_theory"}, {"name": "Stockfish 19"}],
+    )
+    assert rl.ingest("/ingest/state", json.dumps(live).encode())[0] == 200
+    st, data = rl.get_json("/api/tournament")
+    assert st == 200
+    tw = data.get("tournament_wins")
+    assert isinstance(tw, dict) and tw["completed"] == 2
+    by_name = {p["name"]: p for p in tw["players"]}
+    assert by_name["uci_carlsen_mind"] == {"name": "uci_carlsen_mind", "wins": 2, "runners_up": 0}
+    assert by_name["Stockfish 19"] == {"name": "Stockfish 19", "wins": 0, "runners_up": 1}
+    assert by_name["uci_natural_theory"] == {"name": "uci_natural_theory", "wins": 0, "runners_up": 1}
+
+    # Explicit non-empty tournament_wins from runner is preserved untouched
+    custom_tw = {"completed": 9, "players": [{"name": "uci_carlsen_mind", "wins": 9, "runners_up": 0}]}
+    live_with_tw = state_payload(id="cup-0003", tournament_wins=custom_tw)
+    assert rl.ingest("/ingest/state", json.dumps(live_with_tw).encode())[0] == 200
+    st2, data2 = rl.get_json("/api/tournament")
+    assert st2 == 200 and data2["tournament_wins"] == custom_tw
+
+
+import tempfile  # noqa: E402
+import unittest  # noqa: E402
+
+
+class RelayTournamentWinsFallbackTest(unittest.TestCase):
+    def test_store_ingest_state_injects_fallback_tournament_wins(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = relay.Store(Path(td), clock=Clock(), log=lambda _m: None)
+            store.ingest_archive(json.dumps({
+                "summary": {
+                    "id": "rr-0001",
+                    "number": 1,
+                    "finished": True,
+                    "champion": "uci_carlsen_mind",
+                    "runner_up": "Stockfish 19",
+                    "players": ["uci_carlsen_mind", "Stockfish 19"],
+                    "updated_epoch_ms": 100,
+                },
+                "state": {"id": "rr-0001", "finished": True, "champion": "uci_carlsen_mind"},
+            }).encode())
+            store.ingest_state(json.dumps({
+                "id": "rr-0002",
+                "updated_epoch_ms": 200,
+                "players": [{"name": "uci_carlsen_mind"}, {"name": "Stockfish 19"}],
+            }).encode())
+            st, body, _ = store.state_response(None, want_gzip=False)
+            self.assertEqual(st, 200)
+            parsed = json.loads(body)
+            self.assertEqual(parsed["tournament_wins"]["completed"], 1)
+            by_name = {p["name"]: p for p in parsed["tournament_wins"]["players"]}
+            self.assertEqual(by_name["uci_carlsen_mind"], {"name": "uci_carlsen_mind", "wins": 1, "runners_up": 0})
+            self.assertEqual(by_name["Stockfish 19"], {"name": "Stockfish 19", "wins": 0, "runners_up": 1})

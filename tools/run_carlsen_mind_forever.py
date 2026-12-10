@@ -1,11 +1,11 @@
 """Continuous self-improving tournament runner for uci_carlsen_mind.
 
 Runs continuous round-robin tournaments pitting uci_carlsen_mind (<VERSION>)
-against uci_natural_theory, Playbook-chess, and Stockfish 19 (D1/D2), runs
-PyTorch self-improvement after every game for BOTH uci_carlsen_mind and
-uci_natural_theory, bumps uci_carlsen_mind VERSION whenever wisdom improves
-(with optional --auto-push-version), and streams live state + archives to
-marvijo.com/ai-chess via --relay-ingest + --token-file with a
+against uci_natural_theory, Playbook-chess, and Stockfish 19 (dynamic per-challenger
+depth ladder), runs PyTorch self-improvement after every game for BOTH
+uci_carlsen_mind and uci_natural_theory, bumps uci_carlsen_mind VERSION whenever
+wisdom improves (with optional --auto-push-version), and streams live state +
+archives to marvijo.com/ai-chess via --relay-ingest + --token-file with a
 --respect-active-tournament politeness guard on /healthz.
 """
 
@@ -38,6 +38,306 @@ CARLSEN_DIR = ROOT / "engines" / "uci-carlsen-mind"
 THEORY_DIR = ROOT / "engines" / "uci-natural-theory"
 DEFAULT_OUT_DIR = ROOT / "out" / "uci-carlsen-mind-tournament"
 SF_ANALYSIS_NAME = "Stockfish 19"
+SF_PLAYER_NAME = "Stockfish 19"
+LADDER_SERIES_GAMES = 3
+LADDER_WINS_TO_STEP = 2
+_CARLSEN_VERSION_RE = re.compile(r"^(uci_carlsen_mind)\s+v\d+(?:\.\d+)*$", re.IGNORECASE)
+_SF_DEPTH_SUFFIX_RE = re.compile(r"^stockfish\s*19(?:\s*\(d\d+\))?$", re.IGNORECASE)
+
+
+def canonical_player_name(name: str) -> str:
+    """Normalize versioned engine names and legacy SF depth labels for persistent history."""
+    raw = str(name or "").strip()
+    if not raw:
+        return ""
+    if _SF_DEPTH_SUFFIX_RE.match(raw):
+        return SF_PLAYER_NAME
+    if _CARLSEN_VERSION_RE.match(raw):
+        return "uci_carlsen_mind"
+    return raw
+
+
+def is_stockfish_player(name: str) -> bool:
+    raw = str(name or "").strip()
+    return canonical_player_name(raw) == SF_PLAYER_NAME or "stockfish" in raw.lower()
+
+
+def _normalize_players_spec(players_spec: list[dict[str, Any]], sf_depth: int = 1) -> list[dict[str, Any]]:
+    """Collapse any multiple or depth-labeled Stockfish specs into one dynamic Stockfish 19 player."""
+    out: list[dict[str, Any]] = []
+    seen_sf = False
+    for p in players_spec:
+        item = dict(p)
+        name = str(item.get("name", ""))
+        model = str(item.get("model", ""))
+        path = str(item.get("path", ""))
+        key = str(item.get("key", ""))
+        is_sf = any("stockfish" in s.lower() for s in (name, model, path, key))
+        if is_sf:
+            if seen_sf:
+                continue
+            seen_sf = True
+            item["key"] = "sf19"
+            item["name"] = SF_PLAYER_NAME
+            item["provider"] = item.get("provider", "uci")
+            item["model"] = "stockfish-19"
+            item["depth"] = int(item.get("depth") or sf_depth)
+            item["options"] = dict(item.get("options") or {"Threads": "1", "Hash": "64"})
+        out.append(item)
+    return out
+
+
+def _default_ladder_entry(depth: int, series_games: int = LADDER_SERIES_GAMES) -> dict[str, Any]:
+    return {
+        "depth": max(1, int(depth)),
+        "score": 0.0,
+        "games": 0,
+        "series_games": max(1, int(series_games)),
+        "wins": 0,
+        "draws": 0,
+        "losses": 0,
+        "streak": 0,
+        "steps": [],
+    }
+
+
+def _normalize_ladder_entry(raw: Any, default_depth: int, series_games: int = LADDER_SERIES_GAMES) -> dict[str, Any]:
+    base = _default_ladder_entry(default_depth, series_games)
+    if not isinstance(raw, dict):
+        return base
+    try:
+        base["depth"] = max(1, int(raw.get("depth", default_depth)))
+    except (TypeError, ValueError):
+        base["depth"] = max(1, int(default_depth))
+    try:
+        base["score"] = round(float(raw.get("score", 0.0)), 2)
+    except (TypeError, ValueError):
+        base["score"] = 0.0
+    for field in ("games", "wins", "draws", "losses", "streak"):
+        try:
+            base[field] = max(0, int(raw.get(field, 0)))
+        except (TypeError, ValueError):
+            base[field] = 0
+    try:
+        base["series_games"] = max(1, int(raw.get("series_games", series_games)))
+    except (TypeError, ValueError):
+        base["series_games"] = max(1, int(series_games))
+    steps = raw.get("steps")
+    base["steps"] = list(steps) if isinstance(steps, list) else []
+    return base
+
+
+def load_ladder(
+    path: Path,
+    start_depth: int,
+    wins_to_step: int = LADDER_WINS_TO_STEP,
+    series_games: int = LADDER_SERIES_GAMES,
+) -> dict[str, Any]:
+    default_d = max(1, int(start_depth))
+    sg = max(1, int(series_games))
+    ladder: dict[str, Any] = {
+        "player": SF_PLAYER_NAME,
+        "start_depth": default_d,
+        "wins_to_step": max(1, int(wins_to_step)),
+        "series_games": sg,
+        "players": {},
+    }
+    if path.exists():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                raw_players = raw.get("players")
+                if isinstance(raw_players, dict):
+                    for k, v in raw_players.items():
+                        canon = canonical_player_name(str(k))
+                        if not canon or is_stockfish_player(canon):
+                            continue
+                        norm = _normalize_ladder_entry(v, default_d, sg)
+                        existing = ladder["players"].get(canon)
+                        if existing is None or norm["depth"] > existing["depth"]:
+                            ladder["players"][canon] = norm
+        except (OSError, ValueError):
+            pass
+    return ladder
+
+
+def save_ladder(path: Path, ladder: dict[str, Any]) -> None:
+    _atomic_write_text(path, json.dumps(ladder, indent=2) + "\n")
+
+
+def ensure_ladder_entry(ladder: dict[str, Any], challenger_name: str, default_depth: int) -> dict[str, Any]:
+    canon = canonical_player_name(challenger_name)
+    sg = max(1, int(ladder.get("series_games") or LADDER_SERIES_GAMES))
+    players = ladder.setdefault("players", {})
+    if canon not in players or not isinstance(players[canon], dict):
+        players[canon] = _default_ladder_entry(default_depth, sg)
+    else:
+        players[canon] = _normalize_ladder_entry(players[canon], default_depth, sg)
+    return players[canon]
+
+
+def prepare_ladder_game(ladder: dict[str, Any], challenger_name: str, default_depth: int) -> dict[str, Any]:
+    """Return challenger's ladder entry, resetting a finished or unwinnable series before play."""
+    entry = ensure_ladder_entry(ladder, challenger_name, default_depth)
+    sg = max(1, int(entry.get("series_games") or ladder.get("series_games") or LADDER_SERIES_GAMES))
+    games = int(entry.get("games") or 0)
+    score = float(entry.get("score") or 0.0)
+    if games >= sg or (score + (sg - games) <= sg / 2.0):
+        entry["score"] = 0.0
+        entry["games"] = 0
+        entry["wins"] = 0
+        entry["draws"] = 0
+        entry["losses"] = 0
+        entry["streak"] = 0
+    return entry
+
+
+def record_ladder_game(
+    ladder: dict[str, Any],
+    challenger_name: str,
+    challenger_points: float,
+    default_depth: int,
+    tournament_id: str,
+    game_id: str,
+) -> tuple[dict[str, Any], bool]:
+    """Update challenger's 3-game series vs Stockfish 19 and promote depth immediately on >50%."""
+    entry = ensure_ladder_entry(ladder, challenger_name, default_depth)
+    sg = max(1, int(entry.get("series_games") or ladder.get("series_games") or LADDER_SERIES_GAMES))
+    pts = float(challenger_points)
+    entry["score"] = round(float(entry.get("score") or 0.0) + pts, 2)
+    entry["games"] = int(entry.get("games") or 0) + 1
+    if pts >= 1.0:
+        entry["wins"] = int(entry.get("wins") or 0) + 1
+        entry["streak"] = int(entry.get("streak") or 0) + 1
+    elif pts >= 0.5:
+        entry["draws"] = int(entry.get("draws") or 0) + 1
+    else:
+        entry["losses"] = int(entry.get("losses") or 0) + 1
+        entry["streak"] = 0
+
+    promoted = False
+    if entry["score"] > sg / 2.0:
+        old_depth = int(entry["depth"])
+        new_depth = old_depth + 1
+        step_rec = {
+            "from": old_depth,
+            "to": new_depth,
+            "tournament": tournament_id,
+            "game": game_id,
+            "score": entry["score"],
+            "games": entry["games"],
+            "at": _iso_now(),
+        }
+        entry["depth"] = new_depth
+        entry.setdefault("steps", []).append(step_rec)
+        entry["score"] = 0.0
+        entry["games"] = 0
+        entry["wins"] = 0
+        entry["draws"] = 0
+        entry["losses"] = 0
+        entry["streak"] = 0
+        promoted = True
+    return entry, promoted
+
+
+def build_ladder_view(
+    ladder: dict[str, Any],
+    players_spec: list[dict[str, Any]],
+    default_depth: int,
+) -> dict[str, Any]:
+    """Build state['ladder'] keyed by active display names for the live viewer."""
+    sg = max(1, int(ladder.get("series_games") or LADDER_SERIES_GAMES))
+    view_players: dict[str, dict[str, Any]] = {}
+    for p in players_spec:
+        pname = str(p.get("name") or "")
+        if not pname or is_stockfish_player(pname):
+            continue
+        entry = ensure_ladder_entry(ladder, pname, default_depth)
+        view_players[pname] = {
+            "depth": int(entry["depth"]),
+            "score": float(entry["score"]),
+            "games": int(entry["games"]),
+            "series_games": int(entry.get("series_games") or sg),
+            "wins": int(entry["wins"]),
+            "draws": int(entry["draws"]),
+            "losses": int(entry["losses"]),
+            "streak": int(entry["streak"]),
+            "steps": list(entry.get("steps") or []),
+        }
+    return {
+        "player": SF_PLAYER_NAME,
+        "start_depth": int(ladder.get("start_depth") or default_depth),
+        "wins_to_step": int(ladder.get("wins_to_step") or LADDER_WINS_TO_STEP),
+        "series_games": sg,
+        "players": view_players,
+    }
+
+
+def load_tournaments_history(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            return [r for r in raw if isinstance(r, dict)]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def save_tournaments_history(path: Path, history: list[dict[str, Any]]) -> None:
+    _atomic_write_text(path, json.dumps(history, indent=2) + "\n")
+
+
+def compute_tournament_wins(
+    history: list[dict[str, Any]],
+    current_state_if_finished: dict[str, Any] | None,
+    players_spec: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Count completed tournament titles and runner-up finishes with canonical player names."""
+    counts: dict[str, int] = {}
+    runners: dict[str, int] = {}
+    for p in players_spec:
+        raw_name = p.get("name") if isinstance(p, dict) else p
+        canon = canonical_player_name(str(raw_name or ""))
+        if canon:
+            counts.setdefault(canon, 0)
+
+    rows: list[dict[str, Any]] = [r for r in (history or []) if isinstance(r, dict)]
+    if isinstance(current_state_if_finished, dict):
+        rows.append(current_state_if_finished)
+
+    seen: set[str] = set()
+    for row in rows:
+        for raw_p in row.get("players") or []:
+            pname = raw_p.get("name") if isinstance(raw_p, dict) else raw_p
+            canon_p = canonical_player_name(str(pname or ""))
+            if canon_p:
+                counts.setdefault(canon_p, 0)
+        tid = str(row.get("id") or "")
+        if not tid or tid in seen or not row.get("finished") or row.get("abandoned"):
+            continue
+        champ = canonical_player_name(str(row.get("champion") or row.get("winner") or ""))
+        if not champ:
+            continue
+        seen.add(tid)
+        counts[champ] = counts.get(champ, 0) + 1
+        runner = canonical_player_name(str(row.get("runner_up") or ""))
+        if runner and runner != champ:
+            counts.setdefault(runner, 0)
+            runners[runner] = runners.get(runner, 0) + 1
+
+    ranked = sorted(
+        counts.items(),
+        key=lambda item: (-item[1], -runners.get(item[0], 0), item[0].casefold()),
+    )
+    return {
+        "completed": len(seen),
+        "players": [
+            {"name": name, "wins": wins, "runners_up": runners.get(name, 0)}
+            for name, wins in ranked
+        ],
+    }
 
 
 def _iso_now() -> str:
@@ -218,24 +518,14 @@ def default_players(
             "options": {"Hash": "64"},
         })
     players.append({
-        "key": f"sf_d{sf_depth}",
-        "name": f"Stockfish 19 (D{sf_depth})",
+        "key": "sf19",
+        "name": SF_PLAYER_NAME,
         "provider": "uci",
-        "model": f"stockfish-19-d{sf_depth}",
+        "model": "stockfish-19",
         "depth": sf_depth,
         "path": sf_bin,
         "options": {"Threads": "1", "Hash": "64"},
     })
-    if include_sf_d2 and sf_depth != 2:
-        players.append({
-            "key": "sf_d2",
-            "name": "Stockfish 19 (D2)",
-            "provider": "uci",
-            "model": "stockfish-19-d2",
-            "depth": 2,
-            "path": sf_bin,
-            "options": {"Threads": "1", "Hash": "64"},
-        })
     return players
 
 
@@ -506,6 +796,46 @@ class RelayStreamer:
                 pass
         except Exception:
             pass
+
+    def probe_max_tournament_number(self) -> int:
+        if not self.enabled:
+            return 0
+        candidates: list[str] = [self.ingest_url + "/api/tournaments"]
+        is_local = False
+        try:
+            parsed = urllib.parse.urlparse(self.ingest_url)
+            host = (parsed.hostname or "").lower()
+            is_local = host in ("127.0.0.1", "localhost", "::1")
+            if parsed.port == 8781 and parsed.hostname:
+                candidates.append(f"{parsed.scheme}://{parsed.hostname}:8780/api/tournaments")
+        except Exception:
+            pass
+        if not is_local:
+            candidates.append("https://marvijo.com/ai-chess/api/tournaments")
+
+        best = 0
+        for url in candidates:
+            try:
+                req = urllib.request.Request(
+                    url,
+                    method="GET",
+                    headers={"Accept": "application/json", "User-Agent": "carlsen-mind-runner/1.0"},
+                )
+                with self._open(req, timeout=4) as resp:
+                    raw = resp.read()
+                    if raw[:2] == b"\x1f\x8b":
+                        raw = gzip.decompress(raw)
+                    data = json.loads(raw.decode("utf-8"))
+                rows = data.get("tournaments") if isinstance(data, dict) else None
+                if not isinstance(rows, list):
+                    continue
+                for row in rows:
+                    if isinstance(row, dict) and isinstance(row.get("number"), (int, float)):
+                        best = max(best, int(row["number"]))
+                return best
+            except Exception:
+                continue
+        return best
 
     def push_archive(self, state: dict[str, Any], summary: dict[str, Any]) -> bool:
         own_slug = str(state.get("id") or "")
@@ -844,12 +1174,30 @@ def run_single_tournament(
         start_elo = 1500.0
         elo_k = 32.0
 
+    players_spec = _normalize_players_spec(players_spec, sf_depth=sf_depth)
+
     out_dir.mkdir(parents=True, exist_ok=True)
     thinking_carlsen = out_dir / "carlsen_thinking.txt"
     thinking_theory = out_dir / "theory_thinking.txt"
     state_path = out_dir / "state.json"
     pgn_path = out_dir / "games.pgn"
     summary_path = out_dir / "summary.json"
+    ladder_path = out_dir / "ladder.json"
+    history_path = out_dir / "tournaments_history.json"
+
+    ladder = load_ladder(ladder_path, start_depth=sf_depth)
+    for p in players_spec:
+        pname = str(p.get("name") or "")
+        if pname and not is_stockfish_player(pname):
+            ensure_ladder_entry(ladder, pname, sf_depth)
+
+    history = load_tournaments_history(history_path)
+    local_max_num = max(
+        (int(row["number"]) for row in history if isinstance(row, dict) and isinstance(row.get("number"), (int, float))),
+        default=0,
+    )
+    remote_max_num = relay.probe_max_tournament_number() if relay.enabled else 0
+    tournament_number = max(local_max_num, remote_max_num, 0) + 1
 
     slug = _sanitize_slug(f"carlsen-mind-{carlsen_ver}-c{cycle_idx}-{time.strftime('%Y%m%d-%H%M%S')}")
     live_url = f"https://marvijo.com/ai-chess?id={slug}"
@@ -918,11 +1266,25 @@ def run_single_tournament(
                 "elo_delta": round(e_now - start_elo, 1),
             })
         winner = standings[0]["name"] if finished_all and not abandoned and standings else None
+        runner_up = standings[1]["name"] if finished_all and not abandoned and len(standings) >= 2 else None
+        current_finished_row = (
+            {
+                "id": slug,
+                "number": tournament_number,
+                "finished": True,
+                "champion": winner,
+                "runner_up": runner_up,
+                "players": [p["name"] for p in players_spec],
+            }
+            if finished_all and not abandoned and winner
+            else None
+        )
         training_status, notes = _build_training_status(
             carlsen_ver, carlsen_training_prog, theory_training_prog
         )
         payload: dict[str, Any] = {
             "id": slug,
+            "number": tournament_number,
             "title": title,
             "live_url": live_url,
             "games": state_games,
@@ -951,6 +1313,9 @@ def run_single_tournament(
             "abandoned": abandoned,
             "winner": winner,
             "champion": winner,
+            "runner_up": runner_up,
+            "ladder": build_ladder_view(ladder, players_spec, sf_depth),
+            "tournament_wins": compute_tournament_wins(history, current_finished_row, players_spec),
             "carlsen_version": carlsen_ver,
             "training_status": training_status,
             "notes": notes,
@@ -1001,6 +1366,16 @@ def run_single_tournament(
             gid = f"r{game_num}b1"
             w_cli = clients[white_name]
             b_cli = clients[black_name]
+            sf_challenger_name: str | None = None
+            game_sf_depth: int | None = None
+            w_is_sf = is_stockfish_player(white_name)
+            b_is_sf = is_stockfish_player(black_name)
+            if w_is_sf != b_is_sf:
+                sf_cli = w_cli if w_is_sf else b_cli
+                sf_challenger_name = black_name if w_is_sf else white_name
+                lad_entry = prepare_ladder_game(ladder, sf_challenger_name, sf_depth)
+                game_sf_depth = int(lad_entry["depth"])
+                sf_cli.depth = game_sf_depth
             w_cli.new_game()
             b_cli.new_game()
             if eval_cli is not None:
@@ -1035,6 +1410,8 @@ def run_single_tournament(
                 "clocks": dict(clocks),
                 "thinking": None,
             }
+            if game_sf_depth is not None:
+                state_games[gid]["stockfish_depth"] = game_sf_depth
             rounds.append({
                 "round": game_num,
                 "status": "live",
@@ -1189,6 +1566,27 @@ def run_single_tournament(
             outcome_tok = "white" if result == "1-0" else ("black" if result == "0-1" else "draw")
             log_notes: list[str] = []
 
+            if sf_challenger_name is not None:
+                challenger_pts = w_pts if sf_challenger_name == white_name else b_pts
+                lad_entry, promoted = record_ladder_game(
+                    ladder,
+                    sf_challenger_name,
+                    challenger_pts,
+                    sf_depth,
+                    slug,
+                    gid,
+                )
+                save_ladder(ladder_path, ladder)
+                if promoted:
+                    step = lad_entry["steps"][-1]
+                    print(
+                        f"[ladder] {sf_challenger_name} promoted vs {SF_PLAYER_NAME}: "
+                        f"depth {step['from']} -> {step['to']} "
+                        f"({step['score']}/{lad_entry['series_games']} in {step['games']} games)",
+                        flush=True,
+                    )
+                    log_notes.append(f"ladder SF depth {step['from']}->{step['to']}")
+
             # Self-improve uci_carlsen_mind after every game it played
             if carlsen_player_name and carlsen_player_name in (white_name, black_name):
                 clients[carlsen_player_name].record_result(outcome_tok)
@@ -1239,6 +1637,20 @@ def run_single_tournament(
 
         final_state = build_and_save_state(len(schedule), True)
 
+        finished_epoch_ms = int(final_state.get("updated_epoch_ms") or int(time.time() * 1000))
+        history_entry = {
+            "id": slug,
+            "number": tournament_number,
+            "finished": True,
+            "champion": final_state.get("winner"),
+            "runner_up": final_state.get("runner_up"),
+            "players": [p["name"] for p in players_spec],
+            "updated_epoch_ms": finished_epoch_ms,
+        }
+        history = [r for r in history if str(r.get("id") or "") != slug]
+        history.append(history_entry)
+        save_tournaments_history(history_path, history)
+
         # Evaluate whether Carlsen Mind wisdom improved and bump VERSION (never crash live runner)
         bump_res: dict[str, Any] | None = None
         if carlsen_training_prog:
@@ -1280,12 +1692,14 @@ def run_single_tournament(
 
         summary = {
             "id": slug,
+            "number": tournament_number,
             "cycle": cycle_idx,
             "slug": slug,
             "title": title,
             "live_url": live_url,
             "finished": True,
             "champion": final_state.get("winner"),
+            "runner_up": final_state.get("runner_up"),
             "players": [p["name"] for p in players_spec],
             "games": len(state_games),
             "rounds": len(rounds),
@@ -1302,7 +1716,7 @@ def run_single_tournament(
             "pgn_path": str(pgn_path),
             "created_at": created_at,
             "updated_at": _iso_now(),
-            "updated_epoch_ms": int(time.time() * 1000),
+            "updated_epoch_ms": finished_epoch_ms,
         }
         _atomic_write_text(summary_path, json.dumps(summary, indent=2) + "\n")
         if relay.enabled:
@@ -1341,7 +1755,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--movetime-ms", type=int, default=250)
     parser.add_argument("--max-plies", type=int, default=220)
     parser.add_argument("--sf-depth", type=int, default=1)
-    parser.add_argument("--include-sf-d2", action="store_true")
+    parser.add_argument(
+        "--include-sf-d2",
+        action="store_true",
+        help="Deprecated no-op flag kept for launcher compatibility; single dynamic-depth Stockfish 19 is always used",
+    )
     parser.add_argument(
         "--eval-depth",
         type=int,
@@ -1373,6 +1791,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--take-live", action="store_true", help="Override --respect-active-tournament")
     parser.add_argument("--auto-push-version", action="store_true", help="Git commit+push version bumps")
     args = parser.parse_args(argv)
+
+    if args.include_sf_d2:
+        print(
+            "[runner] --include-sf-d2 is deprecated and ignored; running single dynamic-depth Stockfish 19",
+            flush=True,
+        )
 
     pid_file = args.pid_file if args.pid_file is not None else (args.out_dir / "live-runner.pid")
     if not _claim_pid_file(pid_file):
