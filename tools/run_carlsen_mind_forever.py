@@ -52,14 +52,16 @@ DEFAULT_BASE_TIME_MS = 300_000
 DEFAULT_QUEEN_BASE_TIME_MS = 600_000
 DEFAULT_QUEEN_INC_MS = 0
 DEFAULT_QUEEN_FAST_STOP_AFTER = "best_move"
-DEFAULT_QUEEN_DISCONNECT_RETRIES = 3
-DEFAULT_QUEEN_DISCONNECT_RETRY_WAIT = 10.0
+DEFAULT_QUEEN_DISCONNECT_RETRIES = 4
+DEFAULT_QUEEN_DISCONNECT_RETRY_WAIT = 15.0
+DEFAULT_QUEEN_ON_DISCONNECT = "stop"
+QUEEN_DISCONNECT_EXIT_CODE = 4
 LADDER_SERIES_GAMES = 3
 LADDER_WINS_TO_STEP = 2
 _CARLSEN_VERSION_RE = re.compile(r"^(uci_carlsen_mind)\s+v\d+(?:\.\d+)*$", re.IGNORECASE)
 _SF_DEPTH_SUFFIX_RE = re.compile(r"^stockfish\s*19(?:\s*\(d\d+\))?$", re.IGNORECASE)
 _HTTP_DISCONNECT_RE = re.compile(
-    r"\b(?:http|status|error)\s*(?:code\s*)?(?:502|503|504)\b",
+    r"\b(?:http|status|error)\s*(?:code\s*)?(?:502|503|504|530|1033)\b",
     re.IGNORECASE,
 )
 _DISCONNECT_TEXT_MARKERS = (
@@ -1144,6 +1146,53 @@ class QueenTournamentClient:
         )
         return self._player
 
+    def preflight_health(
+        self,
+        *,
+        on_retry_status: Callable[[str, int, int, str, float], None] | None = None,
+    ) -> str:
+        """Verify Queen /health before starting a tournament cycle, retrying on transient disconnects."""
+        last_err = ""
+        total_attempts = 1 + self.disconnect_retries
+        for attempt in range(1, total_attempts + 1):
+            try:
+                player = self._refresh_player(30.0)
+                healthy, health_msg = _probe_queen_health(
+                    player.queen_url,
+                    timeout_s=10.0,
+                    token=player._token,
+                )
+            except Exception as exc:
+                healthy = False
+                health_msg = f"{type(exc).__name__}: {exc}"
+            if healthy:
+                if attempt > 1 and on_retry_status is not None:
+                    on_retry_status("resumed", attempt - 1, self.disconnect_retries, health_msg, 0.0)
+                return health_msg
+            last_err = _clean_no_dashes(health_msg)[:220]
+            if attempt >= total_attempts:
+                break
+            retry_idx = attempt
+            if on_retry_status is not None:
+                on_retry_status(
+                    "retrying",
+                    retry_idx,
+                    self.disconnect_retries,
+                    f"Queen preflight failed: {last_err}",
+                    self.disconnect_retry_wait,
+                )
+            print(
+                f"[queen] Preflight health check failed ({last_err}); "
+                f"retrying {retry_idx}/{self.disconnect_retries} in {self.disconnect_retry_wait:.1f}s",
+                flush=True,
+            )
+            _sleep_interruptible(self.disconnect_retry_wait)
+        raise QueenDisconnectError(
+            _clean_no_dashes(
+                f"{self.name} preflight unreachable after {self.disconnect_retries} retries: {last_err}"
+            )
+        )
+
     def go(
         self,
         board: chess.Board,
@@ -1856,6 +1905,7 @@ def run_single_tournament(
     queen_fast_stop_after: str = DEFAULT_QUEEN_FAST_STOP_AFTER,
     queen_disconnect_retries: int = DEFAULT_QUEEN_DISCONNECT_RETRIES,
     queen_disconnect_retry_wait: float = DEFAULT_QUEEN_DISCONNECT_RETRY_WAIT,
+    queen_on_disconnect: str = DEFAULT_QUEEN_ON_DISCONNECT,
     base_time_ms: int = DEFAULT_BASE_TIME_MS,
     queen_base_time_ms: int = DEFAULT_QUEEN_BASE_TIME_MS,
     queen_inc_ms: int = DEFAULT_QUEEN_INC_MS,
@@ -2128,6 +2178,90 @@ def run_single_tournament(
                 theory_player_name = pname
             clients[pname] = UciClient(p, thinking_file=tfile)
 
+        def _stop_on_queen_disconnect(
+            q_name: str,
+            exc: Exception,
+            *,
+            active_gid: str | None = None,
+            active_game_num: int = 1,
+        ) -> dict[str, Any]:
+            nonlocal backend_status
+            err_short = _clean_no_dashes(f"{type(exc).__name__}: {exc}")[:220]
+            stop_reason = _clean_no_dashes(
+                f"Stopped - {q_name} Colab disconnected after {queen_disconnect_retries} retries ({err_short})"
+            )
+            now_iso = _iso_now()
+            now_ms = int(time.time() * 1000)
+            if active_gid and active_gid in state_games:
+                state_games[active_gid]["thinking"] = None
+                state_games[active_gid]["status"] = "aborted"
+                state_games[active_gid]["result"] = "*"
+                state_games[active_gid]["termination"] = stop_reason
+                state_games[active_gid]["end"] = now_iso
+            for rnd in rounds:
+                if rnd.get("status") in ("live", "running", "playing"):
+                    rnd["status"] = "aborted"
+            backend_status = {
+                "state": "stopped",
+                "player": q_name,
+                "reason": err_short,
+                "attempt": queen_disconnect_retries,
+                "max_attempts": queen_disconnect_retries,
+                "updated_epoch_ms": now_ms,
+            }
+            stopped_state = build_and_save_state(
+                active_game_num,
+                True,
+                abandoned=True,
+                stop_reason=stop_reason,
+            )
+            stopped_summary: dict[str, Any] = {
+                "id": slug,
+                "number": tournament_number,
+                "cycle": cycle_idx,
+                "slug": slug,
+                "title": title,
+                "live_url": live_url,
+                "finished": True,
+                "abandoned": True,
+                "stop_reason": stop_reason,
+                "exit_code": QUEEN_DISCONNECT_EXIT_CODE,
+                "champion": None,
+                "runner_up": None,
+                "players": [p["name"] for p in players_spec],
+                "games": len(state_games),
+                "rounds": len(rounds),
+                "carlsen_version_before": carlsen_ver,
+                "carlsen_version_after": carlsen_ver,
+                "version_bump": None,
+                "games_played": sum(1 for g in state_games.values() if g.get("status") == "finished"),
+                "movetime_ms": movetime_ms,
+                "standings": stopped_state["standings"],
+                "training_status": stopped_state.get("training_status"),
+                "carlsen_training_progression": carlsen_training_prog,
+                "theory_training_progression": theory_training_prog,
+                "state_path": str(state_path),
+                "pgn_path": str(pgn_path),
+                "created_at": created_at,
+                "updated_at": now_iso,
+                "updated_epoch_ms": now_ms,
+            }
+            _atomic_write_text(summary_path, json.dumps(stopped_summary, indent=2) + "\n")
+            if relay.enabled:
+                relay.push_archive(stopped_state, stopped_summary)
+            print(f"[queen] {stop_reason}", flush=True)
+            return stopped_summary
+
+        # Preflight Queen /health before starting any games so a dead Colab never produces 0-ply forfeits
+        if queen_on_disconnect == "stop":
+            for q_cli in clients.values():
+                if isinstance(q_cli, QueenTournamentClient):
+                    try:
+                        q_health = q_cli.preflight_health()
+                        print(f"[queen] Preflight OK for {q_cli.name}: {q_health}", flush=True)
+                    except QueenDisconnectError as q_exc:
+                        return _stop_on_queen_disconnect(q_cli.name, q_exc, active_gid=None, active_game_num=1)
+
         for game_num, (white_name, black_name) in enumerate(schedule, start=1):
             current_round_num = game_num
             gid = f"r{game_num}b1"
@@ -2298,7 +2432,14 @@ def run_single_tournament(
                             board, side_str, stm_cli.name, opp_name, stats
                         )
                         break
-                    except QueenDisconnectError:
+                    except QueenDisconnectError as q_exc:
+                        if queen_on_disconnect == "stop":
+                            return _stop_on_queen_disconnect(
+                                stm_cli.name,
+                                q_exc,
+                                active_gid=gid,
+                                active_game_num=game_num,
+                            )
                         backend_status = None
                         state_games[gid]["thinking"] = None
                         result = "0-1" if board.turn == chess.WHITE else "1-0"
@@ -2763,6 +2904,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Seconds between Queen reconnect health-probe retries",
     )
     parser.add_argument(
+        "--queen-on-disconnect",
+        choices=["stop", "forfeit"],
+        default=DEFAULT_QUEEN_ON_DISCONNECT,
+        help="Action when Queen remains unreachable after retries: stop tournament cleanly (exit 4) or forfeit game",
+    )
+    parser.add_argument(
         "--base-time-ms",
         type=int,
         default=DEFAULT_BASE_TIME_MS,
@@ -2867,10 +3014,19 @@ def main(argv: list[str] | None = None) -> int:
                 queen_fast_stop_after=args.queen_fast_stop_after,
                 queen_disconnect_retries=args.queen_disconnect_retries,
                 queen_disconnect_retry_wait=args.queen_disconnect_retry_wait,
+                queen_on_disconnect=args.queen_on_disconnect,
                 base_time_ms=args.base_time_ms,
                 queen_base_time_ms=args.queen_base_time_ms,
                 queen_inc_ms=args.queen_inc_ms,
             )
+            if last_summary.get("abandoned") and last_summary.get("exit_code") == QUEEN_DISCONNECT_EXIT_CODE:
+                print(
+                    f"[runner] Halting tournament loop (exit {QUEEN_DISCONNECT_EXIT_CODE}): "
+                    f"{last_summary.get('stop_reason', 'Queen disconnected')}",
+                    flush=True,
+                )
+                print(json.dumps(last_summary, indent=2))
+                return QUEEN_DISCONNECT_EXIT_CODE
             if args.max_tournaments <= 0 or cycle < args.max_tournaments:
                 time.sleep(max(1, args.pause_seconds))
 
