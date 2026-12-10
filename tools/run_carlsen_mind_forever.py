@@ -38,6 +38,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MAIN_REPO_FALLBACK = Path(r"C:\dev\chess-harness-codex")
 CARLSEN_DIR = ROOT / "engines" / "uci-carlsen-mind"
 THEORY_DIR = ROOT / "engines" / "uci-natural-theory"
+TRACKED_TRAINING_STATE_PATH = CARLSEN_DIR / "training_state.json"
+TRACKED_TRAINING_HISTORY_PATH = CARLSEN_DIR / "training_history.jsonl"
 DEFAULT_OUT_DIR = ROOT / "out" / "uci-carlsen-mind-tournament"
 SF_ANALYSIS_NAME = "Stockfish 19"
 SF_PLAYER_NAME = "Stockfish 19"
@@ -186,11 +188,130 @@ def _normalize_ladder_entry(raw: Any, default_depth: int, series_games: int = LA
     return base
 
 
+def load_tracked_training_state(
+    state_path: Path = TRACKED_TRAINING_STATE_PATH,
+    history_path: Path | None = None,
+) -> dict[str, Any]:
+    """Load the tracked non-gitignored training snapshot, falling back to history JSONL."""
+    if state_path.exists():
+        try:
+            raw = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return raw
+        except (OSError, ValueError):
+            pass
+    hist_p = history_path if history_path is not None else state_path.with_name("training_history.jsonl")
+    if hist_p.exists():
+        try:
+            lines = [ln for ln in hist_p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            for ln in reversed(lines):
+                try:
+                    rec = json.loads(ln)
+                    if isinstance(rec, dict):
+                        return rec
+                except ValueError:
+                    continue
+        except OSError:
+            pass
+    return {}
+
+
+def compact_games_snapshot(state_games: dict[str, Any]) -> list[dict[str, Any]]:
+    """Compact replayable game summaries (including SAN moves) for tracked repo files."""
+    out: list[dict[str, Any]] = []
+    for gid, g in state_games.items():
+        if not isinstance(g, dict):
+            continue
+        moves = g.get("moves") or []
+        moves_san = [str(m.get("san")) for m in moves if isinstance(m, dict) and m.get("san")]
+        item: dict[str, Any] = {
+            "id": str(g.get("id") or gid),
+            "round": int(g.get("round") or 0),
+            "white": str(g.get("white") or ""),
+            "black": str(g.get("black") or ""),
+            "status": str(g.get("status") or ""),
+            "result": str(g.get("result") or "*"),
+            "plies": len(moves_san),
+            "termination": str(g.get("termination") or ""),
+        }
+        if g.get("stockfish_depth") is not None:
+            item["stockfish_depth"] = int(g["stockfish_depth"])
+        item["moves_san"] = moves_san
+        out.append(item)
+    return out
+
+
+def build_tracked_training_state(
+    *,
+    payload: dict[str, Any],
+    cycle_idx: int,
+    movetime_ms: int,
+    ladder: dict[str, Any],
+    history: list[dict[str, Any]],
+    state_games: dict[str, Any],
+    carlsen_training_prog: list[dict[str, Any]],
+    theory_training_prog: list[dict[str, Any]],
+) -> dict[str, Any]:
+    games_compact = compact_games_snapshot(state_games)
+    finished_games = sum(1 for g in games_compact if g.get("status") == "finished")
+    return {
+        "schema_version": 1,
+        "updated_at": str(payload.get("updated_at") or _iso_now()),
+        "tournament_id": str(payload.get("id") or ""),
+        "number": int(payload.get("number") or 0),
+        "cycle": int(cycle_idx),
+        "title": str(payload.get("title") or ""),
+        "carlsen_version": str(payload.get("carlsen_version") or ""),
+        "finished": bool(payload.get("finished")),
+        "games_played": finished_games,
+        "games_total": int(payload.get("games_total") or len(games_compact)),
+        "movetime_ms": int(movetime_ms),
+        "champion": payload.get("winner"),
+        "runner_up": payload.get("runner_up"),
+        "standings": list(payload.get("standings") or []),
+        "training_status": dict(payload.get("training_status") or {}),
+        "ladder": ladder,
+        "tournament_wins": dict(payload.get("tournament_wins") or {}),
+        "tournaments_history": list(history),
+        "games": games_compact,
+        "carlsen_training_progression": list(carlsen_training_prog),
+        "theory_training_progression": list(theory_training_prog),
+    }
+
+
+def save_tracked_training_state(path: Path, snapshot: dict[str, Any]) -> None:
+    _atomic_write_text(path, json.dumps(snapshot, indent=2) + "\n")
+
+
+def append_tracked_training_history(path: Path, record: dict[str, Any]) -> None:
+    """Append one completed cycle record idempotently by tournament id."""
+    rec_id = str(record.get("id") or "")
+    lines: list[str] = []
+    if path.exists():
+        try:
+            for ln in path.read_text(encoding="utf-8").splitlines():
+                if not ln.strip():
+                    continue
+                if rec_id:
+                    try:
+                        parsed = json.loads(ln)
+                        if isinstance(parsed, dict) and str(parsed.get("id") or "") == rec_id:
+                            continue
+                    except ValueError:
+                        pass
+                lines.append(ln)
+        except OSError:
+            lines = []
+    lines.append(json.dumps(record, separators=(",", ":")))
+    _atomic_write_text(path, "\n".join(lines) + "\n")
+
+
 def load_ladder(
     path: Path,
     start_depth: int,
     wins_to_step: int = LADDER_WINS_TO_STEP,
     series_games: int = LADDER_SERIES_GAMES,
+    fallback_state_path: Path | None = None,
 ) -> dict[str, Any]:
     default_d = max(1, int(start_depth))
     sg = max(1, int(series_games))
@@ -201,22 +322,31 @@ def load_ladder(
         "series_games": sg,
         "players": {},
     }
+    raw: Any = None
+    reconstructed = False
     if path.exists():
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                raw_players = raw.get("players")
-                if isinstance(raw_players, dict):
-                    for k, v in raw_players.items():
-                        canon = canonical_player_name(str(k))
-                        if not canon or is_stockfish_player(canon):
-                            continue
-                        norm = _normalize_ladder_entry(v, default_d, sg)
-                        existing = ladder["players"].get(canon)
-                        if existing is None or norm["depth"] > existing["depth"]:
-                            ladder["players"][canon] = norm
         except (OSError, ValueError):
-            pass
+            raw = None
+    elif fallback_state_path is not None:
+        tracked = load_tracked_training_state(fallback_state_path)
+        if isinstance(tracked.get("ladder"), dict):
+            raw = tracked["ladder"]
+            reconstructed = True
+    if isinstance(raw, dict):
+        raw_players = raw.get("players")
+        if isinstance(raw_players, dict):
+            for k, v in raw_players.items():
+                canon = canonical_player_name(str(k))
+                if not canon or is_stockfish_player(canon):
+                    continue
+                norm = _normalize_ladder_entry(v, default_d, sg)
+                existing = ladder["players"].get(canon)
+                if existing is None or norm["depth"] > existing["depth"]:
+                    ladder["players"][canon] = norm
+    if reconstructed and ladder["players"]:
+        save_ladder(path, ladder)
     return ladder
 
 
@@ -332,15 +462,25 @@ def build_ladder_view(
     }
 
 
-def load_tournaments_history(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(raw, list):
-            return [r for r in raw if isinstance(r, dict)]
-    except (OSError, ValueError):
-        pass
+def load_tournaments_history(
+    path: Path,
+    fallback_state_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    if path.exists():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                return [r for r in raw if isinstance(r, dict)]
+        except (OSError, ValueError):
+            pass
+    elif fallback_state_path is not None:
+        tracked = load_tracked_training_state(fallback_state_path)
+        raw_hist = tracked.get("tournaments_history")
+        if isinstance(raw_hist, list):
+            restored = [r for r in raw_hist if isinstance(r, dict)]
+            if restored:
+                save_tournaments_history(path, restored)
+                return restored
     return []
 
 
@@ -1646,6 +1786,8 @@ def run_single_tournament(
     config_path: Path | None = None,
     eval_depth: int = 6,
     no_playbook: bool = False,
+    tracked_state_path: Path | None = TRACKED_TRAINING_STATE_PATH,
+    tracked_history_path: Path | None = TRACKED_TRAINING_HISTORY_PATH,
     include_queen: bool = False,
     queen_url: str = "",
     queen_endpoint_file: Path = DEFAULT_QUEEN_ENDPOINT_FILE,
@@ -1723,13 +1865,13 @@ def run_single_tournament(
     ladder_path = out_dir / "ladder.json"
     history_path = out_dir / "tournaments_history.json"
 
-    ladder = load_ladder(ladder_path, start_depth=sf_depth)
+    ladder = load_ladder(ladder_path, start_depth=sf_depth, fallback_state_path=tracked_state_path)
     for p in players_spec:
         pname = str(p.get("name") or "")
         if pname and not is_stockfish_player(pname):
             ensure_ladder_entry(ladder, pname, sf_depth)
 
-    history = load_tournaments_history(history_path)
+    history = load_tournaments_history(history_path, fallback_state_path=tracked_state_path)
     local_max_num = max(
         (int(row["number"]) for row in history if isinstance(row, dict) and isinstance(row.get("number"), (int, float))),
         default=0,
@@ -2315,7 +2457,21 @@ def run_single_tournament(
                 flush=True,
             )
 
-            build_and_save_state(game_num, game_num == len(schedule))
+            game_state = build_and_save_state(game_num, game_num == len(schedule))
+            if tracked_state_path is not None:
+                save_tracked_training_state(
+                    tracked_state_path,
+                    build_tracked_training_state(
+                        payload=game_state,
+                        cycle_idx=cycle_idx,
+                        movetime_ms=movetime_ms,
+                        ladder=ladder,
+                        history=history,
+                        state_games=state_games,
+                        carlsen_training_prog=carlsen_training_prog,
+                        theory_training_prog=theory_training_prog,
+                    ),
+                )
 
         final_state = build_and_save_state(len(schedule), True)
 
@@ -2332,6 +2488,42 @@ def run_single_tournament(
         history = [r for r in history if str(r.get("id") or "") != slug]
         history.append(history_entry)
         save_tournaments_history(history_path, history)
+
+        final_tracked_snapshot = build_tracked_training_state(
+            payload=final_state,
+            cycle_idx=cycle_idx,
+            movetime_ms=movetime_ms,
+            ladder=ladder,
+            history=history,
+            state_games=state_games,
+            carlsen_training_prog=carlsen_training_prog,
+            theory_training_prog=theory_training_prog,
+        )
+        if tracked_state_path is not None:
+            save_tracked_training_state(tracked_state_path, final_tracked_snapshot)
+        if tracked_history_path is not None:
+            append_tracked_training_history(
+                tracked_history_path,
+                {
+                    "timestamp": final_tracked_snapshot["updated_at"],
+                    "id": slug,
+                    "number": tournament_number,
+                    "cycle": cycle_idx,
+                    "title": title,
+                    "carlsen_version_before": carlsen_ver,
+                    "carlsen_version_after": carlsen_ver,
+                    "movetime_ms": movetime_ms,
+                    "champion": final_state.get("winner"),
+                    "runner_up": final_state.get("runner_up"),
+                    "standings": final_state["standings"],
+                    "training_status": final_state.get("training_status"),
+                    "ladder": ladder,
+                    "tournament_wins": final_state.get("tournament_wins"),
+                    "games": final_tracked_snapshot["games"],
+                    "carlsen_training_progression": carlsen_training_prog,
+                    "theory_training_progression": theory_training_prog,
+                },
+            )
 
         # Evaluate whether Carlsen Mind wisdom improved and bump VERSION (never crash live runner)
         bump_res: dict[str, Any] | None = None
@@ -2354,12 +2546,19 @@ def run_single_tournament(
                         f"Cycle {cycle_idx} calibration: {c_pts:.1f}/{c_played} pts, "
                         f"cumulative PyTorch loss delta {cum_delta:+.6f} (last {last_before} -> {last_after})"
                     )
+                    extra_commit_files: list[Path] = []
+                    if theory_training_prog:
+                        extra_commit_files.extend([
+                            THEORY_DIR / "weights.json",
+                            THEORY_DIR / "training_log.jsonl",
+                        ])
                     try:
                         bump_res = version_bumper.bump_version(
                             bump="minor",
                             reason=reason,
                             push=auto_push_version,
                             engine_dir=CARLSEN_DIR,
+                            extra_commit_files=extra_commit_files,
                         )
                         print(
                             f"[version] Bumped uci_carlsen_mind {bump_res['old_version']} -> {bump_res['new_version']}: {reason}",

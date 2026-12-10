@@ -1,11 +1,11 @@
 {
-  "version": "v0.12",
-  "games_trained": 60,
+  "version": "v0.13",
+  "games_trained": 64,
   "pretrain_games": 2199,
-  "train_steps": 1040,
-  "positions_trained": 2843,
+  "train_steps": 1120,
+  "positions_trained": 3072,
   "texel_k": 400.0,
-  "updated_at": "2026-12-10T20:43:36Z",
+  "updated_at": "2026-12-10T21:10:57Z",
   "feature_names": [
     "mat_pawn",
     "mat_knight",
@@ -33,56 +33,56 @@
     "clock_pressure_complexity"
   ],
   "mg_weights": {
-    "mat_pawn": 108.0,
+    "mat_pawn": 101.3949,
     "mat_knight": 336.96,
     "mat_bishop": 299.92,
-    "mat_rook": 460.0,
+    "mat_rook": 473.9942,
     "mat_queen": 851.0,
-    "queen_trade_simplification": 14.6481,
-    "queen_keep_complexity": -3.583,
-    "prophylactic_king_pawn_nudge": 0.1842,
+    "queen_trade_simplification": 15.6436,
+    "queen_keep_complexity": -2.6945,
+    "prophylactic_king_pawn_nudge": 1.1296,
     "endgame_king_activation": 11.0,
     "piece_coordination_regroup": 0.0,
-    "flank_pawn_probe": 14.5435,
-    "minor_piece_imbalance_trade": 4.2456,
+    "flank_pawn_probe": 10.0521,
+    "minor_piece_imbalance_trade": 1.5727,
     "pawn_structure_micro_damage": 14.6667,
     "space_gain_central_clamp": 8.8,
-    "move_order_flexibility_keep_tension": 7.7935,
+    "move_order_flexibility_keep_tension": 8.3513,
     "move_order_flexibility_delay_castle": 22.0,
-    "unresolved_tension_patience": -1.0729,
-    "quiet_waiting_impatience": -2.4534,
-    "asymmetric_imbalance_complexity": 18.5445,
-    "king_safety_anxiety": 4.6704,
+    "unresolved_tension_patience": 0.1702,
+    "quiet_waiting_impatience": -2.2936,
+    "asymmetric_imbalance_complexity": 19.224,
+    "king_safety_anxiety": 8.5034,
     "mobility_bind_squeeze": 4.4,
     "multi_threat_overload": 14.6667,
-    "long_equal_endgame_grind": 4.4087,
-    "clock_pressure_complexity": -3.1223
+    "long_equal_endgame_grind": 5.2144,
+    "clock_pressure_complexity": -3.9406
   },
   "eg_weights": {
     "mat_pawn": 116.64,
-    "mat_knight": 319.7845,
+    "mat_knight": 318.1518,
     "mat_bishop": 301.76,
     "mat_rook": 476.56,
-    "mat_queen": 888.9042,
+    "mat_queen": 893.0054,
     "queen_trade_simplification": 22.0,
-    "queen_keep_complexity": 2.3936,
+    "queen_keep_complexity": 2.7212,
     "prophylactic_king_pawn_nudge": 0.0,
     "endgame_king_activation": 11.0,
-    "piece_coordination_regroup": 7.2043,
-    "flank_pawn_probe": 14.6667,
-    "minor_piece_imbalance_trade": 15.1885,
-    "pawn_structure_micro_damage": 0.4794,
+    "piece_coordination_regroup": 6.1195,
+    "flank_pawn_probe": 13.0573,
+    "minor_piece_imbalance_trade": 13.0646,
+    "pawn_structure_micro_damage": 0.8093,
     "space_gain_central_clamp": 8.8,
-    "move_order_flexibility_keep_tension": 7.8934,
-    "move_order_flexibility_delay_castle": 6.6131,
-    "unresolved_tension_patience": -0.6425,
-    "quiet_waiting_impatience": 13.2117,
+    "move_order_flexibility_keep_tension": 8.7706,
+    "move_order_flexibility_delay_castle": 6.9946,
+    "unresolved_tension_patience": -0.7416,
+    "quiet_waiting_impatience": 13.3704,
     "asymmetric_imbalance_complexity": 22.0,
-    "king_safety_anxiety": 6.685,
-    "mobility_bind_squeeze": 0.6777,
+    "king_safety_anxiety": 8.0252,
+    "mobility_bind_squeeze": 1.9456,
     "multi_threat_overload": 14.6667,
     "long_equal_endgame_grind": 14.6667,
-    "clock_pressure_complexity": 6.6002
+    "clock_pressure_complexity": 6.2236
   },
   "tiebreaker_weights": {
     "castle_now_vs_delay_castle": 6.8855,
@@ -266,7 +266,7 @@
         -0.001595,
         -0.001594,
         0.001594,
-        0.001595,
+        0.001594,
         -0.001594,
         0.001595,
         0.001595,
@@ -318,7 +318,7 @@
         0.001594,
         -0.001594,
         0.001594,
-        0.001595,
+        0.001594,
         -0.001594,
         0.001595,
         0.001595,
@@ -344,7 +344,7 @@
         -0.001594,
         0.001594,
         0.001595,
-        -0.001595,
+        -0.001594,
         0.001595,
         -0.001595,
         -0.001595,
@@ -370,7 +370,7 @@
         0.001595,
         0.001594,
         0.001595,
-        -0.001595,
+        -0.001594,
         0.001595,
         0.001594,
         0.001594,
@@ -380,7 +380,7 @@
         0.001594,
         -0.001594,
         0.001594,
-        0.001594,
+        0.001595,
         -0.001595,
         0.001594,
         -0.001594
@@ -422,7 +422,7 @@
         0.001595,
         0.001594,
         0.001595,
-        -0.001595,
+        -0.001594,
         0.001595,
         0.001594,
         0.001594,
@@ -448,7 +448,7 @@
         -0.001595,
         -0.001594,
         0.001594,
-        0.001595,
+        0.001594,
         -0.001595,
         0.001595,
         0.001595,
@@ -474,7 +474,7 @@
         -0.001595,
         -0.001594,
         0.001594,
-        0.001595,
+        0.001594,
         -0.001594,
         0.001595,
         0.001595,
@@ -500,7 +500,7 @@
         -0.001595,
         -0.001594,
         -0.001595,
-        0.001595,
+        0.001594,
         -0.001594,
         0.001595,
         0.001595,
@@ -517,22 +517,22 @@
       ]
     ],
     "b1": [
-      -0.944996,
-      -1.186461,
-      -1.165532,
-      -1.13364,
-      -1.183508,
-      -1.190634,
-      4.478001,
-      -1.157797,
-      4.451984,
-      2.739843,
-      3.102237,
-      -1.09813,
-      2.529115,
-      4.445686,
-      4.542886,
-      4.536985
+      -0.944909,
+      -1.186362,
+      -1.165432,
+      -1.13354,
+      -1.18341,
+      -1.190535,
+      4.477454,
+      -1.157697,
+      4.451473,
+      2.739782,
+      3.102125,
+      -1.098037,
+      2.529087,
+      4.445175,
+      4.542337,
+      4.536437
     ],
     "w2": [
       0.001219,
@@ -541,95 +541,95 @@
       0.001219,
       0.001219,
       0.001219,
-      -0.00261,
+      -0.002613,
       0.001219,
-      -0.00261,
-      0.002228,
-      0.001214,
+      -0.002614,
+      0.002337,
+      0.001218,
       0.00262,
-      0.0026,
-      -0.00261,
-      -0.00261,
-      -0.00261
+      0.002617,
+      -0.002614,
+      -0.002613,
+      -0.002613
     ],
-    "b2": 7.59861
+    "b2": 7.811265
   },
-  "loss_before": 0.534739,
-  "loss_after": 0.534625,
+  "loss_before": 0.537417,
+  "loss_after": 0.537355,
   "loss_parts_before": {
-    "total": 0.534739,
-    "texel": 0.333893,
-    "td": 0.060185,
+    "total": 0.537417,
+    "texel": 0.336489,
+    "td": 0.06031,
     "tb": 0.646904,
     "anchor": 0.0
   },
   "loss_parts_after": {
-    "total": 0.534625,
-    "texel": 0.333763,
-    "td": 0.060112,
+    "total": 0.537355,
+    "texel": 0.336431,
+    "td": 0.060234,
     "tb": 0.646902,
-    "anchor": 6.3e-05
+    "anchor": 4.6e-05
   },
   "top_weight_deltas": [
     {
-      "feature": "mat_queen",
-      "delta_mg": 0.0,
-      "delta_eg": 4.7896,
-      "max_abs": 4.7896
-    },
-    {
       "feature": "mat_knight",
       "delta_mg": 0.0,
-      "delta_eg": 4.6476,
-      "max_abs": 4.6476
+      "delta_eg": -4.542,
+      "max_abs": 4.542
+    },
+    {
+      "feature": "mat_rook",
+      "delta_mg": 4.2603,
+      "delta_eg": 0.0,
+      "max_abs": 4.2603
+    },
+    {
+      "feature": "mat_queen",
+      "delta_mg": 0.0,
+      "delta_eg": -2.1051,
+      "max_abs": 2.1051
     },
     {
       "feature": "king_safety_anxiety",
-      "delta_mg": 1.1602,
-      "delta_eg": 0.4279,
-      "max_abs": 1.1602
+      "delta_mg": 1.2745,
+      "delta_eg": 0.5057,
+      "max_abs": 1.2745
     },
     {
-      "feature": "unresolved_tension_patience",
-      "delta_mg": 1.1578,
-      "delta_eg": 0.0615,
-      "max_abs": 1.1578
+      "feature": "flank_pawn_probe",
+      "delta_mg": -1.1172,
+      "delta_eg": -0.5691,
+      "max_abs": 1.1172
     },
     {
       "feature": "minor_piece_imbalance_trade",
-      "delta_mg": -0.7525,
-      "delta_eg": -0.6029,
-      "max_abs": 0.7525
+      "delta_mg": -0.6289,
+      "delta_eg": -0.3377,
+      "max_abs": 0.6289
+    },
+    {
+      "feature": "mat_pawn",
+      "delta_mg": -0.5477,
+      "delta_eg": 0.0,
+      "max_abs": 0.5477
+    },
+    {
+      "feature": "prophylactic_king_pawn_nudge",
+      "delta_mg": 0.4115,
+      "delta_eg": 0.0,
+      "max_abs": 0.4115
+    },
+    {
+      "feature": "clock_pressure_complexity",
+      "delta_mg": -0.208,
+      "delta_eg": -0.0931,
+      "max_abs": 0.208
     },
     {
       "feature": "piece_coordination_regroup",
       "delta_mg": 0.0,
-      "delta_eg": -0.5843,
-      "max_abs": 0.5843
-    },
-    {
-      "feature": "asymmetric_imbalance_complexity",
-      "delta_mg": 0.46,
-      "delta_eg": 0.0,
-      "max_abs": 0.46
-    },
-    {
-      "feature": "move_order_flexibility_keep_tension",
-      "delta_mg": -0.2692,
-      "delta_eg": 0.0135,
-      "max_abs": 0.2692
-    },
-    {
-      "feature": "long_equal_endgame_grind",
-      "delta_mg": 0.2181,
-      "delta_eg": 0.0,
-      "max_abs": 0.2181
-    },
-    {
-      "feature": "clock_pressure_complexity",
-      "delta_mg": -0.2031,
-      "delta_eg": -0.096,
-      "max_abs": 0.2031
+      "delta_eg": -0.206,
+      "max_abs": 0.206
     }
   ],
   "wisdom_changelog": [
@@ -731,7 +731,16 @@
       "reason": "Cycle 1 calibration: 2.5/4 pts, cumulative PyTorch loss delta -0.000433 (last 0.534739 -> 0.534625)",
       "games_trained": 60,
       "loss_after": 0.534625
+    },
+    {
+      "version": "v0.13",
+      "previous_version": "v0.12",
+      "bump": "minor",
+      "timestamp": "2026-12-10T21:16:40Z",
+      "reason": "Cycle 2 calibration: 1.5/4 pts, cumulative PyTorch loss delta -0.000413 (last 0.537417 -> 0.537355)",
+      "games_trained": 64,
+      "loss_after": 0.537355
     }
   ],
-  "version_bumped_at": "2026-12-10T20:45:10Z"
+  "version_bumped_at": "2026-12-10T21:16:40Z"
 }

@@ -24,6 +24,8 @@ WEIGHTS_PATH = ENGINE_DIR / "weights.json"
 PRINCIPLES_PATH = ENGINE_DIR / "CARLSEN_PRINCIPLES.md"
 STATS_PATH = ENGINE_DIR / "principles_stats.json"
 TRAINING_LOG_PATH = ENGINE_DIR / "training_log.jsonl"
+TRAINING_STATE_PATH = ENGINE_DIR / "training_state.json"
+TRAINING_HISTORY_PATH = ENGINE_DIR / "training_history.jsonl"
 
 SCOPED_COMMIT_FILES = (
     "VERSION",
@@ -31,6 +33,8 @@ SCOPED_COMMIT_FILES = (
     "CARLSEN_PRINCIPLES.md",
     "principles_stats.json",
     "training_log.jsonl",
+    "training_state.json",
+    "training_history.jsonl",
 )
 
 
@@ -213,11 +217,44 @@ def _push_scoped_files(repo_root: Path, staged: list[str], msg: str) -> dict[str
         }
 
 
+def _update_tracked_training_files(
+    engine_dir: Path,
+    old_ver: str,
+    new_ver: str,
+    bump_meta: dict[str, Any],
+) -> None:
+    state_path = engine_dir / "training_state.json"
+    if state_path.exists():
+        try:
+            st = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            st = None
+        if isinstance(st, dict):
+            st["carlsen_version_after"] = new_ver
+            st["last_version_bump"] = bump_meta
+            _atomic_write_text(state_path, json.dumps(st, indent=2) + "\n")
+
+    history_path = engine_dir / "training_history.jsonl"
+    if history_path.exists():
+        try:
+            lines = [ln for ln in history_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            if lines:
+                last = json.loads(lines[-1])
+                if isinstance(last, dict) and str(last.get("carlsen_version_before") or "") == old_ver:
+                    last["carlsen_version_after"] = new_ver
+                    last["version_bump"] = bump_meta
+                    lines[-1] = json.dumps(last, separators=(",", ":"))
+                    _atomic_write_text(history_path, "\n".join(lines) + "\n")
+        except (OSError, ValueError):
+            pass
+
+
 def bump_version(
     bump: str = "minor",
     reason: str = "wisdom update",
     push: bool = False,
     engine_dir: Path = ENGINE_DIR,
+    extra_commit_files: list[Path] | tuple[Path, ...] | None = None,
 ) -> dict[str, Any]:
     ver_path = engine_dir / "VERSION"
     weights_path = engine_dir / "weights.json"
@@ -257,15 +294,37 @@ def bump_version(
             weights_meta = entry
 
     _update_principles_header(principles_path, new_ver, clean_reason, timestamp)
+    _update_tracked_training_files(
+        engine_dir=engine_dir,
+        old_ver=old_ver,
+        new_ver=new_ver,
+        bump_meta=weights_meta
+        or {
+            "version": new_ver,
+            "previous_version": old_ver,
+            "bump": bump,
+            "timestamp": timestamp,
+            "reason": clean_reason,
+        },
+    )
 
     git_result: dict[str, Any] = {"pushed": False}
     if push:
         repo_root = engine_dir.parents[1]
         staged: list[str] = []
-        for fname in SCOPED_COMMIT_FILES:
-            fpath = engine_dir / fname
-            if fpath.exists():
-                rel = fpath.relative_to(repo_root).as_posix()
+        seen: set[str] = set()
+        candidates: list[Path] = [engine_dir / fname for fname in SCOPED_COMMIT_FILES]
+        if extra_commit_files:
+            candidates.extend(Path(p) for p in extra_commit_files)
+        for fpath in candidates:
+            if not fpath.exists():
+                continue
+            try:
+                rel = fpath.resolve().relative_to(repo_root.resolve()).as_posix()
+            except ValueError:
+                continue
+            if rel not in seen:
+                seen.add(rel)
                 staged.append(rel)
         if staged:
             msg = _clean_ascii_no_dashes(f"chore(carlsen-mind): bump uci_carlsen_mind to {new_ver} - {clean_reason}")
