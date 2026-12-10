@@ -44,7 +44,7 @@ TRACKED_TRAINING_HISTORY_PATH = CARLSEN_DIR / "training_history.jsonl"
 DEFAULT_OUT_DIR = ROOT / "out" / "uci-carlsen-mind-tournament"
 SF_ANALYSIS_NAME = "Stockfish 19"
 SF_PLAYER_NAME = "Stockfish 19"
-QUEEN_PLAYER_NAME = "Queen (pawn-8)"
+QUEEN_PLAYER_NAME = "Queen (pawn-8 4-bit)"
 QUEEN_MODEL_NAME = "princeton-nlp/queen_pawn-8"
 DEFAULT_QUEEN_ENDPOINT_FILE = Path("out/ai-natural-neon-orch/queen-colab/endpoint.json")
 DEFAULT_QUEEN_TOKEN_FILE = Path("out/ai-natural-neon-orch/queen-colab/.queen_token")
@@ -99,6 +99,9 @@ def canonical_player_name(name: str) -> str:
     if _CARLSEN_VERSION_RE.match(raw):
         return "uci_carlsen_mind"
     if "queen" in raw.lower() and "pawn-8" in raw.lower():
+        low = raw.lower()
+        if "fp8" in low or "bf16" in low:
+            return raw
         return QUEEN_PLAYER_NAME
     return raw
 
@@ -691,6 +694,27 @@ def resolve_queen_token(token_file: Path | None) -> str | None:
     return env_token or None
 
 
+def resolve_queen_display_name(explicit_name: str | None, endpoint_file: Path) -> str:
+    """Resolve Queen display name from --queen-name or endpoint.json quantization."""
+    if explicit_name and explicit_name.strip():
+        return explicit_name.strip()
+    resolved = _resolve_repo_path(endpoint_file)
+    if resolved.is_file():
+        try:
+            data = json.loads(resolved.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = None
+        if isinstance(data, dict):
+            quant = str(data.get("quantization") or "").strip().lower()
+            if quant in ("w4a16", "int4", "4bit", "4-bit"):
+                return "Queen (pawn-8 4-bit)"
+            if quant == "fp8":
+                return "Queen (pawn-8 FP8)"
+            if quant in ("none", "bf16"):
+                return "Queen (pawn-8 BF16)"
+    return QUEEN_PLAYER_NAME
+
+
 def _is_backend_disconnect_error(exc: Exception) -> bool:
     """Return True when exc (or its cause/context chain) indicates a Colab/tunnel/network disconnect."""
     seen: set[int] = set()
@@ -881,6 +905,7 @@ def default_players(
     include_sf_d2: bool = False,
     include_playbook: bool = True,
     include_queen: bool = False,
+    queen_name: str = QUEEN_PLAYER_NAME,
 ) -> list[dict[str, Any]]:
     is_win = os.name == "nt"
     carlsen_bin = "engines/uci-carlsen-mind/uci-carlsen-mind.cmd" if is_win else "engines/uci-carlsen-mind/uci-carlsen-mind.sh"
@@ -891,7 +916,7 @@ def default_players(
     if include_queen:
         players.append({
             "key": "queen",
-            "name": QUEEN_PLAYER_NAME,
+            "name": (queen_name or QUEEN_PLAYER_NAME).strip() or QUEEN_PLAYER_NAME,
             "provider": "queen",
             "model": QUEEN_MODEL_NAME,
         })
@@ -1824,6 +1849,7 @@ def run_single_tournament(
     tracked_state_path: Path | None = TRACKED_TRAINING_STATE_PATH,
     tracked_history_path: Path | None = TRACKED_TRAINING_HISTORY_PATH,
     include_queen: bool = False,
+    queen_name: str = "",
     queen_url: str = "",
     queen_endpoint_file: Path = DEFAULT_QUEEN_ENDPOINT_FILE,
     queen_token_file: Path = DEFAULT_QUEEN_TOKEN_FILE,
@@ -1835,6 +1861,7 @@ def run_single_tournament(
     queen_inc_ms: int = DEFAULT_QUEEN_INC_MS,
 ) -> dict[str, Any]:
     carlsen_ver = read_carlsen_version()
+    resolved_queen_name = resolve_queen_display_name(queen_name, queen_endpoint_file)
     base_time_ms = max(60000, int(base_time_ms))
     queen_base_time_ms = max(60000, int(queen_base_time_ms))
     queen_inc_ms = max(0, int(queen_inc_ms))
@@ -1848,7 +1875,7 @@ def run_single_tournament(
                 0,
                 {
                     "key": "queen",
-                    "name": QUEEN_PLAYER_NAME,
+                    "name": resolved_queen_name,
                     "provider": "queen",
                     "model": QUEEN_MODEL_NAME,
                 },
@@ -1871,6 +1898,7 @@ def run_single_tournament(
             include_sf_d2=include_sf_d2,
             include_playbook=not no_playbook,
             include_queen=include_queen,
+            queen_name=resolved_queen_name,
         )
         if include_queen:
             if no_playbook:
@@ -2690,7 +2718,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--include-queen",
         action="store_true",
-        help="Include live 4-bit Queen (pawn-8) competitor in the round-robin (10 min per player when Queen plays)",
+        help="Include live 4-bit Queen (pawn-8 4-bit) competitor in the round-robin (10 min per player when Queen plays)",
+    )
+    parser.add_argument(
+        "--queen-name",
+        type=str,
+        default="",
+        help="Explicit Queen display name (default: auto-resolved from --queen-endpoint-file quantization)",
     )
     parser.add_argument(
         "--queen-url",
@@ -2826,6 +2860,7 @@ def main(argv: list[str] | None = None) -> int:
                 eval_depth=args.eval_depth,
                 no_playbook=args.no_playbook,
                 include_queen=args.include_queen,
+                queen_name=args.queen_name,
                 queen_url=args.queen_url,
                 queen_endpoint_file=args.queen_endpoint_file,
                 queen_token_file=args.queen_token_file,
