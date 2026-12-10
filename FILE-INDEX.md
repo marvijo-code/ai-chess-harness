@@ -185,7 +185,7 @@ Indexed files: 306 (tools: 97, engines: 109, tests: 48, root/docs/other: 52).
 - `engines/queen-competitor/queen_uci.py` - Thin, zero-GPU UCI wrapper for the Queen GPU inference server.; defs: parse_position_with_history, format_thinking_text, build_comment_summary, request_queen_move, run_uci_loop, main
 - `engines/queen-competitor/setup_queen.sh` - Setup and launch Queen (princeton-nlp/queen_pawn-8) on Linux CUDA 13 (Colab Pro+ L4/A100 or GCP Spot L4).
 - `engines/uci-carlsen-mind/.gitignore` - text file
-- `engines/uci-carlsen-mind/CARLSEN_PRINCIPLES.md` - Carlsen Mind Batch Report: merged_4_eras_childhood_rising_peak_lichess
+- `engines/uci-carlsen-mind/CARLSEN_PRINCIPLES.md` - Carlsen Mind Batch Report: merged_5_eras_100pct_career
 - `engines/uci-carlsen-mind/README.md` - uci_carlsen_mind
 - `engines/uci-carlsen-mind/VERSION` - text file
 - `engines/uci-carlsen-mind/bump_version.py` - Version-bump and optional scoped git-push helper for uci_carlsen_mind.; defs: read_version, compute_next_version, bump_version, main; flags: --bump, --reason, --push, --engine-dir

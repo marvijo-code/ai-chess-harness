@@ -1,31 +1,33 @@
 {
-  "batch_name": "merged_4_eras_childhood_rising_peak_lichess",
+  "batch_name": "merged_5_eras_100pct_career",
   "meta": {
     "source_cache_files": [
       "batch_01_childhood.games.jsonl",
       "batch_02_rising_gm.games.jsonl",
       "batch_04_peak_wcc_otb.games.jsonl",
+      "batch_05_modern_otb.games.jsonl",
       "batch_03_lichess.games.jsonl"
     ],
     "eras_included": [
       "Childhood OTB (2000-2004)",
       "Rising GM OTB (2005-2009)",
       "Peak WCC OTB (2010-2022)",
+      "Modern OTB (2023-2026)",
       "Lichess Online (2018-2026)"
     ]
   },
   "summary": {
-    "total_games_analyzed": 6976,
+    "total_games_analyzed": 10125,
     "errors": 0,
-    "wins": 3830,
-    "draws": 1878,
-    "losses": 1268,
-    "win_rate_pct": 54.9,
-    "bracket_a_clean_wins": 1236,
-    "bracket_a_pct_of_wins": 32.3,
-    "bracket_b_blunder_wins": 2594,
-    "bracket_b_pct_of_wins": 67.7,
-    "multipv_positions_analyzed": 214692,
+    "wins": 5918,
+    "draws": 2497,
+    "losses": 1710,
+    "win_rate_pct": 58.4,
+    "bracket_a_clean_wins": 2089,
+    "bracket_a_pct_of_wins": 35.3,
+    "bracket_b_blunder_wins": 3829,
+    "bracket_b_pct_of_wins": 64.7,
+    "multipv_positions_analyzed": 362827,
     "date_range": {
       "earliest": "2001.01.05",
       "latest": "2026.11.25"
@@ -43,207 +45,213 @@
     {
       "heuristic": "move_order_flexibility_keep_tension",
       "description": "Preserve capture tension rather than releasing prematurely.",
-      "clean_win_count": 1227,
-      "clean_win_pct": 99.3,
-      "win_count": 3797,
+      "clean_win_count": 2071,
+      "clean_win_pct": 99.1,
+      "win_count": 5866,
       "win_pct": 99.1,
-      "non_win_count": 3119,
+      "non_win_count": 4170,
       "non_win_pct": 99.1,
       "lift_vs_non_wins": 1.0,
-      "win_rate_pp_lift": -0.0,
+      "win_rate_pp_lift": 0.0,
       "samples": [
         {
-          "date": "2001.01.07",
-          "opponent": "Fant,G",
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
           "move_num": 3,
-          "san": "Nc3"
+          "san": "Bb5"
         },
         {
-          "date": "2001.01.10",
-          "opponent": "Johansen,KR",
-          "move_num": 3,
-          "san": "Nc3"
+          "date": "2010.01.18",
+          "opponent": "Van Wely,L",
+          "move_num": 4,
+          "san": "Nbd7"
         },
         {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 2,
-          "san": "Nf6"
+          "date": "2010.01.17",
+          "opponent": "Smeets,J",
+          "move_num": 3,
+          "san": "d4"
         }
       ]
     },
     {
       "heuristic": "space_gain_central_clamp",
       "description": "Claim central space or anchor minor piece in extended center.",
-      "clean_win_count": 1224,
-      "clean_win_pct": 99.0,
-      "win_count": 3766,
-      "win_pct": 98.3,
-      "non_win_count": 3112,
-      "non_win_pct": 98.9,
+      "clean_win_count": 2066,
+      "clean_win_pct": 98.9,
+      "win_count": 5824,
+      "win_pct": 98.4,
+      "non_win_count": 4169,
+      "non_win_pct": 99.1,
       "lift_vs_non_wins": 0.99,
-      "win_rate_pp_lift": -0.1,
+      "win_rate_pp_lift": -0.2,
       "samples": [
         {
-          "date": "2001.01.07",
-          "opponent": "Fant,G",
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
           "move_num": 1,
           "san": "e4"
         },
         {
-          "date": "2001.01.10",
-          "opponent": "Johansen,KR",
-          "move_num": 1,
-          "san": "e4"
+          "date": "2010.01.18",
+          "opponent": "Van Wely,L",
+          "move_num": 3,
+          "san": "d5"
         },
         {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
+          "date": "2010.01.17",
+          "opponent": "Smeets,J",
           "move_num": 1,
-          "san": "e5"
+          "san": "c4"
         }
       ]
     },
     {
       "heuristic": "piece_coordination_regroup",
       "description": "Reposition rook to open/7th file or regroup minor piece to harmonious square.",
-      "clean_win_count": 965,
-      "clean_win_pct": 78.1,
-      "win_count": 3046,
-      "win_pct": 79.5,
-      "non_win_count": 2825,
-      "non_win_pct": 89.8,
+      "clean_win_count": 1656,
+      "clean_win_pct": 79.3,
+      "win_count": 4733,
+      "win_pct": 80.0,
+      "non_win_count": 3796,
+      "non_win_pct": 90.2,
       "lift_vs_non_wins": 0.89,
       "win_rate_pp_lift": -3.0,
       "samples": [
         {
-          "date": "2001.01.07",
-          "opponent": "Fant,G",
-          "move_num": 15,
-          "san": "Be3"
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 21,
+          "san": "Bf4"
         },
         {
-          "date": "2001.01.10",
-          "opponent": "Johansen,KR",
-          "move_num": 17,
-          "san": "Rhd1"
+          "date": "2010.01.18",
+          "opponent": "Van Wely,L",
+          "move_num": 9,
+          "san": "Re8"
         },
         {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 14,
-          "san": "Ne6"
+          "date": "2010.01.17",
+          "opponent": "Smeets,J",
+          "move_num": 24,
+          "san": "Ra7"
         }
       ]
     },
     {
       "heuristic": "flank_pawn_probe",
       "description": "Push flank pawn (a/b/g/h) to gain space, fix targets, or test opponent shell.",
-      "clean_win_count": 849,
-      "clean_win_pct": 68.7,
-      "win_count": 2518,
-      "win_pct": 65.7,
-      "non_win_count": 2247,
-      "non_win_pct": 71.4,
-      "lift_vs_non_wins": 0.92,
-      "win_rate_pp_lift": -2.1,
+      "clean_win_count": 1455,
+      "clean_win_pct": 69.7,
+      "win_count": 4010,
+      "win_pct": 67.8,
+      "non_win_count": 3080,
+      "non_win_pct": 73.2,
+      "lift_vs_non_wins": 0.93,
+      "win_rate_pp_lift": -1.9,
       "samples": [
+        {
+          "date": "2010.01.18",
+          "opponent": "Van Wely,L",
+          "move_num": 30,
+          "san": "g5"
+        },
+        {
+          "date": "2010.01.17",
+          "opponent": "Smeets,J",
+          "move_num": 26,
+          "san": "h4"
+        },
         {
           "date": "2001.01.07",
           "opponent": "Fant,G",
           "move_num": 12,
           "san": "h4"
-        },
-        {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 36,
-          "san": "g4"
-        },
-        {
-          "date": "2001.04.08",
-          "opponent": "Flores,R",
-          "move_num": 15,
-          "san": "a4"
         }
       ]
     },
     {
       "heuristic": "prophylactic_king_pawn_nudge",
       "description": "Quiet wing-pawn or king safety nudge (h3/a3/Kh1) before committing.",
-      "clean_win_count": 746,
-      "clean_win_pct": 60.4,
-      "win_count": 2295,
-      "win_pct": 59.9,
-      "non_win_count": 2126,
-      "non_win_pct": 67.6,
+      "clean_win_count": 1275,
+      "clean_win_pct": 61.0,
+      "win_count": 3592,
+      "win_pct": 60.7,
+      "non_win_count": 2854,
+      "non_win_pct": 67.8,
       "lift_vs_non_wins": 0.89,
-      "win_rate_pp_lift": -3.0,
+      "win_rate_pp_lift": -2.7,
       "samples": [
+        {
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 9,
+          "san": "h3"
+        },
+        {
+          "date": "2010.01.17",
+          "opponent": "Smeets,J",
+          "move_num": 12,
+          "san": "g3"
+        },
         {
           "date": "2001.01.07",
           "opponent": "Fant,G",
           "move_num": 5,
           "san": "a3"
-        },
-        {
-          "date": "2001.01.10",
-          "opponent": "Johansen,KR",
-          "move_num": 14,
-          "san": "h3"
-        },
-        {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 7,
-          "san": "h6"
         }
       ]
     },
     {
       "heuristic": "move_order_flexibility_delay_castle",
       "description": "Delay castling while developing to keep king/rook options flexible.",
-      "clean_win_count": 567,
-      "clean_win_pct": 45.9,
-      "win_count": 1576,
-      "win_pct": 41.1,
-      "non_win_count": 1495,
-      "non_win_pct": 47.5,
-      "lift_vs_non_wins": 0.87,
-      "win_rate_pp_lift": -3.6,
+      "clean_win_count": 978,
+      "clean_win_pct": 46.8,
+      "win_count": 2591,
+      "win_pct": 43.8,
+      "non_win_count": 2041,
+      "non_win_pct": 48.5,
+      "lift_vs_non_wins": 0.9,
+      "win_rate_pp_lift": -2.5,
       "samples": [
+        {
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 4,
+          "san": "Ba4"
+        },
+        {
+          "date": "2010.01.18",
+          "opponent": "Van Wely,L",
+          "move_num": 7,
+          "san": "c6"
+        },
         {
           "date": "2001.01.07",
           "opponent": "Fant,G",
           "move_num": 15,
           "san": "Be3"
-        },
-        {
-          "date": "2001.01.10",
-          "opponent": "Johansen,KR",
-          "move_num": 14,
-          "san": "h3"
-        },
-        {
-          "date": "2001.04.12",
-          "opponent": "Aarefjord,Christian",
-          "move_num": 5,
-          "san": "d5"
         }
       ]
     },
     {
       "heuristic": "minor_piece_imbalance_trade",
       "description": "Trade minor pieces asymmetrically (B for N or N for B) to create imbalance.",
-      "clean_win_count": 500,
-      "clean_win_pct": 40.5,
-      "win_count": 1564,
-      "win_pct": 40.8,
-      "non_win_count": 1579,
-      "non_win_pct": 50.2,
-      "lift_vs_non_wins": 0.81,
-      "win_rate_pp_lift": -5.1,
+      "clean_win_count": 880,
+      "clean_win_pct": 42.1,
+      "win_count": 2487,
+      "win_pct": 42.0,
+      "non_win_count": 2089,
+      "non_win_pct": 49.7,
+      "lift_vs_non_wins": 0.85,
+      "win_rate_pp_lift": -4.1,
       "samples": [
+        {
+          "date": "2010.01.18",
+          "opponent": "Van Wely,L",
+          "move_num": 20,
+          "san": "Nxf4"
+        },
         {
           "date": "2001.01.07",
           "opponent": "Fant,G",
@@ -255,27 +263,27 @@
           "opponent": "Hagberg,Oivind",
           "move_num": 15,
           "san": "Bxf3"
-        },
-        {
-          "date": "2001.04.10",
-          "opponent": "Kabashaj,Agron",
-          "move_num": 11,
-          "san": "Bxf3"
         }
       ]
     },
     {
       "heuristic": "pawn_structure_micro_damage",
       "description": "Inflict isolated/doubled pawn flaw on opponent structure.",
-      "clean_win_count": 470,
-      "clean_win_pct": 38.0,
-      "win_count": 1515,
-      "win_pct": 39.6,
-      "non_win_count": 1505,
-      "non_win_pct": 47.8,
+      "clean_win_count": 780,
+      "clean_win_pct": 37.3,
+      "win_count": 2371,
+      "win_pct": 40.1,
+      "non_win_count": 2043,
+      "non_win_pct": 48.6,
       "lift_vs_non_wins": 0.83,
       "win_rate_pp_lift": -4.7,
       "samples": [
+        {
+          "date": "2010.01.17",
+          "opponent": "Smeets,J",
+          "move_num": 18,
+          "san": "axb4"
+        },
         {
           "date": "2001.04.07",
           "opponent": "Hagberg,Oivind",
@@ -287,26 +295,20 @@
           "opponent": "Kabashaj,Agron",
           "move_num": 15,
           "san": "Nxb2"
-        },
-        {
-          "date": "2001.04.12",
-          "opponent": "Aarefjord,Christian",
-          "move_num": 51,
-          "san": "Rxh2"
         }
       ]
     },
     {
       "heuristic": "endgame_king_activation",
       "description": "Activate king toward center/4th-5th rank early in simplified endgames.",
-      "clean_win_count": 335,
-      "clean_win_pct": 27.1,
-      "win_count": 1122,
-      "win_pct": 29.3,
-      "non_win_count": 1459,
-      "non_win_pct": 46.4,
+      "clean_win_count": 576,
+      "clean_win_pct": 27.6,
+      "win_count": 1760,
+      "win_pct": 29.7,
+      "non_win_count": 2000,
+      "non_win_pct": 47.5,
       "lift_vs_non_wins": 0.63,
-      "win_rate_pp_lift": -11.4,
+      "win_rate_pp_lift": -11.6,
       "samples": [
         {
           "date": "2001.04.12",
@@ -331,15 +333,21 @@
     {
       "heuristic": "queen_keep_complexity",
       "description": "Decline equal queen trade to preserve winning chances and opponent burden.",
-      "clean_win_count": 157,
-      "clean_win_pct": 12.7,
-      "win_count": 463,
+      "clean_win_count": 248,
+      "clean_win_pct": 11.9,
+      "win_count": 715,
       "win_pct": 12.1,
-      "non_win_count": 434,
-      "non_win_pct": 13.8,
-      "lift_vs_non_wins": 0.88,
-      "win_rate_pp_lift": -3.3,
+      "non_win_count": 573,
+      "non_win_pct": 13.6,
+      "lift_vs_non_wins": 0.89,
+      "win_rate_pp_lift": -2.9,
       "samples": [
+        {
+          "date": "2010.01.18",
+          "opponent": "Van Wely,L",
+          "move_num": 18,
+          "san": "Rd8"
+        },
         {
           "date": "2002.??.??",
           "opponent": "Gulbrandsen,Gustav",
@@ -351,26 +359,20 @@
           "opponent": "Berg,O",
           "move_num": 14,
           "san": "Qe3"
-        },
-        {
-          "date": "2003.09.17",
-          "opponent": "Krivoborodov,E",
-          "move_num": 15,
-          "san": "Be3"
         }
       ]
     },
     {
       "heuristic": "queen_trade_simplification",
       "description": "Trade queens once ahead (>= +40 cp) to steer into clean technical conversion.",
-      "clean_win_count": 84,
-      "clean_win_pct": 6.8,
-      "win_count": 250,
+      "clean_win_count": 144,
+      "clean_win_pct": 6.9,
+      "win_count": 386,
       "win_pct": 6.5,
-      "non_win_count": 126,
+      "non_win_count": 169,
       "non_win_pct": 4.0,
-      "lift_vs_non_wins": 1.63,
-      "win_rate_pp_lift": 11.6,
+      "lift_vs_non_wins": 1.62,
+      "win_rate_pp_lift": 11.1,
       "samples": [
         {
           "date": "2002.04.15",
@@ -397,13 +399,31 @@
     {
       "cause": "unresolved_tension_patience",
       "description": "Maintained capture tension >= 3 plies until opponent mis-resolved it.",
-      "count": 2523,
-      "pct_of_blunder_wins": 97.3,
-      "pct_of_all_wins": 65.9,
-      "non_win_count": 2944,
-      "non_win_pct": 93.6,
-      "lift_vs_non_wins": 1.04,
+      "count": 3722,
+      "pct_of_blunder_wins": 97.2,
+      "pct_of_all_wins": 62.9,
+      "non_win_count": 3953,
+      "non_win_pct": 94.0,
+      "lift_vs_non_wins": 1.03,
       "samples": [
+        {
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 33,
+          "san": "Bg7",
+          "drop_cp": 192,
+          "eval_before": 7,
+          "eval_after": 199
+        },
+        {
+          "date": "2010.01.17",
+          "opponent": "Smeets,J",
+          "move_num": 24,
+          "san": "Rd7",
+          "drop_cp": 248,
+          "eval_before": 27,
+          "eval_after": 275
+        },
         {
           "date": "2001.01.07",
           "opponent": "Fant,G",
@@ -412,37 +432,37 @@
           "drop_cp": 264,
           "eval_before": 129,
           "eval_after": 393
-        },
-        {
-          "date": "2001.01.10",
-          "opponent": "Johansen,KR",
-          "move_num": 18,
-          "san": "Qa5",
-          "drop_cp": 184,
-          "eval_before": 90,
-          "eval_after": 274
-        },
-        {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 33,
-          "san": "Rf7",
-          "drop_cp": 156,
-          "eval_before": -163,
-          "eval_after": -7
         }
       ]
     },
     {
       "cause": "quiet_waiting_impatience",
       "description": "Played quiet non-forcing improving move right before opponent overextended.",
-      "count": 2073,
-      "pct_of_blunder_wins": 79.9,
-      "pct_of_all_wins": 54.1,
-      "non_win_count": 2734,
-      "non_win_pct": 86.9,
-      "lift_vs_non_wins": 0.92,
+      "count": 3046,
+      "pct_of_blunder_wins": 79.6,
+      "pct_of_all_wins": 51.5,
+      "non_win_count": 3683,
+      "non_win_pct": 87.5,
+      "lift_vs_non_wins": 0.91,
       "samples": [
+        {
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 33,
+          "san": "Bg7",
+          "drop_cp": 192,
+          "eval_before": 7,
+          "eval_after": 199
+        },
+        {
+          "date": "2010.01.17",
+          "opponent": "Smeets,J",
+          "move_num": 24,
+          "san": "Rd7",
+          "drop_cp": 248,
+          "eval_before": 27,
+          "eval_after": 275
+        },
         {
           "date": "2001.01.07",
           "opponent": "Fant,G",
@@ -451,37 +471,28 @@
           "drop_cp": 264,
           "eval_before": 129,
           "eval_after": 393
-        },
-        {
-          "date": "2001.01.10",
-          "opponent": "Johansen,KR",
-          "move_num": 18,
-          "san": "Qa5",
-          "drop_cp": 184,
-          "eval_before": 90,
-          "eval_after": 274
-        },
-        {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 33,
-          "san": "Rf7",
-          "drop_cp": 156,
-          "eval_before": -163,
-          "eval_after": -7
         }
       ]
     },
     {
       "cause": "asymmetric_imbalance_complexity",
       "description": "Maintained asymmetric piece/bishop imbalance where calculation erred.",
-      "count": 1227,
-      "pct_of_blunder_wins": 47.3,
-      "pct_of_all_wins": 32.0,
-      "non_win_count": 2016,
-      "non_win_pct": 64.1,
-      "lift_vs_non_wins": 0.74,
+      "count": 1851,
+      "pct_of_blunder_wins": 48.3,
+      "pct_of_all_wins": 31.3,
+      "non_win_count": 2717,
+      "non_win_pct": 64.6,
+      "lift_vs_non_wins": 0.75,
       "samples": [
+        {
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 33,
+          "san": "Bg7",
+          "drop_cp": 192,
+          "eval_before": 7,
+          "eval_after": 199
+        },
         {
           "date": "2001.01.07",
           "opponent": "Fant,G",
@@ -499,28 +510,37 @@
           "drop_cp": 184,
           "eval_before": 90,
           "eval_after": 274
-        },
-        {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 33,
-          "san": "Rf7",
-          "drop_cp": 156,
-          "eval_before": -163,
-          "eval_after": -7
         }
       ]
     },
     {
       "cause": "king_safety_anxiety",
       "description": "Focused pressure near airy/weakened enemy king with queens on.",
-      "count": 495,
-      "pct_of_blunder_wins": 19.1,
-      "pct_of_all_wins": 12.9,
-      "non_win_count": 1224,
-      "non_win_pct": 38.9,
-      "lift_vs_non_wins": 0.49,
+      "count": 778,
+      "pct_of_blunder_wins": 20.3,
+      "pct_of_all_wins": 13.1,
+      "non_win_count": 1717,
+      "non_win_pct": 40.8,
+      "lift_vs_non_wins": 0.5,
       "samples": [
+        {
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 33,
+          "san": "Bg7",
+          "drop_cp": 192,
+          "eval_before": 7,
+          "eval_after": 199
+        },
+        {
+          "date": "2010.01.17",
+          "opponent": "Smeets,J",
+          "move_num": 24,
+          "san": "Rd7",
+          "drop_cp": 248,
+          "eval_before": 27,
+          "eval_after": 275
+        },
         {
           "date": "2001.01.07",
           "opponent": "Fant,G",
@@ -529,36 +549,18 @@
           "drop_cp": 264,
           "eval_before": 129,
           "eval_after": 393
-        },
-        {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 33,
-          "san": "Rf7",
-          "drop_cp": 156,
-          "eval_before": -163,
-          "eval_after": -7
-        },
-        {
-          "date": "2001.04.08",
-          "opponent": "Flores,R",
-          "move_num": 15,
-          "san": "h4",
-          "drop_cp": 211,
-          "eval_before": -278,
-          "eval_after": -67
         }
       ]
     },
     {
       "cause": "mobility_bind_squeeze",
       "description": "Squeezed opponent legal moves downward over prior 4+ plies.",
-      "count": 443,
-      "pct_of_blunder_wins": 17.1,
+      "count": 687,
+      "pct_of_blunder_wins": 17.9,
       "pct_of_all_wins": 11.6,
-      "non_win_count": 1474,
-      "non_win_pct": 46.9,
-      "lift_vs_non_wins": 0.36,
+      "non_win_count": 2013,
+      "non_win_pct": 47.8,
+      "lift_vs_non_wins": 0.38,
       "samples": [
         {
           "date": "2001.08.12",
@@ -590,14 +592,53 @@
       ]
     },
     {
+      "cause": "multi_threat_overload",
+      "description": "Presented >= 2 simultaneous targets/threats right before opponent blundered.",
+      "count": 554,
+      "pct_of_blunder_wins": 14.5,
+      "pct_of_all_wins": 9.4,
+      "non_win_count": 947,
+      "non_win_pct": 22.5,
+      "lift_vs_non_wins": 0.64,
+      "samples": [
+        {
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 33,
+          "san": "Bg7",
+          "drop_cp": 192,
+          "eval_before": 7,
+          "eval_after": 199
+        },
+        {
+          "date": "2010.01.17",
+          "opponent": "Smeets,J",
+          "move_num": 24,
+          "san": "Rd7",
+          "drop_cp": 248,
+          "eval_before": 27,
+          "eval_after": 275
+        },
+        {
+          "date": "2001.01.07",
+          "opponent": "Fant,G",
+          "move_num": 21,
+          "san": "Rg4",
+          "drop_cp": 264,
+          "eval_before": 129,
+          "eval_after": 393
+        }
+      ]
+    },
+    {
       "cause": "time_pressure_squeeze",
       "description": "Opponent blundered under low clock or severe clock deficit.",
       "count": 381,
-      "pct_of_blunder_wins": 14.7,
-      "pct_of_all_wins": 9.9,
+      "pct_of_blunder_wins": 10.0,
+      "pct_of_all_wins": 6.4,
       "non_win_count": 325,
-      "non_win_pct": 10.3,
-      "lift_vs_non_wins": 1.42,
+      "non_win_pct": 7.7,
+      "lift_vs_non_wins": 1.29,
       "samples": [
         {
           "date": "2018.01.18",
@@ -629,52 +670,13 @@
       ]
     },
     {
-      "cause": "multi_threat_overload",
-      "description": "Presented >= 2 simultaneous targets/threats right before opponent blundered.",
-      "count": 362,
-      "pct_of_blunder_wins": 14.0,
-      "pct_of_all_wins": 9.5,
-      "non_win_count": 713,
-      "non_win_pct": 22.7,
-      "lift_vs_non_wins": 0.62,
-      "samples": [
-        {
-          "date": "2001.01.07",
-          "opponent": "Fant,G",
-          "move_num": 21,
-          "san": "Rg4",
-          "drop_cp": 264,
-          "eval_before": 129,
-          "eval_after": 393
-        },
-        {
-          "date": "2001.08.12",
-          "opponent": "Flaata,A",
-          "move_num": 26,
-          "san": "Rf7",
-          "drop_cp": 391,
-          "eval_before": 186,
-          "eval_after": 577
-        },
-        {
-          "date": "2001.??.??",
-          "opponent": "Gaasland,Glenn",
-          "move_num": 15,
-          "san": "Qxd4",
-          "drop_cp": 161,
-          "eval_before": -130,
-          "eval_after": 31
-        }
-      ]
-    },
-    {
       "cause": "long_equal_endgame_grind",
       "description": "Ground >= 12 plies in equal (|eval| <= 80 cp) endgame until opponent cracked.",
-      "count": 84,
-      "pct_of_blunder_wins": 3.2,
+      "count": 132,
+      "pct_of_blunder_wins": 3.4,
       "pct_of_all_wins": 2.2,
-      "non_win_count": 1020,
-      "non_win_pct": 32.4,
+      "non_win_count": 1437,
+      "non_win_pct": 34.2,
       "lift_vs_non_wins": 0.1,
       "samples": [
         {
@@ -711,183 +713,183 @@
     {
       "tiebreaker": "castle_now_vs_delay_castle",
       "description": "Castle immediately rather than delaying",
-      "count": 11482,
-      "against_count": 3624,
-      "total_opportunities": 15106,
+      "count": 18636,
+      "against_count": 5896,
+      "total_opportunities": 24532,
       "preference_rate": 76.0,
-      "z_score": 63.93,
-      "win_rate_lift_pp": -8.7,
-      "win_rate_when_chosen_pct": 46.2,
+      "z_score": 81.34,
+      "win_rate_lift_pp": -4.9,
+      "win_rate_when_chosen_pct": 53.6,
       "samples": [
         {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
-          "move_num": 9,
+          "date": "2005.01.01",
+          "opponent": "Johannessen,LE",
+          "move_num": 4,
           "san": "O-O",
-          "other_san": "Bb4"
+          "other_san": "d6"
         },
         {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
-          "move_num": 9,
+          "date": "2005.01.01",
+          "opponent": "Johannessen,LE",
+          "move_num": 4,
           "san": "O-O",
-          "other_san": "h6"
+          "other_san": "c5"
         },
         {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
-          "move_num": 9,
+          "date": "2005.01.01",
+          "opponent": "Johannessen,LE",
+          "move_num": 4,
           "san": "O-O",
-          "other_san": "Bb4"
+          "other_san": "d6"
         }
       ]
     },
     {
       "tiebreaker": "accept_pawn_flaw_for_activity",
       "description": "Accept doubled/isolated pawn structure for piece activity",
-      "count": 4361,
-      "against_count": 3128,
-      "total_opportunities": 7489,
-      "preference_rate": 58.2,
-      "z_score": 14.25,
-      "win_rate_lift_pp": -9.1,
-      "win_rate_when_chosen_pct": 45.8,
+      "count": 7242,
+      "against_count": 5084,
+      "total_opportunities": 12326,
+      "preference_rate": 58.8,
+      "z_score": 19.44,
+      "win_rate_lift_pp": -5.9,
+      "win_rate_when_chosen_pct": 52.6,
       "samples": [
         {
-          "date": "2001.01.08",
-          "opponent": "Nilssen,J",
-          "move_num": 10,
-          "san": "cxb5",
-          "other_san": "Bd3"
+          "date": "2005.01.01",
+          "opponent": "Johannessen,LE",
+          "move_num": 15,
+          "san": "bxc6",
+          "other_san": "Nf8"
         },
         {
-          "date": "2001.01.08",
-          "opponent": "Nilssen,J",
-          "move_num": 10,
-          "san": "cxb5",
-          "other_san": "Bg5"
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 5,
+          "san": "cxd4",
+          "other_san": "e6"
         },
         {
-          "date": "2001.01.08",
-          "opponent": "Tallaksen,G",
-          "move_num": 7,
-          "san": "dxe4",
-          "other_san": "Nxe4"
-        }
-      ]
-    },
-    {
-      "tiebreaker": "knight_dev_vs_bishop_dev",
-      "description": "Develop knight before bishop when eval is equal",
-      "count": 2195,
-      "against_count": 1385,
-      "total_opportunities": 3580,
-      "preference_rate": 61.3,
-      "z_score": 13.54,
-      "win_rate_lift_pp": -6.2,
-      "win_rate_when_chosen_pct": 48.7,
-      "samples": [
-        {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
-          "move_num": 7,
-          "san": "Nbd7",
-          "other_san": "Bb4"
-        },
-        {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
-          "move_num": 7,
-          "san": "Nbd7",
-          "other_san": "Be7"
-        },
-        {
-          "date": "2001.01.08",
-          "opponent": "Tallaksen,G",
-          "move_num": 3,
-          "san": "Nf6",
-          "other_san": "Be7"
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 5,
+          "san": "cxd4",
+          "other_san": "h6"
         }
       ]
     },
     {
       "tiebreaker": "trade_queens_vs_keep_queens",
       "description": "Trade queens to simplify into an endgame",
-      "count": 816,
-      "against_count": 367,
-      "total_opportunities": 1183,
-      "preference_rate": 69.0,
-      "z_score": 13.05,
-      "win_rate_lift_pp": -18.4,
-      "win_rate_when_chosen_pct": 36.5,
+      "count": 1336,
+      "against_count": 569,
+      "total_opportunities": 1905,
+      "preference_rate": 70.1,
+      "z_score": 17.57,
+      "win_rate_lift_pp": -14.9,
+      "win_rate_when_chosen_pct": 43.6,
       "samples": [
         {
-          "date": "2001.01.08",
-          "opponent": "Tallaksen,G",
-          "move_num": 19,
-          "san": "Qxd3",
-          "other_san": "Qe7"
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 33,
+          "san": "Qxb5",
+          "other_san": "Qc5+"
         },
         {
-          "date": "2001.01.08",
-          "opponent": "Tallaksen,G",
-          "move_num": 19,
-          "san": "Qxd3",
-          "other_san": "Qc6"
+          "date": "2010.01.16",
+          "opponent": "Tiviakov,S",
+          "move_num": 21,
+          "san": "Qxa4",
+          "other_san": "Rxb2"
         },
         {
-          "date": "2001.04.19",
-          "opponent": "Caoili,A",
-          "move_num": 32,
-          "san": "Qxf7+",
-          "other_san": "Qf3"
+          "date": "2010.01.19",
+          "opponent": "Short,N",
+          "move_num": 39,
+          "san": "Qxg7+",
+          "other_san": "Qxd5"
+        }
+      ]
+    },
+    {
+      "tiebreaker": "knight_dev_vs_bishop_dev",
+      "description": "Develop knight before bishop when eval is equal",
+      "count": 3653,
+      "against_count": 2424,
+      "total_opportunities": 6077,
+      "preference_rate": 60.1,
+      "z_score": 15.77,
+      "win_rate_lift_pp": -3.7,
+      "win_rate_when_chosen_pct": 54.7,
+      "samples": [
+        {
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 2,
+          "san": "Nf3",
+          "other_san": "Bc4"
+        },
+        {
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 14,
+          "san": "Ng3",
+          "other_san": "Bg5"
+        },
+        {
+          "date": "2010.01.16",
+          "opponent": "Tiviakov,S",
+          "move_num": 4,
+          "san": "Nf6",
+          "other_san": "Bc5"
         }
       ]
     },
     {
       "tiebreaker": "trade_into_minor_imbalance",
       "description": "Create a bishop-vs-knight minor piece imbalance",
-      "count": 1767,
-      "against_count": 1292,
-      "total_opportunities": 3059,
+      "count": 2872,
+      "against_count": 2094,
+      "total_opportunities": 4966,
       "preference_rate": 57.8,
-      "z_score": 8.59,
-      "win_rate_lift_pp": -11.0,
-      "win_rate_when_chosen_pct": 43.9,
+      "z_score": 11.04,
+      "win_rate_lift_pp": -6.2,
+      "win_rate_when_chosen_pct": 52.3,
       "samples": [
         {
-          "date": "2001.01.08",
-          "opponent": "Nilssen,J",
-          "move_num": 13,
-          "san": "Bxd4",
-          "other_san": "Qd2"
+          "date": "2005.01.05",
+          "opponent": "Khalifman,A",
+          "move_num": 8,
+          "san": "Bxc6",
+          "other_san": "d4"
         },
         {
-          "date": "2001.01.08",
-          "opponent": "Nilssen,J",
-          "move_num": 13,
-          "san": "Bxd4",
-          "other_san": "Bd3"
+          "date": "2005.01.05",
+          "opponent": "Khalifman,A",
+          "move_num": 8,
+          "san": "Bxc6",
+          "other_san": "d3"
         },
         {
-          "date": "2001.01.09",
-          "opponent": "Grubert,C",
-          "move_num": 16,
-          "san": "Bxf3",
-          "other_san": "Bf5"
+          "date": "2010.01.18",
+          "opponent": "Van Wely,L",
+          "move_num": 33,
+          "san": "Bxd4",
+          "other_san": "Rd8"
         }
       ]
     },
     {
       "tiebreaker": "king_activity_vs_pawn_push",
       "description": "Activate the endgame king before pushing pawns",
-      "count": 1429,
-      "against_count": 1247,
-      "total_opportunities": 2676,
-      "preference_rate": 53.4,
-      "z_score": 3.52,
-      "win_rate_lift_pp": -15.4,
-      "win_rate_when_chosen_pct": 39.5,
+      "count": 2359,
+      "against_count": 2041,
+      "total_opportunities": 4400,
+      "preference_rate": 53.6,
+      "z_score": 4.79,
+      "win_rate_lift_pp": -12.9,
+      "win_rate_when_chosen_pct": 45.6,
       "samples": [
         {
           "date": "2001.01.08",
@@ -915,81 +917,115 @@
     {
       "tiebreaker": "centralize_rook_vs_pawn_push",
       "description": "Centralize or activate a rook instead of pushing central pawns",
-      "count": 960,
-      "against_count": 1309,
-      "total_opportunities": 2269,
-      "preference_rate": 42.3,
-      "z_score": -7.33,
-      "win_rate_lift_pp": -10.1,
-      "win_rate_when_chosen_pct": 44.8,
+      "count": 1484,
+      "against_count": 2124,
+      "total_opportunities": 3608,
+      "preference_rate": 41.1,
+      "z_score": -10.65,
+      "win_rate_lift_pp": -7.8,
+      "win_rate_when_chosen_pct": 50.7,
       "samples": [
         {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 27,
-          "san": "Rd6",
-          "other_san": "c6"
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 6,
+          "san": "Re1",
+          "other_san": "d3"
         },
         {
-          "date": "2001.01.11",
-          "opponent": "Sorensen,H",
-          "move_num": 16,
-          "san": "Rd8",
-          "other_san": "c5"
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 6,
+          "san": "Re1",
+          "other_san": "d4"
         },
         {
-          "date": "2001.04.09",
-          "opponent": "Breivik,Lars",
-          "move_num": 21,
-          "san": "Rbd1",
-          "other_san": "f5"
+          "date": "2005.01.05",
+          "opponent": "Khalifman,A",
+          "move_num": 5,
+          "san": "Re1",
+          "other_san": "d3"
         }
       ]
     },
     {
       "tiebreaker": "regroup_retreat_vs_forward_commit",
       "description": "Retreat/regroup an already-developed piece instead of pushing forward",
-      "count": 3371,
-      "against_count": 4402,
-      "total_opportunities": 7773,
-      "preference_rate": 43.4,
-      "z_score": -11.69,
-      "win_rate_lift_pp": -13.4,
-      "win_rate_when_chosen_pct": 41.5,
+      "count": 5541,
+      "against_count": 7413,
+      "total_opportunities": 12954,
+      "preference_rate": 42.8,
+      "z_score": -16.45,
+      "win_rate_lift_pp": -10.5,
+      "win_rate_when_chosen_pct": 48.0,
       "samples": [
+        {
+          "date": "2010.01.18",
+          "opponent": "Van Wely,L",
+          "move_num": 13,
+          "san": "Bf8",
+          "other_san": "Bb4"
+        },
+        {
+          "date": "2010.01.21",
+          "opponent": "Nakamura,Hi",
+          "move_num": 17,
+          "san": "Bf8",
+          "other_san": "Bg6"
+        },
         {
           "date": "2001.01.08",
           "opponent": "Tallaksen,G",
           "move_num": 14,
           "san": "Nd7",
           "other_san": "Qe7"
+        }
+      ]
+    },
+    {
+      "tiebreaker": "flank_pawn_probe_vs_central",
+      "description": "Probe with a flank pawn (a/b/g/h) instead of central pawn",
+      "count": 3783,
+      "against_count": 6020,
+      "total_opportunities": 9803,
+      "preference_rate": 38.6,
+      "z_score": -22.59,
+      "win_rate_lift_pp": -3.2,
+      "win_rate_when_chosen_pct": 55.2,
+      "samples": [
+        {
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 9,
+          "san": "a5",
+          "other_san": "e6"
         },
         {
-          "date": "2001.01.06",
-          "opponent": "Brameld,A",
-          "move_num": 7,
-          "san": "Be2",
-          "other_san": "Bb5+"
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 9,
+          "san": "h3",
+          "other_san": "d3"
         },
         {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 22,
-          "san": "Qf6",
-          "other_san": "Qf4"
+          "date": "2005.01.04",
+          "opponent": "Macieja,B",
+          "move_num": 3,
+          "san": "g6",
+          "other_san": "e6"
         }
       ]
     },
     {
       "tiebreaker": "king_activity_vs_pawn_grab",
       "description": "Activate the king in the endgame over grabbing a pawn",
-      "count": 127,
-      "against_count": 622,
-      "total_opportunities": 749,
-      "preference_rate": 17.0,
-      "z_score": -18.09,
-      "win_rate_lift_pp": -13.2,
-      "win_rate_when_chosen_pct": 41.7,
+      "count": 219,
+      "against_count": 1061,
+      "total_opportunities": 1280,
+      "preference_rate": 17.1,
+      "z_score": -23.53,
+      "win_rate_lift_pp": -9.1,
+      "win_rate_when_chosen_pct": 49.3,
       "samples": [
         {
           "date": "2002.01.09",
@@ -1017,116 +1053,89 @@
     {
       "tiebreaker": "keep_queens_vs_trade_queens",
       "description": "Keep queens on the board rather than simplifying",
-      "count": 734,
-      "against_count": 1632,
-      "total_opportunities": 2366,
-      "preference_rate": 31.0,
-      "z_score": -18.46,
-      "win_rate_lift_pp": -14.8,
-      "win_rate_when_chosen_pct": 40.1,
+      "count": 1138,
+      "against_count": 2672,
+      "total_opportunities": 3810,
+      "preference_rate": 29.9,
+      "z_score": -24.85,
+      "win_rate_lift_pp": -10.1,
+      "win_rate_when_chosen_pct": 48.3,
       "samples": [
+        {
+          "date": "2010.01.19",
+          "opponent": "Short,N",
+          "move_num": 31,
+          "san": "Qc1",
+          "other_san": "Qxg7+"
+        },
+        {
+          "date": "2010.01.19",
+          "opponent": "Short,N",
+          "move_num": 31,
+          "san": "Qc1",
+          "other_san": "Qxg7+"
+        },
         {
           "date": "2001.09.27",
           "opponent": "Indrebo,Kyrre",
           "move_num": 23,
           "san": "Rxc6",
           "other_san": "Qxe5"
-        },
-        {
-          "date": "2001.09.27",
-          "opponent": "Indrebo,Kyrre",
-          "move_num": 23,
-          "san": "Rxc6",
-          "other_san": "Qxe5"
-        },
-        {
-          "date": "2002.07.07",
-          "opponent": "Hansen,Vi",
-          "move_num": 30,
-          "san": "Ra1+",
-          "other_san": "Qxb5"
-        }
-      ]
-    },
-    {
-      "tiebreaker": "flank_pawn_probe_vs_central",
-      "description": "Probe with a flank pawn (a/b/g/h) instead of central pawn",
-      "count": 2235,
-      "against_count": 3734,
-      "total_opportunities": 5969,
-      "preference_rate": 37.4,
-      "z_score": -19.4,
-      "win_rate_lift_pp": -8.4,
-      "win_rate_when_chosen_pct": 46.5,
-      "samples": [
-        {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 4,
-          "san": "g6",
-          "other_san": "c5"
-        },
-        {
-          "date": "2001.04.19",
-          "opponent": "Caoili,A",
-          "move_num": 11,
-          "san": "b4",
-          "other_san": "c3"
-        },
-        {
-          "date": "2001.04.19",
-          "opponent": "Hitzgerova,G",
-          "move_num": 6,
-          "san": "b5",
-          "other_san": "d6"
         }
       ]
     },
     {
       "tiebreaker": "quiet_prophylaxis_vs_developing",
       "description": "Play quiet prophylaxis before finishing development",
-      "count": 1283,
-      "against_count": 2970,
-      "total_opportunities": 4253,
-      "preference_rate": 30.2,
-      "z_score": -25.87,
-      "win_rate_lift_pp": -10.7,
-      "win_rate_when_chosen_pct": 44.2,
+      "count": 2128,
+      "against_count": 4565,
+      "total_opportunities": 6693,
+      "preference_rate": 31.8,
+      "z_score": -29.79,
+      "win_rate_lift_pp": -6.3,
+      "win_rate_when_chosen_pct": 52.1,
       "samples": [
         {
-          "date": "2001.01.07",
-          "opponent": "Fant,G",
+          "date": "2010.01.19",
+          "opponent": "Short,N",
           "move_num": 5,
-          "san": "a3",
-          "other_san": "Bd2"
+          "san": "h3",
+          "other_san": "Be2"
         },
         {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 4,
-          "san": "g6",
-          "other_san": "Be7"
-        },
-        {
-          "date": "2001.01.11",
-          "opponent": "Sorensen,H",
-          "move_num": 8,
+          "date": "2010.01.21",
+          "opponent": "Nakamura,Hi",
+          "move_num": 3,
           "san": "a6",
-          "other_san": "Bb7"
+          "other_san": "Bd6"
+        },
+        {
+          "date": "2010.01.21",
+          "opponent": "Nakamura,Hi",
+          "move_num": 3,
+          "san": "a6",
+          "other_san": "Nge7"
         }
       ]
     },
     {
       "tiebreaker": "delay_castle_vs_castle_now",
       "description": "Delay castling to retain king/rook flexibility",
-      "count": 1812,
-      "against_count": 5741,
-      "total_opportunities": 7553,
+      "count": 2948,
+      "against_count": 9318,
+      "total_opportunities": 12266,
       "preference_rate": 24.0,
-      "z_score": -45.21,
-      "win_rate_lift_pp": -8.7,
-      "win_rate_when_chosen_pct": 46.2,
+      "z_score": -57.52,
+      "win_rate_lift_pp": -6.3,
+      "win_rate_when_chosen_pct": 52.1,
       "samples": [
+        {
+          "date": "2010.01.18",
+          "opponent": "Van Wely,L",
+          "move_num": 7,
+          "san": "c6",
+          "other_san": "O-O"
+        },
         {
           "date": "2001.04.12",
           "opponent": "Aarefjord,Christian",
@@ -1140,47 +1149,40 @@
           "move_num": 6,
           "san": "b5",
           "other_san": "O-O"
-        },
-        {
-          "date": "2001.08.10",
-          "opponent": "Plachkinova,T",
-          "move_num": 8,
-          "san": "Qb3",
-          "other_san": "O-O"
         }
       ]
     },
     {
       "tiebreaker": "keep_tension_vs_capture",
       "description": "Maintain board tension rather than releasing with a capture",
-      "count": 6217,
-      "against_count": 14426,
-      "total_opportunities": 20643,
-      "preference_rate": 30.1,
-      "z_score": -57.14,
-      "win_rate_lift_pp": -8.3,
-      "win_rate_when_chosen_pct": 46.6,
+      "count": 10045,
+      "against_count": 23909,
+      "total_opportunities": 33954,
+      "preference_rate": 29.6,
+      "z_score": -75.24,
+      "win_rate_lift_pp": -5.2,
+      "win_rate_when_chosen_pct": 53.3,
       "samples": [
         {
-          "date": "2001.01.08",
-          "opponent": "Nilssen,J",
-          "move_num": 5,
-          "san": "Nb5",
-          "other_san": "Nxc6"
+          "date": "2005.01.01",
+          "opponent": "Johannessen,LE",
+          "move_num": 7,
+          "san": "Nc6",
+          "other_san": "exd4"
         },
         {
-          "date": "2001.01.08",
-          "opponent": "Nilssen,J",
-          "move_num": 12,
-          "san": "Be3",
-          "other_san": "bxa6"
+          "date": "2005.01.01",
+          "opponent": "Johannessen,LE",
+          "move_num": 19,
+          "san": "Kh8",
+          "other_san": "Nxd5"
         },
         {
-          "date": "2001.01.09",
-          "opponent": "Grubert,C",
-          "move_num": 3,
-          "san": "d6",
-          "other_san": "Nxe4"
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 4,
+          "san": "Nc6",
+          "other_san": "cxd4"
         }
       ]
     }
@@ -1189,388 +1191,463 @@
     {
       "tiebreaker": "resolves_tension_vs_keep_tension",
       "description": "Open-discovered: resolves tension vs keep tension",
-      "count": 14426,
-      "against_count": 6217,
-      "total_opportunities": 20643,
-      "preference_rate": 69.9,
-      "z_score": 57.14,
-      "win_rate_lift_pp": -13.1,
-      "win_rate_when_chosen_pct": 41.8,
+      "count": 23909,
+      "against_count": 10045,
+      "total_opportunities": 33954,
+      "preference_rate": 70.4,
+      "z_score": 75.24,
+      "win_rate_lift_pp": -9.3,
+      "win_rate_when_chosen_pct": 49.2,
       "samples": [
         {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
-          "move_num": 6,
-          "san": "Bxd3",
-          "other_san": "Bg6"
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 5,
+          "san": "cxd4",
+          "other_san": "e6"
         },
         {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
-          "move_num": 20,
-          "san": "Bxb2",
-          "other_san": "Nd7"
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 5,
+          "san": "cxd4",
+          "other_san": "h6"
         },
         {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
-          "move_num": 20,
-          "san": "Bxb2",
-          "other_san": "Ng4"
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 33,
+          "san": "Qxb5",
+          "other_san": "Qc5+"
         }
       ]
     },
     {
       "tiebreaker": "resolves_tension_vs_forward_commit",
       "description": "Open-discovered: resolves tension vs forward commit",
-      "count": 5108,
-      "against_count": 2542,
-      "total_opportunities": 7650,
-      "preference_rate": 66.8,
-      "z_score": 29.34,
-      "win_rate_lift_pp": -10.7,
-      "win_rate_when_chosen_pct": 44.2,
+      "count": 8610,
+      "against_count": 4131,
+      "total_opportunities": 12741,
+      "preference_rate": 67.6,
+      "z_score": 39.68,
+      "win_rate_lift_pp": -6.4,
+      "win_rate_when_chosen_pct": 52.0,
       "samples": [
         {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
-          "move_num": 20,
-          "san": "Bxb2",
-          "other_san": "Ng4"
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 33,
+          "san": "Qxb5",
+          "other_san": "Qc5+"
         },
         {
-          "date": "2001.01.08",
-          "opponent": "Nilssen,J",
-          "move_num": 10,
-          "san": "cxb5",
-          "other_san": "Bd3"
+          "date": "2005.01.04",
+          "opponent": "Macieja,B",
+          "move_num": 13,
+          "san": "dxe5",
+          "other_san": "Qb6"
         },
         {
-          "date": "2001.01.08",
-          "opponent": "Nilssen,J",
-          "move_num": 10,
-          "san": "cxb5",
-          "other_san": "Bg5"
-        }
-      ]
-    },
-    {
-      "tiebreaker": "castle_now_vs_forward_commit",
-      "description": "Open-discovered: castle now vs forward commit",
-      "count": 2167,
-      "against_count": 641,
-      "total_opportunities": 2808,
-      "preference_rate": 77.2,
-      "z_score": 28.8,
-      "win_rate_lift_pp": -9.3,
-      "win_rate_when_chosen_pct": 45.6,
-      "samples": [
-        {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
-          "move_num": 9,
-          "san": "O-O",
-          "other_san": "Bb4"
-        },
-        {
-          "date": "2001.01.07",
-          "opponent": "Fant,G",
-          "move_num": 17,
-          "san": "O-O",
-          "other_san": "Nf4"
-        },
-        {
-          "date": "2001.01.12",
-          "opponent": "Moen,A",
-          "move_num": 7,
-          "san": "O-O",
-          "other_san": "Qe2"
+          "date": "2005.01.05",
+          "opponent": "Khalifman,A",
+          "move_num": 18,
+          "san": "exf6",
+          "other_san": "Bh6"
         }
       ]
     },
     {
       "tiebreaker": "resolves_tension_vs_flank_pawn_push",
       "description": "Open-discovered: resolves tension vs flank pawn push",
-      "count": 2552,
-      "against_count": 872,
-      "total_opportunities": 3424,
-      "preference_rate": 74.5,
-      "z_score": 28.71,
-      "win_rate_lift_pp": -13.8,
-      "win_rate_when_chosen_pct": 41.1,
+      "count": 4163,
+      "against_count": 1447,
+      "total_opportunities": 5610,
+      "preference_rate": 74.2,
+      "z_score": 36.26,
+      "win_rate_lift_pp": -9.6,
+      "win_rate_when_chosen_pct": 48.9,
       "samples": [
+        {
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 5,
+          "san": "cxd4",
+          "other_san": "h6"
+        },
+        {
+          "date": "2010.01.17",
+          "opponent": "Smeets,J",
+          "move_num": 11,
+          "san": "exf6",
+          "other_san": "h4"
+        },
         {
           "date": "2001.01.08",
           "opponent": "Tallaksen,G",
           "move_num": 8,
           "san": "Nxe4",
           "other_san": "b6"
+        }
+      ]
+    },
+    {
+      "tiebreaker": "castle_now_vs_forward_commit",
+      "description": "Open-discovered: castle now vs forward commit",
+      "count": 3504,
+      "against_count": 1072,
+      "total_opportunities": 4576,
+      "preference_rate": 76.6,
+      "z_score": 35.95,
+      "win_rate_lift_pp": -5.7,
+      "win_rate_when_chosen_pct": 52.7,
+      "samples": [
+        {
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 15,
+          "san": "O-O",
+          "other_san": "Nh5"
         },
         {
-          "date": "2001.01.07",
-          "opponent": "Fant,G",
-          "move_num": 10,
-          "san": "Bxf5",
-          "other_san": "a4"
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 5,
+          "san": "O-O",
+          "other_san": "Nc3"
         },
         {
-          "date": "2001.01.12",
-          "opponent": "Moen,A",
-          "move_num": 12,
-          "san": "Bxd6",
-          "other_san": "h3"
+          "date": "2005.01.05",
+          "opponent": "Khalifman,A",
+          "move_num": 4,
+          "san": "O-O",
+          "other_san": "Qe2"
         }
       ]
     },
     {
       "tiebreaker": "forward_commit_vs_flank_pawn_push",
       "description": "Open-discovered: forward commit vs flank pawn push",
-      "count": 7687,
-      "against_count": 4527,
-      "total_opportunities": 12214,
-      "preference_rate": 62.9,
-      "z_score": 28.59,
-      "win_rate_lift_pp": -8.8,
-      "win_rate_when_chosen_pct": 46.1,
+      "count": 12160,
+      "against_count": 7705,
+      "total_opportunities": 19865,
+      "preference_rate": 61.2,
+      "z_score": 31.61,
+      "win_rate_lift_pp": -5.1,
+      "win_rate_when_chosen_pct": 53.3,
       "samples": [
         {
-          "date": "2001.01.09",
-          "opponent": "Grubert,C",
-          "move_num": 10,
-          "san": "Bg4",
+          "date": "2005.01.01",
+          "opponent": "Johannessen,LE",
+          "move_num": 25,
+          "san": "Be5",
+          "other_san": "h5"
+        },
+        {
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 6,
+          "san": "Qb6",
           "other_san": "h6"
         },
         {
-          "date": "2001.01.06",
-          "opponent": "Brameld,A",
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
           "move_num": 11,
           "san": "Nbd2",
           "other_san": "a4"
-        },
-        {
-          "date": "2001.01.12",
-          "opponent": "Moen,A",
-          "move_num": 9,
-          "san": "Nbd2",
-          "other_san": "h3"
-        }
-      ]
-    },
-    {
-      "tiebreaker": "knight_dev_vs_flank_pawn_push",
-      "description": "Open-discovered: knight dev vs flank pawn push",
-      "count": 2449,
-      "against_count": 886,
-      "total_opportunities": 3335,
-      "preference_rate": 73.4,
-      "z_score": 27.07,
-      "win_rate_lift_pp": -8.3,
-      "win_rate_when_chosen_pct": 46.6,
-      "samples": [
-        {
-          "date": "2001.01.06",
-          "opponent": "Brameld,A",
-          "move_num": 11,
-          "san": "Nbd2",
-          "other_san": "a4"
-        },
-        {
-          "date": "2001.01.12",
-          "opponent": "Moen,A",
-          "move_num": 9,
-          "san": "Nbd2",
-          "other_san": "h3"
-        },
-        {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 10,
-          "san": "Nd7",
-          "other_san": "a5"
-        }
-      ]
-    },
-    {
-      "tiebreaker": "forward_commit_vs_quiet_prophylaxis",
-      "description": "Open-discovered: forward commit vs quiet prophylaxis",
-      "count": 4612,
-      "against_count": 2433,
-      "total_opportunities": 7045,
-      "preference_rate": 65.5,
-      "z_score": 25.96,
-      "win_rate_lift_pp": -8.7,
-      "win_rate_when_chosen_pct": 46.2,
-      "samples": [
-        {
-          "date": "2001.01.09",
-          "opponent": "Grubert,C",
-          "move_num": 10,
-          "san": "Bg4",
-          "other_san": "h6"
-        },
-        {
-          "date": "2001.01.12",
-          "opponent": "Moen,A",
-          "move_num": 9,
-          "san": "Nbd2",
-          "other_san": "h3"
-        },
-        {
-          "date": "2001.01.10",
-          "opponent": "Johansen,KR",
-          "move_num": 13,
-          "san": "Qe2",
-          "other_san": "h3"
-        }
-      ]
-    },
-    {
-      "tiebreaker": "castle_now_vs_flank_pawn_push",
-      "description": "Open-discovered: castle now vs flank pawn push",
-      "count": 1292,
-      "against_count": 300,
-      "total_opportunities": 1592,
-      "preference_rate": 81.2,
-      "z_score": 24.86,
-      "win_rate_lift_pp": -7.7,
-      "win_rate_when_chosen_pct": 47.2,
-      "samples": [
-        {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
-          "move_num": 9,
-          "san": "O-O",
-          "other_san": "h6"
-        },
-        {
-          "date": "2001.01.08",
-          "opponent": "Tallaksen,G",
-          "move_num": 5,
-          "san": "O-O",
-          "other_san": "a6"
-        },
-        {
-          "date": "2001.04.08",
-          "opponent": "Flores,R",
-          "move_num": 7,
-          "san": "O-O",
-          "other_san": "a6"
         }
       ]
     },
     {
       "tiebreaker": "resolves_tension_vs_centralize_rook",
       "description": "Open-discovered: resolves tension vs centralize rook",
-      "count": 2004,
-      "against_count": 723,
-      "total_opportunities": 2727,
-      "preference_rate": 73.5,
-      "z_score": 24.53,
-      "win_rate_lift_pp": -15.1,
-      "win_rate_when_chosen_pct": 39.8,
+      "count": 3227,
+      "against_count": 1157,
+      "total_opportunities": 4384,
+      "preference_rate": 73.6,
+      "z_score": 31.26,
+      "win_rate_lift_pp": -12.1,
+      "win_rate_when_chosen_pct": 46.3,
       "samples": [
         {
-          "date": "2001.01.08",
-          "opponent": "Tallaksen,G",
-          "move_num": 21,
-          "san": "bxc5",
+          "date": "2010.01.18",
+          "opponent": "Van Wely,L",
+          "move_num": 33,
+          "san": "Bxd4",
           "other_san": "Rd8"
         },
         {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 29,
-          "san": "Rxf5",
-          "other_san": "Rff6"
+          "date": "2010.01.19",
+          "opponent": "Short,N",
+          "move_num": 41,
+          "san": "Bxe4",
+          "other_san": "Rd3"
         },
         {
-          "date": "2001.04.14",
-          "opponent": "Badea,B",
-          "move_num": 21,
-          "san": "Bxd5",
-          "other_san": "Re6"
+          "date": "2010.01.19",
+          "opponent": "Short,N",
+          "move_num": 41,
+          "san": "Bxe4",
+          "other_san": "Rd7"
         }
       ]
     },
     {
-      "tiebreaker": "resolves_tension_vs_quiet_prophylaxis",
-      "description": "Open-discovered: resolves tension vs quiet prophylaxis",
-      "count": 1277,
-      "against_count": 354,
-      "total_opportunities": 1631,
-      "preference_rate": 78.3,
-      "z_score": 22.85,
-      "win_rate_lift_pp": -13.2,
-      "win_rate_when_chosen_pct": 41.7,
+      "tiebreaker": "knight_dev_vs_flank_pawn_push",
+      "description": "Open-discovered: knight dev vs flank pawn push",
+      "count": 3779,
+      "against_count": 1541,
+      "total_opportunities": 5320,
+      "preference_rate": 71.0,
+      "z_score": 30.68,
+      "win_rate_lift_pp": -5.3,
+      "win_rate_when_chosen_pct": 53.2,
       "samples": [
         {
-          "date": "2001.01.07",
-          "opponent": "Fant,G",
-          "move_num": 10,
-          "san": "Bxf5",
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 11,
+          "san": "Nbd2",
           "other_san": "a4"
         },
         {
-          "date": "2001.01.12",
-          "opponent": "Moen,A",
-          "move_num": 12,
-          "san": "Bxd6",
-          "other_san": "h3"
+          "date": "2010.01.16",
+          "opponent": "Tiviakov,S",
+          "move_num": 4,
+          "san": "Nf6",
+          "other_san": "b5"
         },
         {
-          "date": "2001.01.12",
-          "opponent": "Moen,A",
-          "move_num": 16,
-          "san": "Bxc4",
-          "other_san": "h3"
+          "date": "2001.01.06",
+          "opponent": "Brameld,A",
+          "move_num": 11,
+          "san": "Nbd2",
+          "other_san": "a4"
+        }
+      ]
+    },
+    {
+      "tiebreaker": "castle_now_vs_flank_pawn_push",
+      "description": "Open-discovered: castle now vs flank pawn push",
+      "count": 2050,
+      "against_count": 508,
+      "total_opportunities": 2558,
+      "preference_rate": 80.1,
+      "z_score": 30.49,
+      "win_rate_lift_pp": -3.9,
+      "win_rate_when_chosen_pct": 54.5,
+      "samples": [
+        {
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 15,
+          "san": "O-O",
+          "other_san": "b6"
+        },
+        {
+          "date": "2010.01.16",
+          "opponent": "Tiviakov,S",
+          "move_num": 6,
+          "san": "O-O",
+          "other_san": "b5"
+        },
+        {
+          "date": "2010.01.18",
+          "opponent": "Van Wely,L",
+          "move_num": 8,
+          "san": "O-O",
+          "other_san": "h6"
         }
       ]
     },
     {
       "tiebreaker": "resolves_tension_vs_retreat_regroup",
       "description": "Open-discovered: resolves tension vs retreat regroup",
-      "count": 2682,
-      "against_count": 1275,
-      "total_opportunities": 3957,
-      "preference_rate": 67.8,
-      "z_score": 22.37,
-      "win_rate_lift_pp": -13.6,
-      "win_rate_when_chosen_pct": 41.3,
+      "count": 4361,
+      "against_count": 1987,
+      "total_opportunities": 6348,
+      "preference_rate": 68.7,
+      "z_score": 29.8,
+      "win_rate_lift_pp": -10.0,
+      "win_rate_when_chosen_pct": 48.5,
       "samples": [
         {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
-          "move_num": 6,
-          "san": "Bxd3",
-          "other_san": "Bg6"
+          "date": "2005.01.01",
+          "opponent": "Johannessen,LE",
+          "move_num": 15,
+          "san": "bxc6",
+          "other_san": "Nf8"
         },
         {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
+          "date": "2005.01.05",
+          "opponent": "Khalifman,A",
+          "move_num": 18,
+          "san": "exf6",
+          "other_san": "Bd2"
+        },
+        {
+          "date": "2005.01.05",
+          "opponent": "Khalifman,A",
           "move_num": 20,
-          "san": "Bxb2",
-          "other_san": "Nd7"
+          "san": "Bxg7",
+          "other_san": "Ng3"
+        }
+      ]
+    },
+    {
+      "tiebreaker": "forward_commit_vs_quiet_prophylaxis",
+      "description": "Open-discovered: forward commit vs quiet prophylaxis",
+      "count": 7194,
+      "against_count": 4058,
+      "total_opportunities": 11252,
+      "preference_rate": 63.9,
+      "z_score": 29.56,
+      "win_rate_lift_pp": -5.5,
+      "win_rate_when_chosen_pct": 52.9,
+      "samples": [
+        {
+          "date": "2005.01.01",
+          "opponent": "Johannessen,LE",
+          "move_num": 17,
+          "san": "Ne6",
+          "other_san": "Kh8"
         },
         {
-          "date": "2001.01.09",
-          "opponent": "Grubert,C",
-          "move_num": 16,
-          "san": "Bxf3",
-          "other_san": "Bf5"
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 6,
+          "san": "Qb6",
+          "other_san": "h6"
+        },
+        {
+          "date": "2005.01.05",
+          "opponent": "Khalifman,A",
+          "move_num": 10,
+          "san": "Ne4",
+          "other_san": "h3"
+        }
+      ]
+    },
+    {
+      "tiebreaker": "resolves_tension_vs_quiet_prophylaxis",
+      "description": "Open-discovered: resolves tension vs quiet prophylaxis",
+      "count": 2074,
+      "against_count": 571,
+      "total_opportunities": 2645,
+      "preference_rate": 78.4,
+      "z_score": 29.22,
+      "win_rate_lift_pp": -9.1,
+      "win_rate_when_chosen_pct": 49.3,
+      "samples": [
+        {
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 5,
+          "san": "cxd4",
+          "other_san": "h6"
+        },
+        {
+          "date": "2005.01.05",
+          "opponent": "Khalifman,A",
+          "move_num": 25,
+          "san": "Rxe5",
+          "other_san": "Kf1"
+        },
+        {
+          "date": "2001.01.07",
+          "opponent": "Fant,G",
+          "move_num": 10,
+          "san": "Bxf5",
+          "other_san": "a4"
+        }
+      ]
+    },
+    {
+      "tiebreaker": "castle_now_vs_central_pawn_push",
+      "description": "Open-discovered: castle now vs central pawn push",
+      "count": 2346,
+      "against_count": 892,
+      "total_opportunities": 3238,
+      "preference_rate": 72.5,
+      "z_score": 25.55,
+      "win_rate_lift_pp": -4.4,
+      "win_rate_when_chosen_pct": 54.0,
+      "samples": [
+        {
+          "date": "2005.01.01",
+          "opponent": "Johannessen,LE",
+          "move_num": 4,
+          "san": "O-O",
+          "other_san": "d6"
+        },
+        {
+          "date": "2005.01.01",
+          "opponent": "Johannessen,LE",
+          "move_num": 4,
+          "san": "O-O",
+          "other_san": "c5"
+        },
+        {
+          "date": "2005.01.03",
+          "opponent": "Shirov,A",
+          "move_num": 5,
+          "san": "O-O",
+          "other_san": "d3"
+        }
+      ]
+    },
+    {
+      "tiebreaker": "resolves_tension_vs_king_activity",
+      "description": "Open-discovered: resolves tension vs king activity",
+      "count": 1326,
+      "against_count": 321,
+      "total_opportunities": 1647,
+      "preference_rate": 80.5,
+      "z_score": 24.76,
+      "win_rate_lift_pp": -18.6,
+      "win_rate_when_chosen_pct": 39.8,
+      "samples": [
+        {
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 63,
+          "san": "Rxh2+",
+          "other_san": "Ke6"
+        },
+        {
+          "date": "2010.01.21",
+          "opponent": "Nakamura,Hi",
+          "move_num": 27,
+          "san": "Bxd5",
+          "other_san": "Kg8"
+        },
+        {
+          "date": "2010.01.21",
+          "opponent": "Nakamura,Hi",
+          "move_num": 54,
+          "san": "gxf4",
+          "other_san": "Ke7"
         }
       ]
     },
     {
       "tiebreaker": "knight_dev_vs_quiet_prophylaxis",
       "description": "Open-discovered: knight dev vs quiet prophylaxis",
-      "count": 1731,
-      "against_count": 668,
-      "total_opportunities": 2399,
-      "preference_rate": 72.2,
-      "z_score": 21.7,
-      "win_rate_lift_pp": -7.7,
-      "win_rate_when_chosen_pct": 47.2,
+      "count": 2606,
+      "against_count": 1104,
+      "total_opportunities": 3710,
+      "preference_rate": 70.2,
+      "z_score": 24.66,
+      "win_rate_lift_pp": -5.1,
+      "win_rate_when_chosen_pct": 53.3,
       "samples": [
+        {
+          "date": "2005.01.01",
+          "opponent": "Johannessen,LE",
+          "move_num": 17,
+          "san": "Ne6",
+          "other_san": "Kh8"
+        },
         {
           "date": "2001.01.12",
           "opponent": "Moen,A",
@@ -1584,129 +1661,27 @@
           "move_num": 5,
           "san": "Nbd7",
           "other_san": "a6"
-        },
-        {
-          "date": "2001.04.17",
-          "opponent": "Hersvik,D",
-          "move_num": 3,
-          "san": "Nc6",
-          "other_san": "g6"
-        }
-      ]
-    },
-    {
-      "tiebreaker": "central_pawn_push_vs_flank_pawn_push",
-      "description": "Open-discovered: central pawn push vs flank pawn push",
-      "count": 3734,
-      "against_count": 2235,
-      "total_opportunities": 5969,
-      "preference_rate": 62.6,
-      "z_score": 19.4,
-      "win_rate_lift_pp": -6.6,
-      "win_rate_when_chosen_pct": 48.3,
-      "samples": [
-        {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
-          "move_num": 2,
-          "san": "d5",
-          "other_san": "g6"
-        },
-        {
-          "date": "2001.01.07",
-          "opponent": "Fant,G",
-          "move_num": 4,
-          "san": "e5",
-          "other_san": "a3"
-        },
-        {
-          "date": "2001.04.08",
-          "opponent": "Flores,R",
-          "move_num": 16,
-          "san": "e5",
-          "other_san": "h5"
-        }
-      ]
-    },
-    {
-      "tiebreaker": "castle_now_vs_central_pawn_push",
-      "description": "Open-discovered: castle now vs central pawn push",
-      "count": 1415,
-      "against_count": 557,
-      "total_opportunities": 1972,
-      "preference_rate": 71.8,
-      "z_score": 19.32,
-      "win_rate_lift_pp": -9.2,
-      "win_rate_when_chosen_pct": 45.7,
-      "samples": [
-        {
-          "date": "2001.01.09",
-          "opponent": "Grubert,C",
-          "move_num": 7,
-          "san": "O-O",
-          "other_san": "c6"
-        },
-        {
-          "date": "2001.01.08",
-          "opponent": "Tallaksen,G",
-          "move_num": 5,
-          "san": "O-O",
-          "other_san": "c5"
-        },
-        {
-          "date": "2001.04.09",
-          "opponent": "Breivik,Lars",
-          "move_num": 10,
-          "san": "O-O",
-          "other_san": "c3"
-        }
-      ]
-    },
-    {
-      "tiebreaker": "resolves_tension_vs_king_activity",
-      "description": "Open-discovered: resolves tension vs king activity",
-      "count": 792,
-      "against_count": 188,
-      "total_opportunities": 980,
-      "preference_rate": 80.8,
-      "z_score": 19.29,
-      "win_rate_lift_pp": -23.2,
-      "win_rate_when_chosen_pct": 31.7,
-      "samples": [
-        {
-          "date": "2001.04.19",
-          "opponent": "Caoili,A",
-          "move_num": 34,
-          "san": "Bxd7",
-          "other_san": "Kf2"
-        },
-        {
-          "date": "2001.04.21",
-          "opponent": "Lahlum,H",
-          "move_num": 35,
-          "san": "exd4",
-          "other_san": "Kf3"
-        },
-        {
-          "date": "2001.04.21",
-          "opponent": "Lahlum,H",
-          "move_num": 36,
-          "san": "Bxd5",
-          "other_san": "Ke3"
         }
       ]
     },
     {
       "tiebreaker": "castle_now_vs_quiet_prophylaxis",
       "description": "Open-discovered: castle now vs quiet prophylaxis",
-      "count": 655,
-      "against_count": 136,
-      "total_opportunities": 791,
-      "preference_rate": 82.8,
-      "z_score": 18.45,
-      "win_rate_lift_pp": -7.9,
-      "win_rate_when_chosen_pct": 47.0,
+      "count": 1059,
+      "against_count": 230,
+      "total_opportunities": 1289,
+      "preference_rate": 82.2,
+      "z_score": 23.09,
+      "win_rate_lift_pp": -4.7,
+      "win_rate_when_chosen_pct": 53.7,
       "samples": [
+        {
+          "date": "2010.01.18",
+          "opponent": "Van Wely,L",
+          "move_num": 8,
+          "san": "O-O",
+          "other_san": "h6"
+        },
         {
           "date": "2001.01.05",
           "opponent": "Edvardsen,R",
@@ -1720,80 +1695,39 @@
           "move_num": 5,
           "san": "O-O",
           "other_san": "a6"
-        },
-        {
-          "date": "2001.04.08",
-          "opponent": "Flores,R",
-          "move_num": 7,
-          "san": "O-O",
-          "other_san": "a6"
         }
       ]
     },
     {
-      "tiebreaker": "central_pawn_push_vs_quiet_prophylaxis",
-      "description": "Open-discovered: central pawn push vs quiet prophylaxis",
-      "count": 2285,
-      "against_count": 1252,
-      "total_opportunities": 3537,
-      "preference_rate": 64.6,
-      "z_score": 17.37,
-      "win_rate_lift_pp": -6.8,
-      "win_rate_when_chosen_pct": 48.1,
+      "tiebreaker": "central_pawn_push_vs_flank_pawn_push",
+      "description": "Open-discovered: central pawn push vs flank pawn push",
+      "count": 6020,
+      "against_count": 3783,
+      "total_opportunities": 9803,
+      "preference_rate": 61.4,
+      "z_score": 22.59,
+      "win_rate_lift_pp": -3.8,
+      "win_rate_when_chosen_pct": 54.6,
       "samples": [
         {
-          "date": "2001.01.05",
-          "opponent": "Edvardsen,R",
+          "date": "2005.01.01",
+          "opponent": "Johannessen,LE",
+          "move_num": 10,
+          "san": "f5",
+          "other_san": "b6"
+        },
+        {
+          "date": "2005.01.01",
+          "opponent": "Johannessen,LE",
+          "move_num": 10,
+          "san": "f5",
+          "other_san": "a5"
+        },
+        {
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
           "move_num": 2,
           "san": "d5",
-          "other_san": "g6"
-        },
-        {
-          "date": "2001.01.07",
-          "opponent": "Fant,G",
-          "move_num": 4,
-          "san": "e5",
-          "other_san": "a3"
-        },
-        {
-          "date": "2001.01.11",
-          "opponent": "Sorensen,H",
-          "move_num": 4,
-          "san": "e6",
-          "other_san": "a6"
-        }
-      ]
-    },
-    {
-      "tiebreaker": "bishop_dev_vs_flank_pawn_push",
-      "description": "Open-discovered: bishop dev vs flank pawn push",
-      "count": 2128,
-      "against_count": 1149,
-      "total_opportunities": 3277,
-      "preference_rate": 64.9,
-      "z_score": 17.1,
-      "win_rate_lift_pp": -9.4,
-      "win_rate_when_chosen_pct": 45.5,
-      "samples": [
-        {
-          "date": "2001.01.09",
-          "opponent": "Grubert,C",
-          "move_num": 10,
-          "san": "Bg4",
-          "other_san": "h6"
-        },
-        {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 5,
-          "san": "Bg7",
-          "other_san": "h6"
-        },
-        {
-          "date": "2001.04.07",
-          "opponent": "Hagberg,Oivind",
-          "move_num": 5,
-          "san": "Bg7",
           "other_san": "a6"
         }
       ]
@@ -1801,14 +1735,21 @@
     {
       "tiebreaker": "resolves_tension_vs_check",
       "description": "Open-discovered: resolves tension vs check",
-      "count": 989,
-      "against_count": 390,
-      "total_opportunities": 1379,
-      "preference_rate": 71.7,
-      "z_score": 16.13,
-      "win_rate_lift_pp": -9.4,
-      "win_rate_when_chosen_pct": 45.5,
+      "count": 1700,
+      "against_count": 666,
+      "total_opportunities": 2366,
+      "preference_rate": 71.9,
+      "z_score": 21.26,
+      "win_rate_lift_pp": -7.2,
+      "win_rate_when_chosen_pct": 51.2,
       "samples": [
+        {
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 33,
+          "san": "Qxb5",
+          "other_san": "Qc5+"
+        },
         {
           "date": "2001.01.10",
           "opponent": "Johansen,KR",
@@ -1822,47 +1763,108 @@
           "move_num": 7,
           "san": "Nxd5",
           "other_san": "Bb4+"
-        },
-        {
-          "date": "2001.08.04",
-          "opponent": "Gabrielsen,S",
-          "move_num": 33,
-          "san": "Nxb3",
-          "other_san": "Ne2+"
         }
       ]
     },
     {
-      "tiebreaker": "castle_now_vs_bishop_dev",
-      "description": "Open-discovered: castle now vs bishop dev",
-      "count": 581,
-      "against_count": 149,
-      "total_opportunities": 730,
-      "preference_rate": 79.6,
-      "z_score": 15.99,
-      "win_rate_lift_pp": -11.9,
-      "win_rate_when_chosen_pct": 43.0,
+      "tiebreaker": "check_vs_keep_tension",
+      "description": "Open-discovered: check vs keep tension",
+      "count": 3206,
+      "against_count": 1743,
+      "total_opportunities": 4949,
+      "preference_rate": 64.8,
+      "z_score": 20.8,
+      "win_rate_lift_pp": -14.7,
+      "win_rate_when_chosen_pct": 43.7,
       "samples": [
         {
-          "date": "2001.04.08",
-          "opponent": "Sollid,Stein",
-          "move_num": 6,
-          "san": "O-O",
-          "other_san": "Bg5"
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 63,
+          "san": "Rxh2+",
+          "other_san": "Rh3"
         },
         {
-          "date": "2001.04.09",
-          "opponent": "Breivik,Lars",
-          "move_num": 10,
-          "san": "O-O",
-          "other_san": "Be3"
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 63,
+          "san": "Rxh2+",
+          "other_san": "Ke6"
         },
         {
-          "date": "2001.04.13",
-          "opponent": "Johansen,SA",
-          "move_num": 10,
-          "san": "O-O",
-          "other_san": "Bd2"
+          "date": "2010.01.17",
+          "opponent": "Smeets,J",
+          "move_num": 36,
+          "san": "Qa7+",
+          "other_san": "Rf4"
+        }
+      ]
+    },
+    {
+      "tiebreaker": "bishop_dev_vs_flank_pawn_push",
+      "description": "Open-discovered: bishop dev vs flank pawn push",
+      "count": 3381,
+      "against_count": 1909,
+      "total_opportunities": 5290,
+      "preference_rate": 63.9,
+      "z_score": 20.24,
+      "win_rate_lift_pp": -5.4,
+      "win_rate_when_chosen_pct": 53.1,
+      "samples": [
+        {
+          "date": "2005.01.04",
+          "opponent": "Macieja,B",
+          "move_num": 11,
+          "san": "Bd7",
+          "other_san": "b5"
+        },
+        {
+          "date": "2010.01.16",
+          "opponent": "Tiviakov,S",
+          "move_num": 23,
+          "san": "Bc7",
+          "other_san": "g6"
+        },
+        {
+          "date": "2010.01.21",
+          "opponent": "Nakamura,Hi",
+          "move_num": 7,
+          "san": "Be6",
+          "other_san": "b5"
+        }
+      ]
+    },
+    {
+      "tiebreaker": "central_pawn_push_vs_quiet_prophylaxis",
+      "description": "Open-discovered: central pawn push vs quiet prophylaxis",
+      "count": 3692,
+      "against_count": 2160,
+      "total_opportunities": 5852,
+      "preference_rate": 63.1,
+      "z_score": 20.03,
+      "win_rate_lift_pp": -3.9,
+      "win_rate_when_chosen_pct": 54.6,
+      "samples": [
+        {
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 2,
+          "san": "d5",
+          "other_san": "a6"
+        },
+        {
+          "date": "2005.01.02",
+          "opponent": "Stefanova,A",
+          "move_num": 21,
+          "san": "f5",
+          "other_san": "g6"
+        },
+        {
+          "date": "2005.01.05",
+          "opponent": "Khalifman,A",
+          "move_num": 9,
+          "san": "d3",
+          "other_san": "h3"
         }
       ]
     }
@@ -1914,6 +1916,22 @@
       "date_range": {
         "earliest": "2010.01.16",
         "latest": "2022.12.30"
+      }
+    },
+    {
+      "label": "Modern OTB (2023-2026)",
+      "batch": "batch_05_modern_otb",
+      "games": 3149,
+      "wins": 2088,
+      "draws": 619,
+      "losses": 442,
+      "win_rate_pct": 66.3,
+      "bracket_a_clean_wins": 853,
+      "bracket_b_blunder_wins": 1235,
+      "multipv_positions_analyzed": 148135,
+      "date_range": {
+        "earliest": "2023.01.03",
+        "latest": "2026.07.02"
       }
     },
     {
