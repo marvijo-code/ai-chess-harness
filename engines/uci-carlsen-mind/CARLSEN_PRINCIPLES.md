@@ -1,6 +1,6 @@
 # Carlsen Mind Batch Report: merged_5_eras_100pct_career
 
-> Engine Version: `v0.5` | Updated: `2026-12-10T13:57:11Z` | Last Bump: 100% 5-era Carlsen distillation (10125 games, 362827 MultiPV=3) + 2199-game 5-era PyTorch pretrain (loss 0.773546 -> 0.766630) + live depth>=2 atomic ThinkingFile flush + 4.5/6 Rank #1 champion calibration (1538.6 Elo, 2-0 uci_natural_theory, 2-0 Playbook-chess, drew SF19 D1)
+> Engine Version: `v0.6` | Updated: `2026-12-10T15:06:55Z` | Last Bump: Cycle 1 calibration: 3.5/6 pts, cumulative PyTorch loss delta -0.006450 (last 0.48963 -> 0.489017)
 
 ## Summary
 - Games analyzed: 10125 (Wins: 5918, Draws: 2497, Losses: 1710, Win rate: 58.4%)
