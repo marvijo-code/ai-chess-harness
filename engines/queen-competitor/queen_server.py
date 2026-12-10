@@ -53,6 +53,244 @@ def _resolve_fast_stop_after(value: str | None) -> str:
     return "best_move"
 
 
+def detect_checkpoint_quantization(model_dir: str | Path) -> dict[str, Any] | None:
+    """Inspect local model_dir/config.json for a pre-quantized quantization_config."""
+    model_path = Path(model_dir)
+    if not model_path.is_dir():
+        return None
+    cfg_path = model_path / "config.json"
+    if not cfg_path.is_file():
+        return None
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    qcfg = cfg.get("quantization_config")
+    if not isinstance(qcfg, dict) or not qcfg:
+        return None
+    quant_method = str(qcfg.get("quant_method") or "").strip().lower()
+    num_bits = qcfg.get("bits")
+    group_size = qcfg.get("group_size")
+    if quant_method == "compressed-tensors":
+        groups = qcfg.get("config_groups") or {}
+        if isinstance(groups, dict):
+            for grp in groups.values():
+                if isinstance(grp, dict) and isinstance(grp.get("weights"), dict):
+                    w = grp["weights"]
+                    num_bits = w.get("num_bits", num_bits)
+                    group_size = w.get("group_size", group_size)
+                    break
+    return {
+        "quant_method": quant_method or "unknown",
+        "format": str(qcfg.get("format") or "").strip().lower(),
+        "bits": int(num_bits) if isinstance(num_bits, int) else None,
+        "group_size": int(group_size) if isinstance(group_size, int) else None,
+    }
+
+
+def resolve_quantization_mode(
+    requested: str | None,
+    checkpoint_q: dict[str, Any] | None,
+    cuda_cap: tuple[int, int],
+) -> tuple[str, str | None]:
+    """Return (reported_quant_label, vllm_quantization_arg_or_none)."""
+    q_req = str(requested or "auto").strip().lower()
+    if checkpoint_q is not None:
+        method = str(checkpoint_q.get("quant_method") or "unknown")
+        bits = checkpoint_q.get("bits")
+        label = f"w{bits}a16" if method == "compressed-tensors" and bits else method
+        if q_req in ("auto", "w4a16", "int4", "compressed-tensors", method):
+            # Let vLLM load quantization_config natively from config.json without overriding to fp8.
+            return label, None
+        if q_req in ("none", "bf16", "bfloat16", ""):
+            return label, None
+        if q_req == "fp8":
+            raise ValueError(
+                f"Cannot force fp8 on pre-quantized checkpoint ({label}); use --quantization auto or w4a16."
+            )
+        raise ValueError(f"Unsupported quantization mode: {requested}")
+
+    if q_req == "auto":
+        return ("fp8", "fp8") if cuda_cap >= (8, 9) else ("none", None)
+    if q_req == "fp8":
+        return "fp8", "fp8"
+    if q_req in ("none", "bf16", "bfloat16", ""):
+        return "none", None
+    if q_req in ("w4a16", "int4"):
+        raise ValueError(
+            f"Quantization mode '{q_req}' requires a pre-quantized 4-bit checkpoint "
+            "(run engines/queen-competitor/quantize_queen.py first)."
+        )
+    raise ValueError(f"Unsupported quantization mode: {requested}")
+
+
+def resolve_xattn_quant_mode(requested: str | None, cuda_cap: tuple[int, int]) -> str:
+    """Resolve cross-attention linear quantization mode ('fp8', 'int8', 'int4', or 'none')."""
+    x_req = str(requested or "auto").strip().lower()
+    if x_req == "auto":
+        return "int4" if cuda_cap >= (8, 0) else "none"
+    if x_req in ("fp8", "int8", "int4"):
+        return x_req
+    if x_req in ("none", "bf16", "bfloat16", ""):
+        return "none"
+    raise ValueError(f"Unsupported xattn quantization mode: {requested}")
+
+
+def _build_quantized_xattn_linear(linear: Any, mode: str) -> Any:
+    """Replace a decode-path DenseXAttnInfer nn.Linear with a CUDA-graph-safe quantized module."""
+    import torch  # type: ignore[import-not-found]
+    import torch.nn as nn  # type: ignore[import-not-found]
+    import torch.nn.functional as F  # type: ignore[import-not-found]
+
+    if mode == "fp8":
+        from vllm import _custom_ops as ops  # type: ignore[import-not-found]
+
+        class _FP8XAttnLinear(nn.Module):
+            def __init__(self, src: nn.Linear) -> None:
+                super().__init__()
+                w = src.weight.detach().to(torch.float32)
+                w_scale = (w.abs().amax(dim=1, keepdim=True) / 448.0).clamp(min=1e-8)
+                w_fp8 = (w / w_scale).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+                self.register_buffer("w_fp8_t", w_fp8.contiguous().t())
+                self.register_buffer("w_scale_t", w_scale.to(torch.float32).t().contiguous())
+                self.out_dtype = src.weight.dtype
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                x_2d = x.reshape(-1, x.shape[-1])
+                x_fp8, x_scale = ops.scaled_fp8_quant(x_2d, use_per_token_if_dynamic=True)
+                out = ops.cutlass_scaled_mm(
+                    x_fp8, self.w_fp8_t, x_scale, self.w_scale_t, out_dtype=self.out_dtype
+                )
+                return out.reshape(*x.shape[:-1], out.shape[-1])
+
+        return _FP8XAttnLinear(linear)
+
+    if mode == "int4":
+        from vllm import _custom_ops as ops  # type: ignore[import-not-found]
+        from vllm.model_executor.layers.quantization.utils import marlin_utils as mu  # type: ignore[import-not-found]
+        from vllm.scalar_type import scalar_types  # type: ignore[import-not-found]
+
+        class _MarlinInt4XAttnLinear(nn.Module):
+            def __init__(self, src: nn.Linear, group_size: int = 64) -> None:
+                super().__init__()
+                w = src.weight.detach().to(torch.float32)
+                out_f, in_f = w.shape
+                dev = w.device
+                out_dtype = src.weight.dtype
+                num_groups = in_f // group_size
+                w_g = w.reshape(out_f, num_groups, group_size)
+                max_abs = w_g.abs().amax(dim=-1, keepdim=True).clamp(min=1e-8)
+                best_scale = max_abs / 7.0
+                best_err = torch.full(
+                    (out_f, num_groups), float("inf"), dtype=torch.float32, device=dev
+                )
+                for step in range(8):
+                    alpha = 0.80 + (0.20 * step / 7.0)
+                    cand = (max_abs * alpha) / 7.0
+                    q_c = torch.clamp(torch.round(w_g / cand), -8.0, 7.0)
+                    err = ((w_g - q_c * cand) ** 2).mean(dim=-1)
+                    better = err < best_err
+                    best_err = torch.where(better, err, best_err)
+                    best_scale = torch.where(better.unsqueeze(-1), cand, best_scale)
+                q_u4 = (
+                    torch.clamp(torch.round(w_g / best_scale), -8, 7).to(torch.int32) + 8
+                ).reshape(out_f, in_f)
+                q_kn = q_u4.t().contiguous().reshape(in_f // 8, 8, out_f)
+                shifts = torch.arange(0, 32, 4, dtype=torch.int32, device=dev).view(1, 8, 1)
+                qweight = (q_kn << shifts).sum(dim=1, dtype=torch.int32).contiguous()
+                empty_perm = torch.empty(0, dtype=torch.int32, device=dev)
+                marlin_w = ops.gptq_marlin_repack(qweight, empty_perm, in_f, out_f, 4)
+                scales_kn = best_scale.squeeze(-1).t().to(out_dtype).contiguous()
+                marlin_s = mu.marlin_permute_scales(
+                    scales_kn, size_k=in_f, size_n=out_f, group_size=group_size
+                )
+                self.register_buffer("weight", marlin_w)
+                self.register_buffer("scales", marlin_s)
+                self.register_buffer("g_idx", mu.marlin_make_empty_g_idx(dev))
+                self.register_buffer("perm", mu.marlin_make_empty_g_idx(dev))
+                self.register_buffer("zp", mu.marlin_make_empty_g_idx(dev))
+                self.register_buffer("workspace", mu.marlin_make_workspace_new(dev))
+                self.in_f = in_f
+                self.out_f = out_f
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                x_2d = x.reshape(-1, x.shape[-1])
+                out = ops.marlin_gemm(
+                    x_2d,
+                    None,
+                    self.weight,
+                    None,
+                    self.scales,
+                    None,
+                    None,
+                    self.zp,
+                    self.g_idx,
+                    self.perm,
+                    self.workspace,
+                    scalar_types.uint4b8,
+                    size_m=x_2d.shape[0],
+                    size_n=self.out_f,
+                    size_k=self.in_f,
+                    is_k_full=True,
+                    use_atomic_add=False,
+                    use_fp32_reduce=True,
+                    is_zp_float=False,
+                )
+                return out.reshape(*x.shape[:-1], self.out_f)
+
+        return _MarlinInt4XAttnLinear(linear, group_size=64)
+
+    if mode == "int8":
+
+        class _Int8XAttnLinear(nn.Module):
+            def __init__(self, src: nn.Linear) -> None:
+                super().__init__()
+                w = src.weight.detach().to(torch.float32)
+                w_scale = (w.abs().amax(dim=1, keepdim=True) / 127.0).clamp(min=1e-8)
+                w_i8 = torch.clamp(torch.round(w / w_scale), -127, 127).to(torch.int8)
+                self.register_buffer("w_i8", w_i8.contiguous())
+                self.register_buffer("w_scale", w_scale.to(src.weight.dtype).contiguous())
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                w = self.w_i8.to(x.dtype) * self.w_scale
+                return F.linear(x, w)
+
+        return _Int8XAttnLinear(linear)
+
+    return linear
+
+
+def _install_xattn_quant_hook(fl_mod: Any, mode: str) -> None:
+    """Wrap attach_xattn so decode-path xattn linears quantize before CUDA graph capture."""
+    cls = getattr(fl_mod, "ChessFlamingoSmolLM3ForCausalLM", None)
+    if cls is None:
+        return
+    cls._queen_xattn_quant_mode = mode
+    if getattr(cls, "_queen_xattn_quant_patched", False):
+        return
+
+    orig_attach = cls.attach_xattn
+
+    def _patched_attach_xattn(self: Any, state_dict: Any, encoder_dim: int = 1024) -> None:
+        orig_attach(self, state_dict, encoder_dim=encoder_dim)
+        active_mode = getattr(cls, "_queen_xattn_quant_mode", "none")
+        if active_mode == "none" or not getattr(self, "x_attn_layers", None):
+            return
+        import torch  # type: ignore[import-not-found]
+
+        # Quantize the 4 per-token decode linears; keep W_K/W_V in bfloat16 (prefill-only).
+        for layer in self.x_attn_layers:
+            layer.W_Q = _build_quantized_xattn_linear(layer.W_Q, active_mode)
+            layer.W_O = _build_quantized_xattn_linear(layer.W_O, active_mode)
+            layer.ffn.fc1 = _build_quantized_xattn_linear(layer.ffn.fc1, active_mode)
+            layer.ffn.fc2 = _build_quantized_xattn_linear(layer.ffn.fc2, active_mode)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    cls.attach_xattn = _patched_attach_xattn
+    cls._queen_xattn_quant_patched = True
+
+
 def _install_graph_safe_xattn_hook(fl_mod: Any) -> None:
     """Patch Flamingo x-attn hook so torch.compile and CUDA graphs capture all 16 layers for max_num_seqs=1."""
     cls = getattr(fl_mod, "ChessFlamingoSmolLM3ForCausalLM", None)
@@ -310,6 +548,7 @@ class QueenModelRuntime:
         prompt: str | None = None,
         *,
         quantization: str = "auto",
+        xattn_quant: str = "auto",
         enforce_eager: bool = False,
         fast_stop_after: str = "best_move",
     ) -> None:
@@ -340,15 +579,11 @@ class QueenModelRuntime:
         self.device = torch.cuda.get_device_name(0)
         self.dtype = "bfloat16"
         cap = torch.cuda.get_device_capability(0)
-        q_req = str(quantization or "auto").strip().lower()
-        if q_req == "auto":
-            self.quantization = "fp8" if cap >= (8, 9) else "none"
-        elif q_req == "fp8":
-            self.quantization = "fp8"
-        elif q_req in ("none", "bf16", "bfloat16", ""):
-            self.quantization = "none"
-        else:
-            raise ValueError(f"Unsupported quantization mode: {quantization}")
+        self.checkpoint_quantization = detect_checkpoint_quantization(model_path)
+        self.quantization, self._vllm_quantization = resolve_quantization_mode(
+            quantization, self.checkpoint_quantization, cap
+        )
+        self.xattn_quant = resolve_xattn_quant_mode(xattn_quant, cap)
         self.enforce_eager = bool(enforce_eager)
         self.fast_stop_after = _resolve_fast_stop_after(fast_stop_after)
         self._lock = threading.Lock()
@@ -368,20 +603,22 @@ class QueenModelRuntime:
         self._translator_cls = Translator
         lc0_dir = model_path / "lc0"
         if upstream_layout or lc0_dir.is_dir():
-            if not self.enforce_eager:
-                try:
-                    from models.vllm import flamingo as fl  # type: ignore[import-not-found]
+            try:
+                from models.vllm import flamingo as fl  # type: ignore[import-not-found]
+
+                if not self.enforce_eager:
                     _install_graph_safe_xattn_hook(fl)
-                except ImportError:
-                    pass
-            if not self.enforce_eager or self.quantization != "none":
+                _install_xattn_quant_hook(fl, self.xattn_quant)
+            except ImportError:
+                pass
+            if not self.enforce_eager or self._vllm_quantization is not None:
                 import vllm  # type: ignore[import-not-found]
 
                 orig_llm = vllm.LLM
 
                 def _patched_llm(**kw: Any) -> Any:
-                    if self.quantization != "none":
-                        kw["quantization"] = self.quantization
+                    if self._vllm_quantization is not None:
+                        kw["quantization"] = self._vllm_quantization
                     kw["enforce_eager"] = self.enforce_eager
                     return orig_llm(**kw)
 
@@ -768,6 +1005,7 @@ def make_handler(
                         "device": getattr(runtime, "device", "unknown"),
                         "dtype": getattr(runtime, "dtype", "bfloat16"),
                         "quantization": getattr(runtime, "quantization", "none"),
+                        "xattn_quant": getattr(runtime, "xattn_quant", "none"),
                         "cuda_graphs": not bool(getattr(runtime, "enforce_eager", True)),
                         "fast_stop_after": getattr(runtime, "fast_stop_after", "best_move"),
                     },
@@ -924,8 +1162,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--quantization",
         default=os.environ.get("QUEEN_QUANTIZATION", "auto"),
-        choices=["auto", "fp8", "none"],
-        help="Weight quantization mode ('auto' enables fp8 on sm_89+ GPUs like L4/H100).",
+        choices=["auto", "w4a16", "int4", "fp8", "none"],
+        help=(
+            "Weight quantization mode ('auto' preserves pre-quantized config.json checkpoints "
+            "or enables fp8 on sm_89+ GPUs for BF16 checkpoints)."
+        ),
+    )
+    parser.add_argument(
+        "--xattn-quant",
+        default=os.environ.get("QUEEN_XATTN_QUANT", "auto"),
+        choices=["auto", "fp8", "int8", "int4", "none"],
+        help="Graph-safe quantization mode for decode-path DenseXAttnInfer linears (default: auto).",
     )
     parser.add_argument(
         "--enforce-eager",
@@ -947,6 +1194,7 @@ def main(argv: list[str] | None = None) -> int:
         model_dir=args.model_dir,
         prompt=args.prompt,
         quantization=args.quantization,
+        xattn_quant=args.xattn_quant,
         enforce_eager=args.enforce_eager,
         fast_stop_after=args.fast_stop_after,
     )
@@ -957,7 +1205,8 @@ def main(argv: list[str] | None = None) -> int:
     sys.stderr.write(
         f"[queen_server] Listening on http://{args.host}:{args.port} "
         f"(model={args.model_dir}, device={runtime.device}, dtype={runtime.dtype}, "
-        f"quantization={runtime.quantization}, cuda_graphs={not runtime.enforce_eager}, "
+        f"quantization={runtime.quantization}, xattn_quant={runtime.xattn_quant}, "
+        f"cuda_graphs={not runtime.enforce_eager}, "
         f"fast_stop_after={runtime.fast_stop_after})\n"
     )
     sys.stderr.flush()
