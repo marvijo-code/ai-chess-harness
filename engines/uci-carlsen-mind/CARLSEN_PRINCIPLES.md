@@ -1,6 +1,6 @@
 # Carlsen Mind Batch Report: merged_batch01_batch03
 
-> Engine Version: `v0.2` | Updated: `2026-12-09T00:30:42Z` | Last Bump: PyTorch pretrain (900 Carlsen games, 7190 positions) + Cycle 1 calibration (1.0/6, drew SF19 D1 in 139 plies and Playbook-chess, cumulative PyTorch loss delta -0.1513)
+> Engine Version: `v0.3` | Updated: `2026-12-09T01:07:06Z` | Last Bump: Cycle 1 calibration: 1.0/8 pts, cumulative PyTorch loss delta -0.107189 (last 0.567021 -> 0.563196)
 
 ## Summary
 - Games analyzed: 2648 (Wins: 1767, Draws: 268, Losses: 613, Win rate: 66.7%)
