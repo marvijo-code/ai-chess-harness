@@ -275,9 +275,10 @@ def build_carlsen_pretrain_tensors(
         empty1 = torch.zeros((0,), dtype=torch.float32)
         return empty, empty, empty1, empty1, empty1, {"games_used": 0, "used_files": used_files}
 
-    # Group mined corpus records by career era for stratified sampling
+    # Group mined corpus records by career era for stratified 5-era sampling
     by_bucket: dict[str, list[dict[str, Any]]] = {
         "peak_wcc_2010_2022": [],
+        "modern_2023_2026": [],
         "rising_gm_2005_2009": [],
         "childhood_2000_2004": [],
         "lichess": [],
@@ -296,23 +297,28 @@ def build_carlsen_pretrain_tensors(
             if batch_stem is None:
                 continue
             era = str(rec.get("era", ""))
-            if "batch_04" in batch_stem or era == "peak_wcc_2010_2022":
+            source = str(rec.get("source", ""))
+            if "batch_03" in batch_stem or source.startswith("lichess"):
+                by_bucket["lichess"].append(rec)
+            elif "batch_05" in batch_stem or era == "modern_2023_2026":
+                by_bucket["modern_2023_2026"].append(rec)
+            elif "batch_04" in batch_stem or era == "peak_wcc_2010_2022":
                 by_bucket["peak_wcc_2010_2022"].append(rec)
             elif "batch_02" in batch_stem or era == "rising_gm_2005_2009":
                 by_bucket["rising_gm_2005_2009"].append(rec)
             elif "batch_01" in batch_stem or era == "childhood_2000_2004":
                 by_bucket["childhood_2000_2004"].append(rec)
-            elif "batch_03" in batch_stem or rec.get("source") == "lichess":
-                by_bucket["lichess"].append(rec)
             else:
                 by_bucket["other"].append(rec)
 
-    # Stratified quotas emphasizing Peak WCC OTB (45%) + Rising GM OTB (23%) + Childhood (15%) + Lichess (17%)
+    # Stratified 5-era quotas across all 10,125 career games:
+    # Peak WCC OTB (32%) + Modern OTB 2023-2026 (29%) + Lichess (17%) + Rising GM (13%) + Childhood (9%)
     target_ratios = [
-        ("peak_wcc_2010_2022", 0.45),
-        ("rising_gm_2005_2009", 0.23),
-        ("childhood_2000_2004", 0.15),
+        ("peak_wcc_2010_2022", 0.32),
+        ("modern_2023_2026", 0.29),
         ("lichess", 0.17),
+        ("rising_gm_2005_2009", 0.13),
+        ("childhood_2000_2004", 0.09),
         ("other", 0.00),
     ]
     selected_records: list[dict[str, Any]] = []
@@ -331,9 +337,16 @@ def build_carlsen_pretrain_tensors(
             chosen_ids.add(str(r.get("game_id", "")))
         era_counts_selected[bucket_name] = len(picked)
 
-    # Top up any remaining budget evenly from Peak WCC -> Rising GM -> Lichess -> Childhood -> Other
+    # Top up any remaining budget evenly across all 5 career eras
     if len(selected_records) < max_games:
-        for bucket_name in ("peak_wcc_2010_2022", "rising_gm_2005_2009", "lichess", "childhood_2000_2004", "other"):
+        for bucket_name in (
+            "peak_wcc_2010_2022",
+            "modern_2023_2026",
+            "rising_gm_2005_2009",
+            "lichess",
+            "childhood_2000_2004",
+            "other",
+        ):
             if len(selected_records) >= max_games:
                 break
             rem = max_games - len(selected_records)
@@ -922,10 +935,10 @@ def main(argv: list[str] | None = None) -> int:
         "--include-batches",
         type=str,
         default=None,
-        help="Optional comma-separated batch stems (e.g. batch_01_childhood,batch_02_rising_gm,batch_03_lichess,batch_04_peak_wcc_otb)",
+        help="Optional comma-separated batch stems (e.g. batch_01_childhood,batch_02_rising_gm,batch_03_lichess,batch_04_peak_wcc_otb,batch_05_modern_otb)",
     )
     parser.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS_PATH)
-    parser.add_argument("--max-games", type=int, default=1800)
+    parser.add_argument("--max-games", type=int, default=2200)
     parser.add_argument("--positions-per-game", type=int, default=8)
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--lr-linear", type=float, default=None)

@@ -15,9 +15,9 @@ Completely separate from `uci_natural_theory` with **zero textbook priors** (no 
   - Reports `id name uci_carlsen_mind <VERSION>` from `VERSION` and hot-reloads `weights.json` + `VERSION` on `ucinewgame`.
   - Iterative-deepening PVS alpha-beta, aspiration windows, transposition table, quiescence with SEE, MVV-LVA, killers, history, LMR, null-move pruning, and Bracket C equal-move root tie-breaker.
   - Zero LLM, zero Stockfish, zero Leela, zero opening book, zero tablebase, zero fallback moves, `<500ms` `uci`/`isready`.
-  - Emits `info string carlsen <VERSION> ...`, `info string THINKING_B64 ...`, `info string COMMENT ...`, and `ThinkingFile` for `marvijo.com/ai-chess`.
+  - Emits `info string carlsen <VERSION> ...`, `info string THINKING_B64 ...`, `info string COMMENT ...`, and atomically flushes live `ThinkingFile` snapshots after each completed iterative-deepening depth `>= 2` for `marvijo.com/ai-chess`.
 - **PyTorch Trainer (`torch_trainer.py`):**
-  - `--pretrain-carlsen`: Pre-trains linear weights, residual MLP, and Bracket C tie-breakers directly from mined Carlsen batches (`batch_01_childhood`, `batch_03_lichess`, and any newer completed `batch_*.games.jsonl`).
+  - `--pretrain-carlsen`: Pre-trains linear weights, residual MLP, and Bracket C tie-breakers stratified across all 5 completed Carlsen career batches (`batch_01_childhood`, `batch_02_rising_gm`, `batch_03_lichess`, `batch_04_peak_wcc_otb`, `batch_05_modern_otb`: 10,125 games, 362,827 MultiPV=3 positions).
   - `--train`: Incremental online self-improvement on `replay_buffer.jsonl` after every played game using `AdamW`, gradient clipping, Texel sigmoid BCE+MSE loss, TD(lambda) `SmoothL1Loss`, and L2 Carlsen-prior anchor.
 - **Version Bumping (`bump_version.py`):**
   - Increments `VERSION`, appends to `weights.json` `wisdom_changelog`, updates `CARLSEN_PRINCIPLES.md` header, and optionally commits/pushes ONLY `engines/uci-carlsen-mind/{VERSION,weights.json,CARLSEN_PRINCIPLES.md,principles_stats.json,training_log.jsonl}`.

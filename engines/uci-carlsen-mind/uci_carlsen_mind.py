@@ -228,9 +228,71 @@ def _write_thinking_file(path: Path | None, text: str) -> None:
         return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        try:
+            os.replace(tmp, path)
+            return
+        except OSError:
+            try:
+                path.write_text(text, encoding="utf-8")
+            finally:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
     except OSError:
         pass
+
+
+def _format_score_tag(score: int) -> str:
+    if score > MATE_BOUND:
+        return f"+M{max(1, (MATE_SCORE - score + 1) // 2)}"
+    if score < -MATE_BOUND:
+        return f"-M{max(1, (MATE_SCORE + score + 1) // 2)}"
+    return f"{score:+d}cp"
+
+
+def _format_live_thinking_snapshot(
+    board: chess.Board,
+    ver: str,
+    depth: int,
+    best_move: chess.Move,
+    best_score: int,
+    nodes: int,
+    nps: int,
+    cand_scores: dict[str, int],
+) -> str:
+    best_san = board.san(best_move)
+    post_board = board.copy(stack=False)
+    post_board.push(best_move)
+    _, elems = top_active_principles(
+        post_board,
+        WEIGHTS.data,
+        top_k=3,
+        pov_color=board.turn,
+        opponent_time_ratio=STATE.opp_time_ratio,
+    )
+    elem_txt = ", ".join(f"{e['label']} [{e['bracket']}] ({e['cp']:+.0f}cp)" for e in elems)
+    if not elem_txt:
+        elem_txt = "Balanced Carlsen grind equilibrium"
+
+    bc_items: list[str] = []
+    for uci_str, sc in sorted(cand_scores.items(), key=lambda kv: kv[1], reverse=True)[:4]:
+        try:
+            mv = chess.Move.from_uci(uci_str)
+            san = board.san(mv) if mv in board.legal_moves else uci_str
+        except ValueError:
+            san = uci_str
+        bc_items.append(f"{san} ({_format_score_tag(sc)})")
+    bc_txt = ", ".join(bc_items) if bc_items else f"{best_san} ({_format_score_tag(best_score)})"
+
+    return (
+        f"uci_carlsen_mind {ver} | depth {depth} | best {best_san} ({_format_score_tag(best_score)}) | "
+        f"nodes {nodes} ({nps} nps)\n"
+        f"Carlsen Principles: {elem_txt}\n"
+        f"Bracket C candidates: {bc_txt}\n"
+    )
 
 
 def pos_key(board: chess.Board) -> tuple:
@@ -983,6 +1045,20 @@ def pick_move(
         nps = int(STATE.nodes / elapsed)
         pv_list = extract_pv(board, STATE.best_root)
         pv_str = " ".join(pv_list) if pv_list else (STATE.best_root.uci() if STATE.best_root else "")
+        if CFG.thinking_file is not None and depth >= 2 and STATE.best_root is not None:
+            _write_thinking_file(
+                CFG.thinking_file,
+                _format_live_thinking_snapshot(
+                    board,
+                    ver,
+                    depth,
+                    STATE.best_root,
+                    STATE.root_score,
+                    STATE.nodes,
+                    nps,
+                    STATE.root_candidates,
+                ),
+            )
         emit_fn(
             f"info depth {depth} score cp {STATE.root_score} nodes {STATE.nodes} "
             f"time {int(elapsed * 1000)} nps {nps} pv {pv_str}"
@@ -1138,7 +1214,7 @@ def run_uci_loop(
 
     def emit(msg: str, *, flush: bool = False) -> None:
         out_stream.write(msg + "\n")
-        if flush:
+        if flush or msg.startswith("info depth "):
             out_stream.flush()
 
     game_id = f"cm-{os.getpid()}-{int(time.time() * 1000)}"
