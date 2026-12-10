@@ -59,25 +59,26 @@ PAGE = r"""<!doctype html>
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 "Segoe UI", system-ui, -apple-system, sans-serif; }
 body { min-height: 100vh; overflow-x: hidden; }
-header { display: flex; align-items: center; gap: 16px; padding: 14px 22px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-h1 { font-size: 22px; margin: 0; letter-spacing: .2px; }
-.chips { display: flex; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.trophies { display: flex; align-items: center; gap: 12px 24px; flex: 0 0 100%; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
+header { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main links" "chips chips"; align-items: center; gap: 5px 14px; padding: 7px 20px; border-bottom: 1px solid var(--line); }
+.hdr-main { grid-area: main; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+h1 { font-size: 20px; line-height: 1.2; margin: 0; letter-spacing: .2px; }
+.chips { grid-area: chips; display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.trophies { display: flex; align-items: center; gap: 6px 18px; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
 .trophies:empty { display: none; }
-.trophies .trophy-label { color: var(--muted); font-size: 13px; }
-.trophies .trophy-model { display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: 15px; }
+.trophies .trophy-label { color: var(--muted); font-size: 12.5px; }
+.trophies .trophy-model { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 14px; }
 .trophies .plogo { margin: 0; }
-.trophies .trophy-icon { width: 20px; height: 20px; color: #ffd479; flex: none; }
-.trophies .trophy-count { color: #ffd479; font-size: 18px; font-variant-numeric: tabular-nums; }
+.trophies .trophy-icon { width: 17px; height: 17px; color: #ffd479; flex: none; }
+.trophies .trophy-count { color: #ffd479; font-size: 16px; font-variant-numeric: tabular-nums; }
 .trophies .runner-icon { color: #c5cdd8; margin-left: 3px; }
 .trophies .runner-count { color: #c5cdd8; }
 @media (max-width: 700px) { .trophies { gap: 16px; } .trophies .trophy-model { font-size: 13px; } }
-.chip { background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 3px 11px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.chip { background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 .chip b { color: var(--text); font-weight: 600; }
 .chip.live { color: var(--ok); border-color: rgba(52, 199, 123, .45); }
 .chip.done { color: var(--warn); border-color: rgba(245, 185, 66, .45); }
 .chip.stopped { color: #ff9c9c; border-color: rgba(255, 93, 93, .5); background: rgba(255, 93, 93, .1); }
-main { display: grid; grid-template-columns: minmax(0, 1fr) 470px; gap: 18px; padding: 18px 22px; align-items: start; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 470px; gap: 16px; padding: 10px 20px 18px; align-items: start; }
 .boards { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px; min-width: 0; align-items: start; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; min-width: 0; }
 /* The whole game card (bars, board, comment, moves, collapsed thinking) must fit one 1080p screen. */
@@ -98,7 +99,8 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 470px; gap: 18px; pa
    The boards of the round side by side (two at most), the side column keeps the standings (with the
    Stockfish depth), the notes and cache card and the bracket; rounds and rules are left out. */
 body.stream { height: 100vh; overflow: hidden; }
-body.stream main { height: calc(100vh - var(--chrome-h, 62px)); grid-template-columns: minmax(0, 1fr) 440px; padding: 14px 22px; overflow: hidden; }
+body.stream header { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" "chips"; }
+body.stream main { height: calc(100vh - var(--chrome-h, 62px)); grid-template-columns: minmax(0, 1fr) 440px; padding: 10px 20px; overflow: hidden; }
 body.stream .boards { grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); height: 100%; align-content: start; overflow: hidden; }
 body.stream .boards > .card[data-game] { max-width: max(360px, calc(100vh - 600px)); }
 body.stream .boards > .card[data-game]:nth-child(n+3) { display: none; }
@@ -505,7 +507,7 @@ body.stream .wt-champ { font-size: 76px; } body.stream .wt-lead { font-size: 22p
 @media (max-width: 700px) { .intro-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* The road to the final reads across the top of the page, above the boards, and only once
    (owner 2026-10-27: "road to the final must be on top, and remove the top duplicate panel"). */
-.topbracket { display: none; padding: 14px 22px 0; }
+.topbracket { display: none; padding: 8px 20px 0; }
 body:not(.stream) .topbracket:not([hidden]) { display: block; }
 @media (max-width: 1279px) { .topbracket { display: none !important; } }
 .topbracket .card { padding: 9px 12px 10px; }
@@ -654,8 +656,8 @@ body:not(.stream) .topbracket:not([hidden]) { display: block; }
   .card.focused .moves { flex: none; max-height: 240px; min-height: 0; }
 }
 /* ---- hosted page (marvijo.com/ai-chess): one slim line that says how fresh the data is ---- */
-.hosted-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; padding: 6px 16px; border-bottom: 1px solid var(--line);
-  background: var(--panel); color: var(--muted); font-size: 13px; line-height: 1.35; text-align: center; overflow-wrap: anywhere; }
+.hosted-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; padding: 3px 16px; border-bottom: 1px solid var(--line);
+  background: var(--panel); color: var(--muted); font-size: 12px; line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
 .hosted-banner .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
 .hosted-banner .msg { min-width: 0; }
 .hosted-banner.live { color: var(--text); }
@@ -699,15 +701,23 @@ a.chip.pub { text-decoration: none; }
 .pn-wrap { display: inline; }
 .pl1 { white-space: nowrap; }
 .plogo { display: inline-block; width: 1.05em; height: 1.05em; vertical-align: -.17em; margin-right: .36em; flex: none; color: var(--text); border-radius: 3px; overflow: hidden; }
-.hdr-links { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-left: auto; min-width: 0; }
+.hdr-links { grid-area: links; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; justify-content: flex-end; justify-self: end; min-width: 0; }
 .hdr-links [hidden], .extras[hidden], .archive-bar[hidden] { display: none !important; }
-a.chip, button.chip { text-decoration: none; font: inherit; font-size: 13px; cursor: pointer; }
+a.chip, button.chip { text-decoration: none; font: inherit; font-size: 12.5px; cursor: pointer; }
 .hdr-links .chip { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
 .hdr-links .chip:hover, .hdr-links .chip:focus-within { border-color: var(--accent); }
-.chip.yt svg { width: 19px; height: 14px; flex: none; }
+.chip.yt svg { width: 18px; height: 13px; flex: none; }
 .chip.tsel { padding-right: 5px; }
 .chip.tsel span { color: var(--muted); }
-.chip.tsel select { background: transparent; color: var(--text); border: 0; outline: 0; font: inherit; font-size: 13px; max-width: 260px; cursor: pointer; }
+.chip.tsel select { background: transparent; color: var(--text); border: 0; outline: 0; font: inherit; font-size: 12.5px; max-width: 240px; cursor: pointer; }
+@media (max-width: 1460px) and (min-width: 701px) {
+  .hdr-links { max-width: 460px; }
+  .chip.tsel select { max-width: 190px; }
+}
+@media (max-width: 1050px) and (min-width: 701px) {
+  .hdr-links { max-width: 340px; }
+  .chip.tsel select { max-width: 160px; }
+}
 .chip.tsel select option { background: var(--panel); color: var(--text); }
 .archive-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 12px; padding: 7px 16px; border-bottom: 1px solid rgba(245, 185, 66, .4);
   background: rgba(245, 185, 66, .09); color: #ffd479; font-size: 13.5px; line-height: 1.35; text-align: center; overflow-wrap: anywhere; }
@@ -750,8 +760,11 @@ body.stream .hdr-links, body.stream .extras, body.stream .archive-bar { display:
    chips and ONE row of links; a row wider than the screen scrolls sideways instead of stacking, and it
    runs to the screen edge so a cut chip shows there is more. The standings strip is one row too. ---- */
 @media (max-width: 700px) {
-  header { gap: 6px; padding: 8px 12px; }
+  header { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; }
+  .hdr-main { flex: 1 1 100%; min-width: 0; gap: 4px; }
   h1 { flex: 1 1 100%; min-width: 0; font-size: 16px; line-height: 1.25; text-wrap: balance; }
+  .chips { order: 2; }
+  .hdr-links { order: 3; justify-content: flex-start; justify-self: auto; max-width: none; }
   .chips, .hdr-links { flex: none; width: calc(100% + 24px); margin: 0 -12px; padding: 0 12px; gap: 6px; flex-wrap: nowrap;
     overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
   .chips::-webkit-scrollbar, .hdr-links::-webkit-scrollbar, .ticker::-webkit-scrollbar { display: none; }
@@ -809,14 +822,16 @@ body.stream .hdr-links, body.stream .extras, body.stream .archive-bar { display:
 <body>
 <!--LOGO-SPRITE-->
 <header>
-  <h1 id="title">AI Chess Swiss</h1>
-  <div class="trophies" id="trophies" aria-label="Tournament wins and runner-up counts"></div>
-  <div class="chips" id="chips"></div>
+  <div class="hdr-main">
+    <h1 id="title">AI Chess Swiss</h1>
+    <div class="trophies" id="trophies" aria-label="Tournament wins and runner-up counts"></div>
+  </div>
   <div class="hdr-links" id="hdrLinks">
     <a class="chip yt" id="liveLink" href="#" target="_blank" rel="noopener" hidden title="Open the YouTube livestream of this tournament" aria-label="Watch the livestream"><svg viewBox="0 0 24 17" aria-hidden="true"><path fill="#f00" d="M23.5 2.65A3.02 3.02 0 0 0 21.38.5C19.5 0 12 0 12 0S4.5 0 2.62.5A3.02 3.02 0 0 0 .5 2.65C0 4.53 0 8.46 0 8.46s0 3.93.5 5.81a3.02 3.02 0 0 0 2.12 2.14c1.88.5 9.38.5 9.38.5s7.5 0 9.38-.5a3.02 3.02 0 0 0 2.12-2.14c.5-1.88.5-5.81.5-5.81s0-3.93-.5-5.81z"/><path fill="#fff" d="M9.55 12.03V4.89l6.27 3.57z"/></svg><span><span class="wide">Watch the </span>livestream</span></a>
     <label class="chip tsel" id="tourPick" hidden title="Watch an earlier tournament: every game can be replayed move by move"><span>Tournament</span><select id="tourSelect" aria-label="Choose a tournament to watch"></select></label>
     <button type="button" class="chip learn" id="learntBtn" hidden title="Each AI keeps a memory file between games: open it here">What each AI has learnt</button>
   </div>
+  <div class="chips" id="chips"></div>
 </header>
 <div class="archive-bar" id="archiveBar" hidden role="status"></div>
 <div class="ticker" id="ticker" aria-label="Standings"></div>
@@ -861,6 +876,7 @@ const NAG_TITLE = { "??": "Blunder", "?": "Mistake", "?!": "Inaccuracy", "!": "G
 let data = null;
 let selected = null;          // game id pinned by a click (replay); null = follow live boards
 let replayPly = null;         // ply shown for the selected game (null = last)
+let activeGameId = null;      // most recently interacted visible board (fallback target for keyboard nav)
 let focusId = null;           // game shown alone and large (#focus=<id>)
 const params = new URLSearchParams(location.search);
 const PLAY_KEY = "aichess_play_token";
@@ -2393,7 +2409,7 @@ function updateCard(c, game, now) {
   setHTML(p.caption, (cap && caption.tag ? `<span class="cap-on">${esc(caption.tag)}</span>` : "") + esc(cap));
   updateMoves(c, game, ply, pinned, ann);
   updateThinking(c, game, ply, total, engMode);
-  setHTML(p.nav, `<button data-nav="first" title="First position">|&lt;</button><button data-nav="prev" title="Previous move (Left arrow)">&lt;</button><button data-nav="next" title="Next move (Right arrow)">&gt;</button><button data-nav="last" title="Last move">&gt;|</button>`
+  setHTML(p.nav, `<button data-nav="first" title="First position (Home)">|&lt;</button><button data-nav="prev" title="Previous move (Left arrow)">&lt;</button><button data-nav="next" title="Next move (Right arrow)">&gt;</button><button data-nav="last" title="Last move (End)">&gt;|</button>`
     + (pinned ? `<button data-nav="close">Back to live</button>` : "") + `<span class="ply">ply ${ply} / ${total}</span>`);
 }
 function shownGames() {
@@ -2794,7 +2810,7 @@ function boardEvent(game) {
 }
 function autoTick() {
   if (isArchive()) return;
-  if (!autoFocus || !data || !data.games || tour || (focusId && focusPinned)) return;
+  if (!autoFocus || !data || !data.games || tour || (focusId && focusPinned) || (selected && replayPly !== null)) return;
   const now = Date.now(), games = data.games;
   const live = Object.values(games).filter(g => g.status === "live")
     .map(g => ({ id: g.id, board: g.board || 0, movedAt: lastMoveAt(g, now), event: boardEvent(g), shownAt: shownAt[g.id] || 0 }));
@@ -3565,7 +3581,7 @@ clipAudio.preload = "auto";
 // Count only the viewer's own scrolling (wheel, touch, keys, scrollbar), never our scrollIntoView.
 function userScrolled() { lastUserScroll = Date.now(); }
 for (const type of ["wheel", "touchmove"]) window.addEventListener(type, userScrolled, { passive: true });
-window.addEventListener("keydown", ev => { if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(ev.key)) userScrolled(); });
+window.addEventListener("keydown", ev => { if (ev.defaultPrevented) return; if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(ev.key)) userScrolled(); });
 window.addEventListener("pointerdown", ev => { if (ev.target === document.documentElement) userScrolled(); });   // page scrollbar
 function stopClip() {
   clipToken++;
@@ -3852,6 +3868,8 @@ document.addEventListener("pointerdown", ev => {
 document.addEventListener("click", ev => {
   unlockAudio();
   if (needGesture) { needGesture = false; playNextClip(); }
+  const clickedCard = ev.target && ev.target.closest ? ev.target.closest("[data-game]") : null;
+  if (clickedCard && clickedCard.dataset.game) activeGameId = clickedCard.dataset.game;
   if (ev.target.closest("[data-human-seat-open]")) {
     const card = ev.target.closest("[data-game]");
     const c = card && cards.get(card.dataset.game);
@@ -4022,15 +4040,63 @@ document.addEventListener("click", ev => {
   const nav = ev.target.closest("[data-nav]");
   if (!nav) return;
   const card = nav.closest("[data-game]");
-  const game = data.games[card.dataset.game];
-  const total = (game.moves || []).length;
-  if (selected !== game.id) { selected = game.id; replayPly = total; }
-  const cur = replayPly === null ? total : replayPly;
-  const act = nav.dataset.nav;
-  if (act === "close") { selected = null; replayPly = null; }
-  else replayPly = act === "first" ? 0 : act === "prev" ? Math.max(0, cur - 1) : act === "next" ? Math.min(total, cur + 1) : total;
-  render();
+  if (!card || !data || !data.games || !data.games[card.dataset.game]) return;
+  stepGameNav(card.dataset.game, nav.dataset.nav);
 });
+function isTextInputEl(el) {
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  const tag = (el.tagName || "").toUpperCase();
+  if (tag === "TEXTAREA") return true;
+  if (tag !== "INPUT") return false;
+  const type = String(el.type || "text").toLowerCase();
+  return !["button", "submit", "reset", "checkbox", "radio"].includes(type);
+}
+function isNaturallyShown(gid) {
+  if (!gid || !data) return false;
+  if (focusId) return focusId === gid;
+  const rnd = (data.rounds || []).find(r => r.round === data.current_round);
+  return !!(rnd && (rnd.pairings || []).some(p => p.game_id === gid));
+}
+function navTargetGameId() {
+  if (!data || !data.games) return null;
+  const games = data.games;
+  if (focusId && games[focusId]) return focusId;
+  if (selected && games[selected]) return selected;
+  const shown = shownGames();
+  if (activeGameId && shown.some(g => g && g.id === activeGameId)) return activeGameId;
+  const liveShown = shown.find(g => g && isGameLive(g));
+  if (liveShown) return liveShown.id;
+  const movedShown = shown.find(g => g && (g.moves || []).length > 0);
+  if (movedShown) return movedShown.id;
+  if (shown.length && shown[0]) return shown[0].id;
+  const all = Object.values(games).filter(Boolean);
+  const liveAny = all.find(g => isGameLive(g));
+  if (liveAny) return liveAny.id;
+  const movedAny = all.find(g => (g.moves || []).length > 0);
+  return movedAny ? movedAny.id : (all[0] ? all[0].id : null);
+}
+function stepGameNav(gid, act) {
+  if (!gid || !data || !data.games || !data.games[gid]) return false;
+  const game = data.games[gid];
+  const total = (game.moves || []).length;
+  const cur = selected === gid && replayPly !== null ? Math.min(replayPly, total) : total;
+  if (act === "close") { selected = null; replayPly = null; render(); return true; }
+  const next = act === "first" ? 0
+    : act === "prev" ? Math.max(0, cur - 1)
+    : act === "next" ? Math.min(total, cur + 1)
+    : total;
+  activeGameId = gid;
+  if (next >= total && (act === "last" || act === "next") && isNaturallyShown(gid)) {
+    selected = null;
+    replayPly = null;
+  } else {
+    selected = gid;
+    replayPly = next;
+  }
+  render();
+  return true;
+}
 document.addEventListener("keydown", ev => {
   if (ev.target && ev.target.matches && ev.target.matches("[data-human-seat-input]")) {
     if (ev.key === "Enter") {
@@ -4062,12 +4128,20 @@ document.addEventListener("keydown", ev => {
     else if (selected) { selected = null; replayPly = null; render(); }
     return;
   }
-  if (focusId && data.games[focusId] && selected !== focusId && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) { selected = focusId; replayPly = null; }
-  if (!selected || !data.games[selected]) return;
-  const total = (data.games[selected].moves || []).length;
-  const cur = replayPly === null ? total : replayPly;
-  if (ev.key === "ArrowLeft") { ev.preventDefault(); replayPly = Math.max(0, cur - 1); render(); }
-  if (ev.key === "ArrowRight") { ev.preventDefault(); replayPly = Math.min(total, cur + 1); render(); }
+  if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.isComposing) return;
+  if (isTextInputEl(ev.target)) return;
+  if (introEl || rcardEl || !document.getElementById("champOverlay").hidden) return;
+  const act = ev.key === "ArrowLeft" ? "prev"
+    : ev.key === "ArrowRight" ? "next"
+    : ev.key === "Home" ? "first"
+    : ev.key === "End" ? "last"
+    : null;
+  if (!act) return;
+  const gid = navTargetGameId();
+  if (!gid) return;
+  if (ev.target && ev.target.tagName === "SELECT" && typeof ev.target.blur === "function") ev.target.blur();
+  ev.preventDefault();
+  stepGameNav(gid, act);
 });
 
 // The pointer moved to the next tournament (forever runner): close the champion, drop the old boards
@@ -4085,6 +4159,7 @@ function newTournament() {
   document.getElementById("boards")._sig = null;   // same game ids in the new tournament: attach the new cards
   selected = null;
   replayPly = null;
+  activeGameId = null;
   if (focusId) {
     focusId = null;
     document.body.classList.remove("focus-mode");
