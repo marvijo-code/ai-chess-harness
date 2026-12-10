@@ -45,6 +45,7 @@ from carlsen_features import (  # noqa: E402
     FEATURE_SCALES,
     NUM_FEATURES,
     NUM_TIEBREAKERS,
+    POS_CLAMP_CP,
     TIEBREAKER_NAMES,
     default_weights_dict,
     extract_features,
@@ -125,31 +126,50 @@ class CarlsenMindNet(nn.Module):
         eg_feat: torch.Tensor,
         phase: torch.Tensor,
     ) -> torch.Tensor:
-        mg_dot = torch.sum(mg_feat * self.mg_weights, dim=-1)
-        eg_dot = torch.sum(eg_feat * self.eg_weights, dim=-1)
-        linear_cp = (1.0 - phase) * mg_dot + phase * eg_dot
+        mat_mg = torch.sum(mg_feat[:, :5] * self.mg_weights[:5], dim=-1)
+        mat_eg = torch.sum(eg_feat[:, :5] * self.eg_weights[:5], dim=-1)
+        material_cp = (1.0 - phase) * mat_mg + phase * mat_eg
+
+        pos_mg = torch.sum(mg_feat[:, 5:] * self.mg_weights[5:], dim=-1)
+        pos_eg = torch.sum(eg_feat[:, 5:] * self.eg_weights[5:], dim=-1)
+        pos_cp = (1.0 - phase) * pos_mg + phase * pos_eg
 
         blended = ((1.0 - phase).unsqueeze(-1) * mg_feat + phase.unsqueeze(-1) * eg_feat) / self.scales
         h = F.silu(self.mlp_fc1(blended))
         residual_cp = self.scale_cp * torch.tanh(self.mlp_fc2(h).squeeze(-1))
-        return linear_cp + residual_cp
+        clamped_pos = POS_CLAMP_CP * torch.tanh((pos_cp + residual_cp) / POS_CLAMP_CP)
+        return material_cp + clamped_pos
+
+
+_NON_NEGATIVE_FEATURES = {
+    "prophylactic_king_pawn_nudge",
+    "endgame_king_activation",
+    "piece_coordination_regroup",
+    "minor_piece_imbalance_trade",
+    "pawn_structure_micro_damage",
+    "space_gain_central_clamp",
+    "king_safety_anxiety",
+    "mobility_bind_squeeze",
+    "multi_threat_overload",
+    "long_equal_endgame_grind",
+}
 
 
 def _clamp_weights(model: CarlsenMindNet) -> None:
-    """Keep material within +/-15% of base and positional weights bounded by feature scale."""
+    """Keep material within +/-8% of base and positional weights bounded & directionally sane."""
     with torch.no_grad():
         for idx in range(5):
             p_mg = float(DEFAULT_MG_WEIGHTS[idx])
             p_eg = float(DEFAULT_EG_WEIGHTS[idx])
-            model.mg_weights[idx].clamp_(p_mg * 0.85, p_mg * 1.15)
-            model.eg_weights[idx].clamp_(p_eg * 0.85, p_eg * 1.15)
+            model.mg_weights[idx].clamp_(p_mg * 0.92, p_mg * 1.08)
+            model.eg_weights[idx].clamp_(p_eg * 0.92, p_eg * 1.08)
         for idx in range(5, NUM_FEATURES):
-            # Cap each non-material weight inversely by its feature scale so no single
-            # positional heuristic can outweigh a whole minor piece (~300 cp)
-            cap = max(4.0, min(35.0, 55.0 / max(1.0, float(FEATURE_SCALES[idx]))))
-            model.mg_weights[idx].clamp_(-cap, cap)
-            model.eg_weights[idx].clamp_(-cap, cap)
-        model.tb_weights.clamp_(-14.0, 14.0)
+            name = FEATURE_NAMES[idx]
+            cap = max(3.5, min(28.0, 44.0 / max(1.0, float(FEATURE_SCALES[idx]))))
+            lo = 0.0 if name in _NON_NEGATIVE_FEATURES else -cap
+            model.mg_weights[idx].clamp_(lo, cap)
+            model.eg_weights[idx].clamp_(lo, cap)
+        model.tb_weights.clamp_(-10.0, 10.0)
 
 
 def _parse_eval_white_cp(comment: str) -> float | None:
@@ -176,13 +196,21 @@ def _parse_clk_sec(comment: str) -> float | None:
     return int(m.group(1)) * 3600.0 + int(m.group(2)) * 60.0 + float(m.group(3))
 
 
-def _load_mined_batch_game_ids(batches_dir: Path) -> tuple[set[str], list[str]]:
+def _load_mined_batch_game_ids(
+    batches_dir: Path,
+    include_batches: list[str] | None = None,
+) -> tuple[dict[str, str], list[str]]:
+    """Return ({game_id: batch_stem}, used_files) across completed batch cache JSONLs."""
     cache_dir = batches_dir / "cache"
-    ids: set[str] = set()
+    id_to_batch: dict[str, str] = {}
     used_files: list[str] = []
     if not cache_dir.exists():
-        return ids, used_files
+        return id_to_batch, used_files
+    include_set = {b.strip() for b in include_batches if b.strip()} if include_batches else None
     for p in sorted(cache_dir.glob("batch_*.games.jsonl")):
+        stem = p.name.replace(".games.jsonl", "")
+        if include_set is not None and stem not in include_set:
+            continue
         if p.stat().st_size == 0:
             continue
         count_in_file = 0
@@ -199,13 +227,13 @@ def _load_mined_batch_game_ids(batches_dir: Path) -> tuple[set[str], list[str]]:
                         continue
                     gid = obj.get("game_id")
                     if gid and "error" not in obj:
-                        ids.add(str(gid))
+                        id_to_batch[str(gid)] = stem
                         count_in_file += 1
         except OSError:
             continue
         if count_in_file > 0:
             used_files.append(p.name)
-    return ids, used_files
+    return id_to_batch, used_files
 
 
 def _load_bracket_c_supervision(stats_path: Path) -> tuple[torch.Tensor, torch.Tensor]:
@@ -234,23 +262,27 @@ def _load_bracket_c_supervision(stats_path: Path) -> tuple[torch.Tensor, torch.T
 def build_carlsen_pretrain_tensors(
     batches_dir: Path = DEFAULT_BATCHES_DIR,
     corpus_path: Path = DEFAULT_CORPUS_PATH,
-    max_games: int = 900,
+    max_games: int = 1800,
     positions_per_game: int = 8,
     texel_k: float = 400.0,
     td_lambda: float = 0.70,
+    include_batches: list[str] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any]]:
-    """Extract real Carlsen positions from mined batch caches joined with corpus PGNs."""
-    mined_ids, used_files = _load_mined_batch_game_ids(batches_dir)
-    if not corpus_path.exists() or not mined_ids:
+    """Extract real Carlsen positions stratified across all completed career eras."""
+    id_to_batch, used_files = _load_mined_batch_game_ids(batches_dir, include_batches=include_batches)
+    if not corpus_path.exists() or not id_to_batch:
         empty = torch.zeros((0, NUM_FEATURES), dtype=torch.float32)
         empty1 = torch.zeros((0,), dtype=torch.float32)
         return empty, empty, empty1, empty1, empty1, {"games_used": 0, "used_files": used_files}
 
-    # Select balanced sample across mined batches (include childhood classical + lichess games)
-    selected_records: list[dict[str, Any]] = []
-    childhood_records: list[dict[str, Any]] = []
-    other_records: list[dict[str, Any]] = []
-
+    # Group mined corpus records by career era for stratified sampling
+    by_bucket: dict[str, list[dict[str, Any]]] = {
+        "peak_wcc_2010_2022": [],
+        "rising_gm_2005_2009": [],
+        "childhood_2000_2004": [],
+        "lichess": [],
+        "other": [],
+    }
     with corpus_path.open("r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
             if not line.strip():
@@ -260,20 +292,60 @@ def build_carlsen_pretrain_tensors(
             except ValueError:
                 continue
             gid = str(rec.get("game_id", ""))
-            if gid not in mined_ids:
+            batch_stem = id_to_batch.get(gid)
+            if batch_stem is None:
                 continue
-            if rec.get("era") == "childhood_2000_2004":
-                childhood_records.append(rec)
+            era = str(rec.get("era", ""))
+            if "batch_04" in batch_stem or era == "peak_wcc_2010_2022":
+                by_bucket["peak_wcc_2010_2022"].append(rec)
+            elif "batch_02" in batch_stem or era == "rising_gm_2005_2009":
+                by_bucket["rising_gm_2005_2009"].append(rec)
+            elif "batch_01" in batch_stem or era == "childhood_2000_2004":
+                by_bucket["childhood_2000_2004"].append(rec)
+            elif "batch_03" in batch_stem or rec.get("source") == "lichess":
+                by_bucket["lichess"].append(rec)
             else:
-                other_records.append(rec)
+                by_bucket["other"].append(rec)
 
-    # Keep all childhood games up to half budget, fill rest evenly from other mined games
-    c_cap = min(len(childhood_records), max_games // 2)
-    selected_records.extend(childhood_records[:c_cap])
-    rem = max(0, max_games - len(selected_records))
-    if rem > 0 and other_records:
-        step = max(1, len(other_records) // rem)
-        selected_records.extend(other_records[::step][:rem])
+    # Stratified quotas emphasizing Peak WCC OTB (45%) + Rising GM OTB (23%) + Childhood (15%) + Lichess (17%)
+    target_ratios = [
+        ("peak_wcc_2010_2022", 0.45),
+        ("rising_gm_2005_2009", 0.23),
+        ("childhood_2000_2004", 0.15),
+        ("lichess", 0.17),
+        ("other", 0.00),
+    ]
+    selected_records: list[dict[str, Any]] = []
+    era_counts_selected: dict[str, int] = {}
+    chosen_ids: set[str] = set()
+    for bucket_name, frac in target_ratios:
+        pool = by_bucket[bucket_name]
+        if not pool or frac <= 0.0:
+            era_counts_selected[bucket_name] = 0
+            continue
+        quota = min(len(pool), max(1, int(round(max_games * frac))))
+        step = max(1, len(pool) // quota)
+        picked = pool[::step][:quota]
+        selected_records.extend(picked)
+        for r in picked:
+            chosen_ids.add(str(r.get("game_id", "")))
+        era_counts_selected[bucket_name] = len(picked)
+
+    # Top up any remaining budget evenly from Peak WCC -> Rising GM -> Lichess -> Childhood -> Other
+    if len(selected_records) < max_games:
+        for bucket_name in ("peak_wcc_2010_2022", "rising_gm_2005_2009", "lichess", "childhood_2000_2004", "other"):
+            if len(selected_records) >= max_games:
+                break
+            rem = max_games - len(selected_records)
+            avail = [r for r in by_bucket[bucket_name] if str(r.get("game_id", "")) not in chosen_ids]
+            if not avail:
+                continue
+            step = max(1, len(avail) // max(1, rem))
+            extra = avail[::step][:rem]
+            selected_records.extend(extra)
+            for r in extra:
+                chosen_ids.add(str(r.get("game_id", "")))
+            era_counts_selected[bucket_name] = era_counts_selected.get(bucket_name, 0) + len(extra)
 
     mg_rows: list[list[float]] = []
     eg_rows: list[list[float]] = []
@@ -372,7 +444,8 @@ def build_carlsen_pretrain_tensors(
             "games_used": games_parsed,
             "positions": len(mg_rows),
             "used_files": used_files,
-            "total_mined_ids_available": len(mined_ids),
+            "total_mined_ids_available": len(id_to_batch),
+            "era_counts_selected": era_counts_selected,
         },
     )
 
@@ -633,15 +706,19 @@ def pretrain_from_carlsen(
     batches_dir: Path = DEFAULT_BATCHES_DIR,
     corpus_path: Path = DEFAULT_CORPUS_PATH,
     stats_path: Path = DEFAULT_STATS_PATH,
-    max_games: int = 900,
+    max_games: int = 1800,
     positions_per_game: int = 8,
-    epochs: int = 60,
-    lr_linear: float = 1.2,
-    lr_mlp: float = 0.02,
-    anchor_coeff: float = 0.04,
+    epochs: int = 80,
+    lr_linear: float = 0.8,
+    lr_mlp: float = 0.015,
+    anchor_coeff: float = 0.05,
+    include_batches: list[str] | None = None,
 ) -> dict[str, Any]:
     """Pre-train uci_carlsen_mind directly from real mined Carlsen games + Bracket C stats."""
+    existing = load_weights(weights_path) if weights_path.exists() else {}
     cur = default_weights_dict(stats_path)
+    if existing.get("wisdom_changelog"):
+        cur["wisdom_changelog"] = existing["wisdom_changelog"]
     texel_k = float(cur.get("texel_k", 400.0))
     mg_init = [float(cur["mg_weights"][n]) for n in FEATURE_NAMES]
     eg_init = [float(cur["eg_weights"][n]) for n in FEATURE_NAMES]
@@ -653,6 +730,7 @@ def pretrain_from_carlsen(
         max_games=max_games,
         positions_per_game=positions_per_game,
         texel_k=texel_k,
+        include_batches=include_batches,
     )
     if mg_t.shape[0] == 0:
         return {"trained": False, "reason": "no_carlsen_positions", "meta": meta}
@@ -840,8 +918,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--log", type=Path, default=DEFAULT_LOG_PATH)
     parser.add_argument("--stats", type=Path, default=DEFAULT_STATS_PATH)
     parser.add_argument("--batches-dir", type=Path, default=DEFAULT_BATCHES_DIR)
+    parser.add_argument(
+        "--include-batches",
+        type=str,
+        default=None,
+        help="Optional comma-separated batch stems (e.g. batch_01_childhood,batch_02_rising_gm,batch_03_lichess,batch_04_peak_wcc_otb)",
+    )
     parser.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS_PATH)
-    parser.add_argument("--max-games", type=int, default=900)
+    parser.add_argument("--max-games", type=int, default=1800)
     parser.add_argument("--positions-per-game", type=int, default=8)
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--lr-linear", type=float, default=None)
@@ -850,6 +934,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.pretrain_carlsen:
+        inc_list = [s.strip() for s in args.include_batches.split(",") if s.strip()] if args.include_batches else None
         result = pretrain_from_carlsen(
             weights_path=args.weights,
             pt_path=args.pt,
@@ -859,10 +944,11 @@ def main(argv: list[str] | None = None) -> int:
             stats_path=args.stats,
             max_games=args.max_games,
             positions_per_game=args.positions_per_game,
-            epochs=args.epochs if args.epochs is not None else 60,
-            lr_linear=args.lr_linear if args.lr_linear is not None else 1.2,
-            lr_mlp=args.lr_mlp if args.lr_mlp is not None else 0.02,
-            anchor_coeff=args.anchor if args.anchor is not None else 0.04,
+            epochs=args.epochs if args.epochs is not None else 80,
+            lr_linear=args.lr_linear if args.lr_linear is not None else 0.8,
+            lr_mlp=args.lr_mlp if args.lr_mlp is not None else 0.015,
+            anchor_coeff=args.anchor if args.anchor is not None else 0.05,
+            include_batches=inc_list,
         )
         print(json.dumps(result, indent=2))
         return 0

@@ -53,14 +53,19 @@ base64: Any = None
 subprocess: Any = None
 uuid: Any = None
 DEFAULT_MG_WEIGHTS: Any = None
+POS_CLAMP_CP: float = 220.0
 compile_weights: Any = None
 default_weights_dict: Any = None
 extract_features: Any = None
+fast_material_cp: Any = None
 load_weights: Any = None
 score_from_weights: Any = None
 score_root_tiebreaker: Any = None
 top_active_principles: Any = None
 _HAS_PRIVATE_ATTACKERS = False
+_BB_SQ: Any = None
+_PROMO_RANK_W: int = 0
+_PROMO_RANK_B: int = 0
 
 
 def read_version() -> str:
@@ -100,6 +105,7 @@ class SearchState:
         self.opp_time_ratio: float = 1.0
         self.root_color: bool = True
         self.root_candidates: dict[str, int] = {}
+        self.rep_counts: dict[Any, int] = {}
         self.killers = [[None, None] for _ in range(MAX_PLY + QS_CAP)]
         self.history = [[0] * 64 for _ in range(12)]
 
@@ -141,9 +147,10 @@ PV_VALS: dict[int, int] = {}
 
 def _init_engine() -> None:
     global _INITIALIZED, chess, json, base64, subprocess, uuid
-    global DEFAULT_MG_WEIGHTS, compile_weights, default_weights_dict
-    global extract_features, load_weights, score_from_weights
+    global DEFAULT_MG_WEIGHTS, POS_CLAMP_CP, compile_weights, default_weights_dict
+    global extract_features, fast_material_cp, load_weights, score_from_weights
     global score_root_tiebreaker, top_active_principles, _HAS_PRIVATE_ATTACKERS
+    global _BB_SQ, _PROMO_RANK_W, _PROMO_RANK_B
     if _INITIALIZED:
         return
     import base64 as _b64
@@ -151,12 +158,13 @@ def _init_engine() -> None:
     import subprocess as _sp
     import uuid as _uuid
     import chess as _chess
-    import chess.polyglot  # noqa: F401
     from carlsen_features import (
         DEFAULT_MG_WEIGHTS as _DMG,
+        POS_CLAMP_CP as _PCC,
         compile_weights as _cw,
         default_weights_dict as _dwd,
         extract_features as _ef,
+        fast_material_cp as _fmc,
         load_weights as _lw,
         score_from_weights as _sfw,
         score_root_tiebreaker as _srt,
@@ -169,14 +177,19 @@ def _init_engine() -> None:
     uuid = _uuid
     chess = _chess
     DEFAULT_MG_WEIGHTS = _DMG
+    POS_CLAMP_CP = float(_PCC)
     compile_weights = _cw
     default_weights_dict = _dwd
     extract_features = _ef
+    fast_material_cp = _fmc
     load_weights = _lw
     score_from_weights = _sfw
     score_root_tiebreaker = _srt
     top_active_principles = _tap
     _HAS_PRIVATE_ATTACKERS = hasattr(chess.Board, "_attackers_mask")
+    _BB_SQ = chess.BB_SQUARES
+    _PROMO_RANK_W = chess.BB_RANK_7
+    _PROMO_RANK_B = chess.BB_RANK_2
     if STATE.board is None:
         STATE.board = chess.Board()
     PV_VALS.update({
@@ -220,17 +233,48 @@ def _write_thinking_file(path: Path | None, text: str) -> None:
         pass
 
 
-def pos_key(board: chess.Board) -> int:
-    return chess.polyglot.zobrist_hash(board)
+def pos_key(board: chess.Board) -> tuple:
+    return (
+        board.pawns,
+        board.knights,
+        board.bishops,
+        board.rooks,
+        board.queens,
+        board.kings,
+        board.occupied_co[chess.WHITE],
+        board.occupied_co[chess.BLACK],
+        board.turn,
+        board.castling_rights,
+        board.ep_square,
+    )
+
+
+def rep_key(board: chess.Board) -> tuple:
+    return (
+        board.pawns,
+        board.knights,
+        board.bishops,
+        board.rooks,
+        board.queens,
+        board.kings,
+        board.occupied_co[chess.WHITE],
+        board.occupied_co[chess.BLACK],
+        board.turn,
+        board.castling_rights,
+    )
 
 
 def _ratio_bucket(ratio: float) -> int:
     return int(round(max(0.1, min(2.0, ratio)) * 10.0))
 
 
+def _eval_cache_key(board: chess.Board) -> tuple:
+    return (pos_key(board), _ratio_bucket(STATE.opp_time_ratio) * (1 if STATE.root_color else -1))
+
+
 def evaluate(board: chess.Board) -> int:
     """Return side-to-move centipawn evaluation using pure Carlsen weights."""
-    key = (pos_key(board), _ratio_bucket(STATE.opp_time_ratio) * (1 if STATE.root_color else -1))
+    key = _eval_cache_key(board)
     cached = EVAL_CACHE.get(key)
     if cached is None:
         mg_vec, eg_vec, phase = extract_features(
@@ -241,17 +285,20 @@ def evaluate(board: chess.Board) -> int:
             EVAL_CACHE.clear()
         EVAL_CACHE[key] = white_cp
         cached = white_cp
-    return cached if board.turn == chess.WHITE else -cached
+    return cached if board.turn else -cached
 
 
 def draw_score(board: chess.Board) -> int:
-    mat = 0
-    for pt in (chess.PAWN, chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN):
-        mat += PV_VALS[pt] * (
-            chess.popcount(board.pieces_mask(pt, chess.WHITE))
-            - chess.popcount(board.pieces_mask(pt, chess.BLACK))
-        )
-    stm_mat = mat if board.turn == chess.WHITE else -mat
+    occ_w = board.occupied_co[chess.WHITE]
+    occ_b = board.occupied_co[chess.BLACK]
+    mat = (
+        PV_VALS[chess.PAWN] * ((board.pawns & occ_w).bit_count() - (board.pawns & occ_b).bit_count())
+        + PV_VALS[chess.KNIGHT] * ((board.knights & occ_w).bit_count() - (board.knights & occ_b).bit_count())
+        + PV_VALS[chess.BISHOP] * ((board.bishops & occ_w).bit_count() - (board.bishops & occ_b).bit_count())
+        + PV_VALS[chess.ROOK] * ((board.rooks & occ_w).bit_count() - (board.rooks & occ_b).bit_count())
+        + PV_VALS[chess.QUEEN] * ((board.queens & occ_w).bit_count() - (board.queens & occ_b).bit_count())
+    )
+    stm_mat = mat if board.turn else -mat
     contempt = CFG.draw_contempt
     if stm_mat >= 100:
         return -contempt
@@ -262,7 +309,7 @@ def draw_score(board: chess.Board) -> int:
 
 def static_exchange(board: chess.Board, move: chess.Move) -> int:
     to_sq = move.to_square
-    if board.is_en_passant(move):
+    if board.ep_square == to_sq and (board.pawns & _BB_SQ[move.from_square]):
         first_gain = PV_VALS[chess.PAWN]
     else:
         victim = board.piece_type_at(to_sq)
@@ -275,29 +322,66 @@ def static_exchange(board: chess.Board, move: chess.Move) -> int:
             return first_gain - PV_VALS[attacker_pt]
         return first_gain
 
-    occ = board.occupied & ~chess.BB_SQUARES[move.from_square]
+    occ = board.occupied & ~_BB_SQ[move.from_square]
     gains = [first_gain]
     side = not board.turn
     victim_val = PV_VALS[attacker_pt]
+    occ_co = board.occupied_co
+    p_bb = board.pawns
+    n_bb = board.knights
+    b_bb = board.bishops
+    r_bb = board.rooks
+    q_bb = board.queens
+    k_bb = board.kings
+    pv_p = PV_VALS[chess.PAWN]
+    pv_n = PV_VALS[chess.KNIGHT]
+    pv_b = PV_VALS[chess.BISHOP]
+    pv_r = PV_VALS[chess.ROOK]
+    pv_q = PV_VALS[chess.QUEEN]
+    pv_k = PV_VALS[chess.KING]
+
     while True:
         attackers = board._attackers_mask(side, to_sq, occ) & occ
         if not attackers:
             break
-        lva_sq = None
-        lva_val = None
-        for pt in (chess.PAWN, chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN, chess.KING):
-            subset = attackers & board.pieces_mask(pt, side)
+        side_occ = occ_co[side]
+        s_atk = attackers & side_occ
+        subset = s_atk & p_bb
+        if subset:
+            lva_lsb = subset & -subset
+            lva_val = pv_p
+        else:
+            subset = s_atk & n_bb
             if subset:
-                lva_sq = chess.lsb(subset)
-                lva_val = PV_VALS[pt]
-                break
-        if lva_sq is None or lva_val is None:
-            break
+                lva_lsb = subset & -subset
+                lva_val = pv_n
+            else:
+                subset = s_atk & b_bb
+                if subset:
+                    lva_lsb = subset & -subset
+                    lva_val = pv_b
+                else:
+                    subset = s_atk & r_bb
+                    if subset:
+                        lva_lsb = subset & -subset
+                        lva_val = pv_r
+                    else:
+                        subset = s_atk & q_bb
+                        if subset:
+                            lva_lsb = subset & -subset
+                            lva_val = pv_q
+                        else:
+                            subset = s_atk & k_bb
+                            if subset:
+                                lva_lsb = subset & -subset
+                                lva_val = pv_k
+                            else:
+                                break
         gains.append(victim_val - gains[-1])
         if max(-gains[-2], gains[-1]) < 0:
             break
         victim_val = lva_val
-        occ &= ~chess.BB_SQUARES[lva_sq]
+        occ &= ~lva_lsb
         side = not side
     for i in range(len(gains) - 1, 0, -1):
         gains[i - 1] = -max(-gains[i - 1], gains[i])
@@ -305,17 +389,18 @@ def static_exchange(board: chess.Board, move: chess.Move) -> int:
 
 
 def mvv_lva(board: chess.Board, move: chess.Move) -> int:
-    if board.is_en_passant(move):
+    to_sq = move.to_square
+    if board.ep_square == to_sq and (board.pawns & _BB_SQ[move.from_square]):
         victim_val = PV_VALS[chess.PAWN]
     else:
-        victim = board.piece_type_at(move.to_square)
+        victim = board.piece_type_at(to_sq)
         victim_val = PV_VALS[victim] if victim else 0
     attacker = board.piece_type_at(move.from_square)
     return victim_val * 16 - (PV_VALS[attacker] if attacker else 0) // 16
 
 
-def piece_history_idx(piece: chess.Piece) -> int:
-    return piece.piece_type - 1 + (0 if piece.color == chess.WHITE else 6)
+def piece_history_idx(piece_type: int, color: bool) -> int:
+    return piece_type - 1 + (0 if color else 6)
 
 
 def order_moves(
@@ -324,74 +409,144 @@ def order_moves(
     ply: int,
     tt_move: chess.Move | None,
 ) -> list[chess.Move]:
-    killers = STATE.killers[ply] if ply < len(STATE.killers) else [None, None]
+    killers = STATE.killers[ply] if ply < len(STATE.killers) else (None, None)
+    k0, k1 = killers[0], killers[1]
+    enemy_occ = board.occupied_co[not board.turn]
+    pawns = board.pawns
+    ep_sq = board.ep_square
+    bb_sq = _BB_SQ
+    pt_at = board.piece_type_at
+    pv = PV_VALS
+    hist = STATE.history
+    color_off = 0 if board.turn else 6
 
     def score(move: chess.Move) -> int:
         if move == tt_move:
             return 1_000_000_000
-        if board.is_capture(move):
-            base = mvv_lva(board, move)
-            victim = PV_VALS[chess.PAWN] if board.is_en_passant(move) else PV_VALS[board.piece_type_at(move.to_square) or chess.PAWN]
-            attacker = PV_VALS[board.piece_type_at(move.from_square) or chess.PAWN]
+        to_sq = move.to_square
+        from_sq = move.from_square
+        is_cap = bool(enemy_occ & bb_sq[to_sq]) or (to_sq == ep_sq and bool(pawns & bb_sq[from_sq]))
+        if is_cap:
+            if to_sq == ep_sq and (pawns & bb_sq[from_sq]):
+                victim = pv[1]
+            else:
+                v_pt = pt_at(to_sq)
+                victim = pv[v_pt] if v_pt else pv[1]
+            a_pt = pt_at(from_sq)
+            attacker = pv[a_pt] if a_pt else pv[1]
+            base = victim * 16 - (attacker >> 4)
             if victim >= attacker or static_exchange(board, move) >= 0:
                 return 10_000_000 + base
             return -10_000_000 + base
-        if move.promotion == chess.QUEEN:
+        if move.promotion == 5:
             return 9_000_000
-        if move == killers[0]:
+        if move == k0:
             return 8_000_000
-        if move == killers[1]:
+        if move == k1:
             return 7_900_000
-        piece = board.piece_at(move.from_square)
-        return STATE.history[piece_history_idx(piece)][move.to_square] if piece else 0
+        a_pt = pt_at(from_sq)
+        return hist[a_pt - 1 + color_off][to_sq] if a_pt else 0
 
-    return sorted(moves, key=score, reverse=True)
+    moves.sort(key=score, reverse=True)
+    return moves
 
 
 def check_time() -> None:
-    if STATE.allow_stop and STATE.stop_time and (STATE.nodes & 255) == 0:
+    if STATE.allow_stop and STATE.stop_time and (STATE.nodes & 127) == 0:
         if time.time() >= STATE.stop_time:
             raise SearchTimeout
 
 
 def non_pawn_material(board: chess.Board, color: bool) -> int:
-    total = 0
-    for pt in (chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN):
-        total += PV_VALS[pt] * chess.popcount(board.pieces_mask(pt, color))
-    return total
+    occ = board.occupied_co[color]
+    return (
+        PV_VALS[chess.KNIGHT] * (board.knights & occ).bit_count()
+        + PV_VALS[chess.BISHOP] * (board.bishops & occ).bit_count()
+        + PV_VALS[chess.ROOK] * (board.rooks & occ).bit_count()
+        + PV_VALS[chess.QUEEN] * (board.queens & occ).bit_count()
+    )
 
 
 def quiescence(board: chess.Board, alpha: int, beta: int, ply: int, qdepth: int = 0) -> int:
     STATE.nodes += 1
     check_time()
     in_check = board.is_check()
+    lazy_pad = int(POS_CLAMP_CP) + 5
+
     if not in_check:
-        stand = evaluate(board)
-        if stand >= beta:
-            return stand
-        if stand > alpha:
-            alpha = stand
+        # Check cache first; otherwise apply mathematically exact lazy material cutoff
+        ckey = _eval_cache_key(board)
+        cached = EVAL_CACHE.get(ckey)
+        if cached is not None:
+            stand = cached if board.turn else -cached
+            if stand >= beta:
+                return stand
+            if stand > alpha:
+                alpha = stand
+        else:
+            mat_w = fast_material_cp(board, WEIGHTS.data)
+            mat_stm = int(round(mat_w)) if board.turn else -int(round(mat_w))
+            if mat_stm - lazy_pad >= beta:
+                return mat_stm - lazy_pad
+            if mat_stm + lazy_pad <= alpha:
+                stand = mat_stm + lazy_pad
+            else:
+                stand = evaluate(board)
+                if stand >= beta:
+                    return stand
+                if stand > alpha:
+                    alpha = stand
+
         if qdepth >= QS_CAP:
             return alpha
-        moves = [
-            m
-            for m in board.legal_moves
-            if board.is_capture(m) or m.promotion == chess.QUEEN
-        ]
+
+        moves = list(board.generate_legal_captures())
+        promo_rank = _PROMO_RANK_W if board.turn else _PROMO_RANK_B
+        if (board.pawns & board.occupied_co[board.turn]) & promo_rank:
+            enemy_occ = board.occupied_co[not board.turn]
+            for m in board.legal_moves:
+                if m.promotion == 5 and not (enemy_occ & _BB_SQ[m.to_square]):
+                    moves.append(m)
+        if not moves:
+            return alpha
+
+        pt_at = board.piece_type_at
+        pv = PV_VALS
+        moves.sort(
+            key=lambda m: (
+                (pv[pt_at(m.to_square) or 1] * 16)
+                - (pv[pt_at(m.from_square) or 1] >> 4)
+                + (12_000 if m.promotion == 5 else 0)
+            ),
+            reverse=True,
+        )
     else:
         if qdepth >= QS_CAP:
             return evaluate(board)
         moves = list(board.legal_moves)
         if not moves:
             return -MATE_SCORE + ply
+        moves = order_moves(board, moves, min(ply, len(STATE.killers) - 1), None)
 
     best = alpha if not in_check else -INF
-    for move in order_moves(board, moves, min(ply, len(STATE.killers) - 1), None):
-        if not in_check and board.is_capture(move):
-            victim = PV_VALS[chess.PAWN] if board.is_en_passant(move) else PV_VALS[board.piece_type_at(move.to_square) or chess.PAWN]
-            if stand + victim + 200 <= alpha:
+    pt_at = board.piece_type_at
+    pv = PV_VALS
+    ep_sq = board.ep_square
+    pawns = board.pawns
+    bb_sq = _BB_SQ
+
+    for move in moves:
+        if not in_check and move.promotion is None:
+            to_sq = move.to_square
+            if to_sq == ep_sq and (pawns & bb_sq[move.from_square]):
+                victim = pv[1]
+            else:
+                v_pt = pt_at(to_sq)
+                victim = pv[v_pt] if v_pt else pv[1]
+            if stand + victim + 180 <= alpha:
                 continue
-            attacker = PV_VALS[board.piece_type_at(move.from_square) or chess.PAWN]
+            a_pt = pt_at(move.from_square)
+            attacker = pv[a_pt] if a_pt else pv[1]
             if victim < attacker and static_exchange(board, move) < 0:
                 continue
         board.push(move)
@@ -419,8 +574,11 @@ def alpha_beta(
     STATE.nodes += 1
     check_time()
 
+    rk = rep_key(board)
     if ply > 0:
-        if board.is_repetition(2) or board.halfmove_clock >= 100 or board.is_insufficient_material():
+        if STATE.rep_counts.get(rk, 0) >= 2 or board.halfmove_clock >= 100:
+            return draw_score(board)
+        if not (board.pawns | board.rooks | board.queens) and board.is_insufficient_material():
             return draw_score(board)
 
     in_check = board.is_check()
@@ -432,13 +590,14 @@ def alpha_beta(
     if ply >= MAX_PLY:
         return evaluate(board)
 
+    is_pv = (beta - alpha) > 1
     orig_alpha = alpha
     key = pos_key(board)
     entry = TT.get(key)
     tt_move: chess.Move | None = None
     if entry is not None:
         tt_depth, tt_score, tt_flag, tt_move = entry
-        if tt_depth >= depth:
+        if tt_depth >= depth and not is_pv:
             adj_score = tt_score
             if adj_score > MATE_BOUND:
                 adj_score -= ply
@@ -451,13 +610,26 @@ def alpha_beta(
             if tt_flag == TT_UPPER and adj_score <= alpha:
                 return adj_score
 
-    # Null-move pruning
+    # Static eval for safe pruning decisions (non-PV, not in check)
+    static_eval: int | None = None
+    if not in_check and not is_pv and abs(beta) < MATE_BOUND:
+        if depth <= 2:
+            static_eval = evaluate(board)
+            rfp_margin = 160 * depth
+            if static_eval - rfp_margin >= beta:
+                return static_eval - rfp_margin
+        elif allow_null and depth >= 3 and non_pawn_material(board, board.turn) >= 500:
+            static_eval = evaluate(board)
+
+    # Safe Null-Move Pruning (only when static_eval >= beta and enough non-pawn material)
     if (
         allow_null
         and not in_check
+        and not is_pv
         and depth >= 3
         and beta < MATE_BOUND
-        and non_pawn_material(board, board.turn) > 0
+        and non_pawn_material(board, board.turn) >= 500
+        and (static_eval is None or static_eval >= beta)
     ):
         r = 3 if depth >= 6 else 2
         board.push(chess.Move.null())
@@ -466,7 +638,7 @@ def alpha_beta(
         finally:
             board.pop()
         if null_score >= beta:
-            return null_score
+            return beta if null_score >= MATE_BOUND else null_score
 
     moves = list(board.legal_moves)
     if not moves:
@@ -475,14 +647,38 @@ def alpha_beta(
     moves = order_moves(board, moves, ply, tt_move)
     best_score = -INF
     best_move: chess.Move | None = None
+    enemy_occ = board.occupied_co[not board.turn]
+    pawns = board.pawns
+    ep_sq = board.ep_square
+    bb_sq = _BB_SQ
+    rep_counts = STATE.rep_counts
+    can_futility = (depth == 1 and not in_check and not is_pv and static_eval is not None and abs(alpha) < MATE_BOUND)
 
     for move_idx, move in enumerate(moves):
-        is_cap = board.is_capture(move)
+        to_sq = move.to_square
+        from_sq = move.from_square
+        is_cap = bool(enemy_occ & bb_sq[to_sq]) or (to_sq == ep_sq and bool(pawns & bb_sq[from_sq]))
         is_promo = move.promotion is not None
+
         board.push(move)
         gives_check = board.is_check()
-        ext = 1 if gives_check and depth <= 4 else 0
+
+        # Safe depth-1 quiet futility pruning and depth<=2 late move pruning
+        if not in_check and not is_pv and not is_cap and not is_promo and not gives_check:
+            if can_futility and move_idx > 0 and (static_eval + 185 <= alpha):
+                board.pop()
+                continue
+            if depth == 1 and move_idx >= 12 and best_score > -MATE_BOUND:
+                board.pop()
+                continue
+            if depth == 2 and move_idx >= 20 and best_score > -MATE_BOUND:
+                board.pop()
+                continue
+
+        ext = 1 if (gives_check and depth <= 4 and ply < 12) else 0
         new_depth = depth - 1 + ext
+        child_rk = rep_key(board)
+        rep_counts[child_rk] = rep_counts.get(child_rk, 0) + 1
 
         try:
             if move_idx == 0:
@@ -506,6 +702,11 @@ def alpha_beta(
                 if alpha < score < beta:
                     score = -alpha_beta(board, new_depth, -beta, -alpha, ply + 1)
         finally:
+            cnt = rep_counts.get(child_rk, 1) - 1
+            if cnt <= 0:
+                rep_counts.pop(child_rk, None)
+            else:
+                rep_counts[child_rk] = cnt
             board.pop()
 
         if score > best_score:
@@ -519,9 +720,9 @@ def alpha_beta(
                 if killers[0] != move:
                     killers[1] = killers[0]
                     killers[0] = move
-                piece = board.piece_at(move.from_square)
-                if piece:
-                    STATE.history[piece_history_idx(piece)][move.to_square] += depth * depth
+                a_pt = board.piece_type_at(from_sq)
+                if a_pt:
+                    STATE.history[piece_history_idx(a_pt, board.turn)][to_sq] += depth * depth
             break
 
     store_score = best_score
@@ -539,7 +740,9 @@ def alpha_beta(
     max_tt_entries = max(100_000, CFG.hash_mb * 15_000)
     if len(TT) > max_tt_entries:
         TT.clear()
-    TT[key] = (depth, store_score, flag, best_move)
+    old = TT.get(key)
+    if old is None or depth >= old[0]:
+        TT[key] = (depth, store_score, flag, best_move)
     return best_score
 
 
@@ -549,7 +752,14 @@ def search_root(
     alpha: int,
     beta: int,
 ) -> tuple[int, chess.Move | None, dict[str, int]]:
-    """Search root moves and retain exact scores for moves within Bracket C window."""
+    """Search root moves and retain ONLY verified exact scores within Bracket C window.
+
+    CRITICAL SAFETY INVARIANT:
+    A move is NEVER added to exact_cands on a fail-low upper bound! Only moves
+    that survive an open-window search strictly inside (probe_low, beta) and
+    finish within <= BRACKET_C_WINDOW_CP of best_score can enter Bracket C.
+    """
+    orig_alpha = alpha
     key = pos_key(board)
     entry = TT.get(key)
     tt_move = entry[3] if entry else None
@@ -558,26 +768,43 @@ def search_root(
 
     best_score = -INF
     best_move: chess.Move | None = None
-    cand_scores: dict[str, int] = {}
+    exact_cands: dict[str, int] = {}
+    rep_counts = STATE.rep_counts
 
     for i, move in enumerate(moves):
         board.push(move)
         gives_check = board.is_check()
         ext = 1 if gives_check and depth <= 4 else 0
+        child_rk = rep_key(board)
+        rep_counts[child_rk] = rep_counts.get(child_rk, 0) + 1
+        is_exact = False
         try:
             if i == 0:
                 score = -alpha_beta(board, depth - 1 + ext, -beta, -alpha, 1)
+                is_exact = orig_alpha < score < beta
+            elif i < 8 and depth >= 2 and -MATE_BOUND < best_score < MATE_BOUND:
+                # Probe at best_score - 31 cp: moves <= probe are mathematically > 30 cp worse
+                # and are strictly excluded from Bracket C.
+                probe = max(orig_alpha, best_score - BRACKET_C_WINDOW_CP - 1)
+                score = -alpha_beta(board, depth - 1 + ext, -probe - 1, -probe, 1)
+                if score > probe:
+                    score = -alpha_beta(board, depth - 1 + ext, -beta, -probe, 1)
+                    is_exact = probe < score < beta
             else:
-                # Use slightly widened lower bound (alpha - BRACKET_C_WINDOW_CP) on early root moves
-                # so moves within <= 30 cp of the best score get accurate multi-candidate scores!
-                probe_alpha = max(-INF + 1, alpha - BRACKET_C_WINDOW_CP - 2) if i < 6 else alpha
-                score = -alpha_beta(board, depth - 1 + ext, -probe_alpha - 1, -probe_alpha, 1)
-                if score > probe_alpha:
-                    score = -alpha_beta(board, depth - 1 + ext, -beta, -probe_alpha, 1)
+                score = -alpha_beta(board, depth - 1 + ext, -alpha - 1, -alpha, 1)
+                if score > alpha:
+                    score = -alpha_beta(board, depth - 1 + ext, -beta, -alpha, 1)
+                    is_exact = alpha < score < beta
         finally:
+            cnt = rep_counts.get(child_rk, 1) - 1
+            if cnt <= 0:
+                rep_counts.pop(child_rk, None)
+            else:
+                rep_counts[child_rk] = cnt
             board.pop()
 
-        cand_scores[move.uci()] = score
+        if is_exact:
+            exact_cands[move.uci()] = score
         if score > best_score:
             best_score = score
             best_move = move
@@ -586,9 +813,16 @@ def search_root(
         if alpha >= beta:
             break
 
+    # Prune to ONLY verified exact moves strictly within BRACKET_C_WINDOW_CP of best_score
+    filtered_cands = {
+        u: sc for u, sc in exact_cands.items() if best_score - sc <= BRACKET_C_WINDOW_CP
+    }
+    if best_move is not None and orig_alpha < best_score < beta:
+        filtered_cands[best_move.uci()] = best_score
+
     if best_move is not None:
         TT[key] = (depth, best_score, TT_EXACT if best_score < beta else TT_LOWER, best_move)
-    return best_score, best_move, cand_scores
+    return best_score, best_move, filtered_cands
 
 
 def _apply_bracket_c_tiebreaker(
@@ -597,16 +831,22 @@ def _apply_bracket_c_tiebreaker(
     best_score: int,
     cand_scores: dict[str, int],
 ) -> tuple[chess.Move, int, str]:
-    """Apply Carlsen Bracket C tie-breaker ONLY among root moves within <= 30 cp of best."""
+    """Apply Carlsen Bracket C tie-breaker ONLY among verified exact root moves <= 30 cp of best."""
     if abs(best_score) > MATE_BOUND or len(cand_scores) <= 1:
         return best_move, best_score, "Bracket C: single dominant line"
 
+    best_is_bad_cap = board.is_capture(best_move) and static_exchange(board, best_move) < -50
     near_equal: list[tuple[chess.Move, int]] = []
     for uci_str, sc in cand_scores.items():
         if best_score - sc <= BRACKET_C_WINDOW_CP:
             mv = chess.Move.from_uci(uci_str)
-            if mv in board.legal_moves:
-                near_equal.append((mv, sc))
+            if mv not in board.legal_moves:
+                continue
+            # Tactical guard: never tie-break into a clearly losing-SEE capture unless best_move is one too
+            if mv != best_move and not best_is_bad_cap and board.is_capture(mv):
+                if static_exchange(board, mv) < -50:
+                    continue
+            near_equal.append((mv, sc))
 
     if len(near_equal) <= 1:
         return best_move, best_score, "Bracket C: no rival within 30cp"
@@ -660,6 +900,21 @@ def extract_pv(board: chess.Board, root_move: chess.Move | None, max_len: int = 
     return pv
 
 
+def _build_rep_counts(board: chess.Board) -> dict[Any, int]:
+    counts: dict[Any, int] = {}
+    if board.move_stack:
+        tmp = board.root()
+        k = rep_key(tmp)
+        counts[k] = 1
+        for mv in board.move_stack:
+            tmp.push(mv)
+            k = rep_key(tmp)
+            counts[k] = counts.get(k, 0) + 1
+    else:
+        counts[rep_key(board)] = 1
+    return counts
+
+
 def pick_move(
     board: chess.Board,
     movetime_ms: int | None,
@@ -691,12 +946,13 @@ def pick_move(
     STATE.root_score = 0
     STATE.depth_reached = 0
     STATE.root_candidates = {}
+    STATE.rep_counts = _build_rep_counts(board)
     STATE.allow_stop = False
     STATE.killers = [[None, None] for _ in range(MAX_PLY + QS_CAP)]
 
     budget_s = None
     if movetime_ms is not None:
-        budget_s = max(0.05, (movetime_ms / 1000.0) * 0.90)
+        budget_s = max(0.05, (movetime_ms / 1000.0) * 0.92)
         STATE.stop_time = time.time() + budget_s
     else:
         STATE.stop_time = 0.0
@@ -733,7 +989,7 @@ def pick_move(
         )
         if abs(STATE.root_score) > MATE_BOUND:
             break
-        if budget_s is not None and depth >= 2 and elapsed >= budget_s * 0.55:
+        if budget_s is not None and depth >= 2 and elapsed >= budget_s * 0.60:
             break
         depth += 1
 
