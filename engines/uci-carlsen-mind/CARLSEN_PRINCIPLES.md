@@ -1,6 +1,6 @@
 # Carlsen Mind Batch Report: merged_5_eras_100pct_career
 
-> Engine Version: `v0.9` | Updated: `2026-12-10T18:25:29Z` | Last Bump: Cycle 4 calibration: 3.5/6 pts, cumulative PyTorch loss delta -0.001004 (last 0.520362 -> 0.520328)
+> Engine Version: `v0.12` | Updated: `2026-12-10T20:45:10Z` | Last Bump: Cycle 1 calibration: 2.5/4 pts, cumulative PyTorch loss delta -0.000433 (last 0.534739 -> 0.534625)
 
 ## Summary
 - Games analyzed: 10125 (Wins: 5918, Draws: 2497, Losses: 1710, Win rate: 58.4%)
