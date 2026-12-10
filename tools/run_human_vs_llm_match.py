@@ -125,6 +125,7 @@ class QueenHTTPPlayer:
         timeout_seconds: float = 45.0,
         max_tokens: int = 900,
         fast_stop: bool = True,
+        fast_stop_after: str | None = None,
         dataset_path: Path | str | None = None,
     ) -> None:
         self.queen_url = queen_url.rstrip("/")
@@ -132,6 +133,7 @@ class QueenHTTPPlayer:
         self.timeout_seconds = float(timeout_seconds)
         self.max_tokens = max(1, int(max_tokens))
         self.fast_stop = bool(fast_stop)
+        self.fast_stop_after = (str(fast_stop_after).strip() or None) if fast_stop_after is not None else None
         self.dataset_path = Path(dataset_path) if dataset_path is not None else None
         self.backend = "queen"
         self.model = QUEEN_MODEL_NAME
@@ -281,6 +283,7 @@ class QueenHTTPPlayer:
         record_dataset: bool = True,
         on_thinking_delta: Callable[[str], None] | None = None,
         fast_stop: bool | None = None,
+        fast_stop_after: str | None = None,
         deadline_monotonic: float | None = None,
     ) -> MoveDecision:
         del history_san, last_move_san
@@ -294,6 +297,11 @@ class QueenHTTPPlayer:
         if t0 >= effective_deadline:
             raise QueenTimeoutError("Queen move deadline exceeded before request")
         use_fast_stop = self.fast_stop if fast_stop is None else bool(fast_stop)
+        eff_fast_stop_after = (
+            (str(fast_stop_after).strip() or None)
+            if fast_stop_after is not None
+            else self.fast_stop_after
+        )
         payload = {
             "fen": board.fen(),
             "history": list(fen_history or []),
@@ -301,6 +309,8 @@ class QueenHTTPPlayer:
             "max_tokens": self.max_tokens,
             "fast_stop": use_fast_stop,
         }
+        if eff_fast_stop_after is not None:
+            payload["fast_stop_after"] = eff_fast_stop_after
         raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if self._token:
