@@ -24,6 +24,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -1143,39 +1144,73 @@ class QueenTournamentClient:
 
         while True:
             thinking_buf = ""
-            last_push_ts = 0.0
-            last_push_len = 0
+            lock = threading.Lock()
+            wake = threading.Event()
+            stop = threading.Event()
+            latest_box: list[str | None] = [None]
 
             def _on_delta(delta: str) -> None:
-                nonlocal thinking_buf, last_push_ts, last_push_len
+                nonlocal thinking_buf
                 cleaned_delta = _clean_no_dashes(delta)
                 if not cleaned_delta:
                     return
                 thinking_buf += cleaned_delta
                 if on_stream_delta is None:
                     return
-                now_m = time.monotonic()
-                if (now_m - last_push_ts >= 0.35) or (len(thinking_buf) - last_push_len >= 160):
-                    on_stream_delta(thinking_buf)
-                    last_push_ts = now_m
-                    last_push_len = len(thinking_buf)
+                with lock:
+                    latest_box[0] = thinking_buf
+                wake.set()
+
+            if on_stream_delta is not None:
+                def _push_worker() -> None:
+                    last_push_ts = 0.0
+                    while not stop.is_set():
+                        wake.wait(timeout=0.5)
+                        wake.clear()
+                        if stop.is_set():
+                            break
+                        wait_s = 0.8 - (time.monotonic() - last_push_ts)
+                        if wait_s > 0 and stop.wait(timeout=wait_s):
+                            break
+                        if stop.is_set():
+                            break
+                        with lock:
+                            payload = latest_box[0]
+                            latest_box[0] = None
+                        if payload is None:
+                            continue
+                        try:
+                            on_stream_delta(payload)
+                        except Exception:
+                            pass
+                        last_push_ts = time.monotonic()
+
+                threading.Thread(
+                    target=_push_worker,
+                    name="queen-thinking-relay",
+                    daemon=True,
+                ).start()
 
             attempt_start = time.monotonic()
             attempt_deadline = attempt_start + max(0.05, remaining_clock_s)
             try:
-                player = self._refresh_player(remaining_clock_s)
-                decision = player.choose_move(
-                    board,
-                    game_id=game_id,
-                    ply=board.ply() + 1,
-                    fen_history=list(self.history),
-                    game_idx=self.game_counter,
-                    record_dataset=self.dataset_path is not None,
-                    on_thinking_delta=_on_delta,
-                    fast_stop=True,
-                    fast_stop_after=self.fast_stop_after,
-                    deadline_monotonic=attempt_deadline,
-                )
+                try:
+                    player = self._refresh_player(remaining_clock_s)
+                    decision = player.choose_move(
+                        board,
+                        game_id=game_id,
+                        ply=board.ply() + 1,
+                        fen_history=list(self.history),
+                        game_idx=self.game_counter,
+                        record_dataset=self.dataset_path is not None,
+                        on_thinking_delta=_on_delta,
+                        fast_stop=True,
+                        fast_stop_after=self.fast_stop_after,
+                        deadline_monotonic=attempt_deadline,
+                    )
+                finally:
+                    stop.set()
+                    wake.set()
             except Exception as exc:
                 is_timeout = isinstance(exc, self._timeout_cls)
                 if is_timeout and time.monotonic() >= attempt_deadline - 0.15:
@@ -1409,7 +1444,7 @@ class RelayStreamer:
             method="POST",
         )
         try:
-            with self._open(req, timeout=5):
+            with self._open(req, timeout=4):
                 pass
         except Exception:
             pass
