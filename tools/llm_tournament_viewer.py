@@ -84,10 +84,10 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) clamp(410px, 25vw, 4
 /* Fill available column width cleanly while keeping vertical scrolling minimal. */
 .boards > .card[data-game] { width: 100%; max-width: none; justify-self: stretch; }
 body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) {
-  --gboard: clamp(295px, min(63%, calc(100vh - var(--chrome-h, 120px) - 170px)), 600px);
+  --gboard: clamp(295px, min(63%, calc(100vh - var(--chrome-h, 120px) - 240px)), 560px);
   display: grid;
   grid-template-columns: var(--gboard) minmax(200px, 1fr);
-  grid-template-areas: "head head" "boardcol infocol";
+  grid-template-areas: "head head" "boardcol infocol" "thinking thinking";
   gap: 4px 12px;
   align-items: start;
 }
@@ -114,9 +114,13 @@ body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-c
 }
 body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .nav { margin-top: 6px; gap: 4px; }
 body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .nav button { padding: 3px 8px; font-size: 12px; }
-body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .thinking { margin-top: 6px; }
-body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .thinking.open { flex: 1.2 1 100px; min-height: 76px; overflow: hidden; }
-body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .think-body { max-height: none; font-size: 11.5px; flex: 1 1 auto; min-height: 0; height: auto; resize: none; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) > .thinking {
+  grid-area: thinking; margin-top: 6px;
+}
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) > .thinking .think-body {
+  height: var(--grid-think-h, 240px); max-height: 70vh; min-height: 110px;
+  font-size: 12px; resize: vertical;
+}
 @media (min-width: 701px) {
   body:not(.stream) .boards > .card[data-game]:not(.focused):not(:only-child):not(.grid-wide) .boardcol {
     width: 100%; max-width: min(100%, max(340px, calc(100vh - var(--chrome-h, 120px) - 340px))); margin: 0 auto;
@@ -1635,7 +1639,7 @@ function ladderLine(name) {
   if (sg > 0 && p.score !== undefined && p.score !== null) {
     const num = Number(p.score);
     const scoreStr = Number.isFinite(num) ? (Number.isInteger(num) ? String(num) : String(num).replace(/\.0+$/, "")) : String(p.score);
-    return `<span class="ladder-line" title="Stockfish plays this AI at depth ${esc(p.depth)}; score ${esc(scoreStr)}/${esc(sg)} in current ${esc(sg)}-game series (over ${esc(sg / 2)}/${esc(sg)} raises depth by 1)">v SF depth ${esc(p.depth)} \u00b7 ${esc(scoreStr)}/${esc(sg)} vs SF</span>`;
+    return `<span class="ladder-line" title="Stockfish plays this AI at depth ${esc(p.depth)}; unbeaten score ${esc(scoreStr)}/${esc(sg)} carries across tournaments (over ${esc(sg / 2)}/${esc(sg)} raises depth by 1; a loss to Stockfish resets to 0)">v SF depth ${esc(p.depth)} \u00b7 ${esc(scoreStr)}/${esc(sg)} vs SF</span>`;
   }
   const need = lad.wins_to_step || 2;
   return `<span class="ladder-line" title="Stockfish plays this AI at depth ${esc(p.depth)}; ${need} wins without a loss raise it by 1">v SF depth ${esc(p.depth)}, ${esc(p.streak || 0)} of ${esc(need)} wins</span>`;
@@ -1777,7 +1781,11 @@ function updateMoves(c, game, ply, pinned, ann) {
 }
 // ---- thinking panel: the text a model streams while it decides a move -------------------------
 const THINK_KEEP = 150000;    // characters kept per panel; older text is dropped from the top
-const thinkOpen = { grid: store("swissThinking.grid") === "open", focus: store("swissThinking.focus") !== "closed" };
+const _savedGridThink = store("swissThinking.grid");
+const thinkOpen = {
+  grid: _savedGridThink ? _savedGridThink === "open" : (!STREAM && window.innerWidth > 700),
+  focus: store("swissThinking.focus") !== "closed",
+};
 const engViewMem = {};
 function engViewMap() {
   try {
@@ -2508,10 +2516,48 @@ function syncGridCards() {
   const boards = document.getElementById("boards");
   if (!boards) return;
   const list = Array.from(boards.children).filter(el => el.matches && el.matches(".card[data-game]"));
+  const wide = [];
   for (const el of list) {
     const eligible = !el.classList.contains("focused") && list.length > 1;
-    if (!eligible) { el.classList.remove("grid-wide"); continue; }
-    el.classList.toggle("grid-wide", el.getBoundingClientRect().width >= 530);
+    const isWide = eligible && el.getBoundingClientRect().width >= 530;
+    el.classList.toggle("grid-wide", isWide);
+    const c = cards.get(el.dataset.game);
+    if (c && c.parts && c.parts.thinking) {
+      const info = el.querySelector(".infocol");
+      const lbSide = el.querySelector(".lb-side");
+      const curParent = c.parts.thinking.parentElement;
+      if (isWide && curParent !== el) {
+        if (lbSide && lbSide.parentElement === el) el.insertBefore(c.parts.thinking, lbSide);
+        else el.appendChild(c.parts.thinking);
+        restoreThinkScroll(c);
+      } else if (!isWide && info && curParent !== info) {
+        info.appendChild(c.parts.thinking);
+        restoreThinkScroll(c);
+      }
+    }
+    if (isWide) wide.push(el);
+    else el.style.removeProperty("--grid-think-h");
+  }
+  if (!wide.length) return;
+  const tops = wide.map(el => Math.round(el.getBoundingClientRect().top + window.scrollY));
+  const multiRow = Math.max(...tops) - Math.min(...tops) > 40;
+  const extras = document.getElementById("extras");
+  const extrasReserve = extras && !extras.hidden ? Math.min(extras.offsetHeight || 0, 64) : 0;
+  for (const el of wide) {
+    const bc = el.querySelector(".boardcol");
+    if (!bc) continue;
+    let h;
+    if (multiRow) {
+      h = 200;
+    } else {
+      const th = el.querySelector(":scope > .thinking .think-head");
+      const bcBottom = bc.getBoundingClientRect().bottom + window.scrollY;
+      const headH = th ? th.getBoundingClientRect().height : 32;
+      const avail = Math.floor(window.innerHeight - bcBottom - headH - extrasReserve - 38);
+      h = Math.max(150, Math.min(520, avail));
+    }
+    const prev = parseInt(el.style.getPropertyValue("--grid-think-h"), 10);
+    if (!prev || Math.abs(prev - h) >= 2) el.style.setProperty("--grid-think-h", h + "px");
   }
 }
 
@@ -4475,6 +4521,7 @@ async function poll() {
   };
   const boards = document.getElementById("boards");
   try { const ro = new ResizeObserver(set); ro.observe(hdr); ro.observe(tick); ro.observe(arch); if (ban) ro.observe(ban); if (top) ro.observe(top); if (boards) ro.observe(boards); } catch (e) { window.addEventListener("resize", set); }
+  window.addEventListener("resize", syncGridCards);
   set();
 })();
 function hasLiveHumanGame() {

@@ -78,18 +78,31 @@ class CarlsenMindLadderAndTrophiesTest(unittest.TestCase):
             self.assertEqual(view["players"]["uci_natural_theory"]["depth"], 1)
             self.assertNotIn("Stockfish 19", view["players"])
 
-            # Challenger B loses 2 -> 0/3 after 2 games is mathematically unwinnable -> resets before next game
-            runner.record_ladder_game(reloaded, "uci_natural_theory", 0.0, 1, "t1", "r4b1")
+            # Challenger B loses -> SF beat it so count resets immediately to 0;
+            # subsequent draw carries over to the next tournament.
+            runner.record_ladder_game(reloaded, "uci_natural_theory", 1.0, 1, "t1", "r4b1")
+            self.assertEqual(reloaded["players"]["uci_natural_theory"]["score"], 1.0)
             runner.record_ladder_game(reloaded, "uci_natural_theory", 0.0, 1, "t1", "r5b1")
-            self.assertEqual(reloaded["players"]["uci_natural_theory"]["games"], 2)
-            reset_e = runner.prepare_ladder_game(reloaded, "uci_natural_theory", 1)
-            self.assertEqual((reset_e["depth"], reset_e["score"], reset_e["games"], reset_e["losses"]), (1, 0.0, 0, 0))
+            self.assertEqual(
+                (
+                    reloaded["players"]["uci_natural_theory"]["depth"],
+                    reloaded["players"]["uci_natural_theory"]["score"],
+                    reloaded["players"]["uci_natural_theory"]["games"],
+                    reloaded["players"]["uci_natural_theory"]["losses"],
+                ),
+                (1, 0.0, 0, 0),
+            )
 
-            # 2 draws (1.0/3 after 2 games) is still winnable (1.0 + 1 > 1.5), so NOT reset before game 3
+            # 3 unbeaten draws (1.5/3) carry over across tournaments because SF never beat it
             runner.record_ladder_game(reloaded, "uci_natural_theory", 0.5, 1, "t2", "r1b1")
             runner.record_ladder_game(reloaded, "uci_natural_theory", 0.5, 1, "t2", "r2b1")
+            runner.record_ladder_game(reloaded, "uci_natural_theory", 0.5, 1, "t2", "r3b1")
             kept_e = runner.prepare_ladder_game(reloaded, "uci_natural_theory", 1)
-            self.assertEqual((kept_e["score"], kept_e["games"]), (1.0, 2))
+            self.assertEqual((kept_e["depth"], kept_e["score"], kept_e["games"]), (1, 1.5, 3))
+            # Next draw or win promotes to depth 2
+            prom_e, promoted = runner.record_ladder_game(reloaded, "uci_natural_theory", 0.5, 1, "t3", "r1b1")
+            self.assertTrue(promoted)
+            self.assertEqual((prom_e["depth"], prom_e["score"], prom_e["games"]), (2, 0.0, 0))
 
     def test_persisted_tournament_wins_aggregates_canonical_versions(self):
         history = [
