@@ -62,7 +62,7 @@ LADDER_WINS_TO_STEP = 2
 _CARLSEN_VERSION_RE = re.compile(r"^(uci_carlsen_mind)\s+v\d+(?:\.\d+)*$", re.IGNORECASE)
 _SF_DEPTH_SUFFIX_RE = re.compile(r"^stockfish\s*19(?:\s*\(d\d+\))?$", re.IGNORECASE)
 _HTTP_DISCONNECT_RE = re.compile(
-    r"\b(?:http|status|error)\s*(?:code\s*)?(?:502|503|504|530|1033)\b",
+    r"\b(?:http|status|error)\s*(?:code\s*)?(?:502|503|504|520|521|522|523|524|525|526|530|1033)\b",
     re.IGNORECASE,
 )
 _DISCONNECT_TEXT_MARKERS = (
@@ -565,6 +565,12 @@ def _clean_no_dashes(text: str) -> str:
     return (text or "").replace("\u2014", " - ").replace("\u2013", "-")
 
 
+def _pgn_header_safe(value: Any) -> str:
+    """Sanitize a PGN tag value so line breaks never crash python-chess."""
+    cleaned = _clean_no_dashes(str(value or ""))
+    return re.sub(r"[\r\n\t]+", " ", cleaned).strip()
+
+
 def _sanitize_slug(raw: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9-]+", "-", raw or "").strip("-")
     return (cleaned or "carlsen-mind-live")[:80]
@@ -741,7 +747,7 @@ def _is_backend_disconnect_error(exc: Exception) -> bool:
         seen.add(obj_id)
 
         if isinstance(cur, urllib.error.HTTPError):
-            if int(getattr(cur, "code", 0) or 0) in (502, 503, 504):
+            if int(getattr(cur, "code", 0) or 0) in (502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530):
                 return True
         elif isinstance(
             cur,
@@ -2466,12 +2472,12 @@ def run_single_tournament(
                 board = chess.Board()
                 moves_log: list[dict[str, Any]] = []
                 pgn_game = chess.pgn.Game()
-                pgn_game.headers["Event"] = title
+                pgn_game.headers["Event"] = _pgn_header_safe(title)
                 pgn_game.headers["Site"] = "marvijo.com/ai-chess"
                 pgn_game.headers["Date"] = time.strftime("%Y.%m.%d")
                 pgn_game.headers["Round"] = f"{round_num}.{board_num}"
-                pgn_game.headers["White"] = white_name
-                pgn_game.headers["Black"] = black_name
+                pgn_game.headers["White"] = _pgn_header_safe(white_name)
+                pgn_game.headers["Black"] = _pgn_header_safe(black_name)
                 pgn_game.headers["TimeControl"] = f"{game_base_time_ms // 1000}+{game_inc_ms // 1000}"
                 pgn_node = pgn_game
 
@@ -2641,8 +2647,8 @@ def run_single_tournament(
                                 backend_status = None
                                 state_games[gid]["thinking"] = None
                                 result = "0-1" if board.turn == chess.WHITE else "1-0"
-                                err_short = _clean_no_dashes(f"{type(exc).__name__}: {exc}")[:160]
-                                termination = _clean_no_dashes(f"{stm_cli.name} forfeit ({err_short})")
+                                err_short = _pgn_header_safe(f"{type(exc).__name__}: {exc}")[:160]
+                                termination = _pgn_header_safe(f"{stm_cli.name} forfeit ({err_short})")
                                 stats[stm_cli.name]["forfeits"] += 1
                             break
 
@@ -2775,8 +2781,8 @@ def run_single_tournament(
                     else:
                         result, termination = _material_adjudicate(board)
 
-                pgn_game.headers["Result"] = result
-                pgn_game.headers["Termination"] = termination
+                pgn_game.headers["Result"] = _pgn_header_safe(result)
+                pgn_game.headers["Termination"] = _pgn_header_safe(termination)
 
                 w_pts = 1.0 if result == "1-0" else (0.0 if result == "0-1" else 0.5)
                 b_pts = 1.0 - w_pts
@@ -2948,7 +2954,7 @@ def run_single_tournament(
                 try:
                     colab_mod = _load_isolated_module(
                         "train_chess_colab",
-                        REPO_ROOT / "tools" / "train_chess_colab.py",
+                        ROOT / "tools" / "train_chess_colab.py",
                     )
                     colab_report = colab_mod.run_colab_training_cycle(
                         carlsen_dir=CARLSEN_DIR,
