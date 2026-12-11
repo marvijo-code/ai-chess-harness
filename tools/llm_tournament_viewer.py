@@ -78,11 +78,58 @@ h1 { font-size: 20px; line-height: 1.2; margin: 0; letter-spacing: .2px; }
 .chip.live { color: var(--ok); border-color: rgba(52, 199, 123, .45); }
 .chip.done { color: var(--warn); border-color: rgba(245, 185, 66, .45); }
 .chip.stopped { color: #ff9c9c; border-color: rgba(255, 93, 93, .5); background: rgba(255, 93, 93, .1); }
-main { display: grid; grid-template-columns: minmax(0, 1fr) 470px; gap: 16px; padding: 10px 20px 18px; align-items: start; }
-.boards { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 18px; min-width: 0; align-items: start; }
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; min-width: 0; }
-/* The whole game card (bars, board, comment, moves, collapsed thinking) must fit one 1080p screen. */
-.boards > .card[data-game] { width: 100%; max-width: max(360px, calc(100vh - 575px)); justify-self: center; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) clamp(410px, 25vw, 468px); gap: 14px; padding: 10px 16px 14px; align-items: start; }
+.boards { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; min-width: 0; align-items: start; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px; min-width: 0; }
+/* Fill available column width cleanly while keeping vertical scrolling minimal. */
+.boards > .card[data-game] { width: 100%; max-width: none; justify-self: stretch; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) {
+  --gboard: clamp(295px, min(63%, calc(100vh - var(--chrome-h, 120px) - 170px)), 600px);
+  display: grid;
+  grid-template-columns: var(--gboard) minmax(200px, 1fr);
+  grid-template-areas: "head head" "boardcol infocol";
+  gap: 4px 12px;
+  align-items: start;
+}
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .game-head { grid-area: head; margin-bottom: 4px; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .boardcol { grid-area: boardcol; min-width: 0; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol {
+  grid-area: infocol; min-width: 0; display: flex; flex-direction: column;
+  align-self: stretch; height: 0; min-height: 100%; overflow-y: auto; overscroll-behavior: contain;
+}
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol > * { flex-shrink: 0; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .eng-toggle { margin-top: 0; gap: 4px; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .eng-toggle .et-btn { padding: 2px 8px; font-size: 11.5px; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .evalline { margin-top: 6px; padding: 5px 8px; font-size: 12px; flex-wrap: wrap; gap: 2px 8px; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .evalline .score { font-size: 14.5px; min-width: 48px; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .evalline .eng { white-space: normal; overflow-wrap: break-word; margin-left: auto; text-align: right; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .comment {
+  margin-top: 6px; padding: 7px 9px; font-size: 13px; line-height: 1.35;
+  min-height: 44px; max-height: 36%; overflow-y: auto; overscroll-behavior: contain; flex: 0 1 auto;
+}
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol [data-part="result"] { min-height: 0; max-height: none; flex: 0 0 auto; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .moves {
+  margin-top: 6px; padding: 6px 8px; font-size: 12.5px; line-height: 1.5;
+  max-height: none; min-height: 54px; flex: 1 1 64px;
+}
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .nav { margin-top: 6px; gap: 4px; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .nav button { padding: 3px 8px; font-size: 12px; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .thinking { margin-top: 6px; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .thinking.open { flex: 1.2 1 100px; min-height: 76px; overflow: hidden; }
+body:not(.stream) .boards > .card[data-game].grid-wide:not(.focused):not(:only-child) .infocol .think-body { max-height: none; font-size: 11.5px; flex: 1 1 auto; min-height: 0; height: auto; resize: none; }
+@media (min-width: 701px) {
+  body:not(.stream) .boards > .card[data-game]:not(.focused):not(:only-child):not(.grid-wide) .boardcol {
+    width: 100%; max-width: min(100%, max(340px, calc(100vh - var(--chrome-h, 120px) - 340px))); margin: 0 auto;
+  }
+  body:not(.stream) .boards > .card[data-game]:not(.focused):not(:only-child):not(.grid-wide) .infocol .eng-toggle { margin-top: 6px; }
+  body:not(.stream) .boards > .card[data-game]:not(.focused):not(:only-child):not(.grid-wide) .infocol .evalline { margin-top: 6px; padding: 5px 8px; }
+  body:not(.stream) .boards > .card[data-game]:not(.focused):not(:only-child):not(.grid-wide) .infocol .comment {
+    margin-top: 6px; padding: 7px 9px; font-size: 13px; min-height: 44px; max-height: 92px; overflow-y: auto; overscroll-behavior: contain;
+  }
+  body:not(.stream) .boards > .card[data-game]:not(.focused):not(:only-child):not(.grid-wide) .infocol .moves { margin-top: 6px; max-height: 82px; }
+  body:not(.stream) .boards > .card[data-game]:not(.focused):not(:only-child):not(.grid-wide) .infocol .nav { margin-top: 6px; }
+  body:not(.stream) .boards > .card[data-game]:not(.focused):not(:only-child):not(.grid-wide) .infocol .thinking { margin-top: 6px; }
+}
 .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
 .ladder-tag { color: var(--muted); font-weight: 400; white-space: nowrap; }
 .ladder-line { display: block; color: var(--muted); font-size: 11px; font-weight: 400; line-height: 1.25; white-space: normal; }
@@ -102,7 +149,7 @@ body.stream { height: 100vh; overflow: hidden; }
 body.stream header { grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" "chips"; }
 body.stream main { height: calc(100vh - var(--chrome-h, 62px)); grid-template-columns: minmax(0, 1fr) 440px; padding: 10px 20px; overflow: hidden; }
 body.stream .boards { grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); height: 100%; align-content: start; overflow: hidden; }
-body.stream .boards > .card[data-game] { max-width: max(360px, calc(100vh - 600px)); }
+body.stream .boards > .card[data-game] { max-width: max(360px, calc(100vh - 600px)); justify-self: center; }
 body.stream .boards > .card[data-game]:nth-child(n+3) { display: none; }
 body.stream .side { position: static; max-height: none; height: 100%; overflow: hidden; display: flex; flex-direction: column; gap: 14px; }
 body.stream .side > .card { flex: 0 0 auto; }
@@ -122,20 +169,23 @@ body.stream .side > .card, body.stream .boards { transform-origin: top left; }
 .result-pill { font-weight: 700; font-size: 13px; padding: 2px 10px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); white-space: nowrap; }
 .result-pill.live { color: var(--ok); border-color: rgba(52, 199, 123, .45); }
 .result-pill.stopped { color: #ff9c9c; border-color: rgba(255, 93, 93, .5); background: rgba(255, 93, 93, .12); }
-.pbar { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 10px; background: var(--panel-2); margin: 6px 0; min-width: 0; border: 1px solid transparent; }
+.pbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: var(--panel-2); margin: 5px 0; min-width: 0; border: 1px solid transparent; }
 .pbar.clickable { cursor: pointer; transition: border-color .15s ease, box-shadow .15s ease, background .15s ease; }
 .pbar.clickable:hover { border-color: rgba(91, 157, 255, .45); }
 .pbar.clickable.eng-selected { border-color: rgba(91, 157, 255, .75); background: rgba(91, 157, 255, .12); box-shadow: inset 0 0 0 1px rgba(91, 157, 255, .25); }
 .pbar.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .pbar .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; border: 1px solid #666; }
 .pbar .dot.w { background: #fff; } .pbar .dot.b { background: #111; }
-.pbar > .plogo { margin: 0 -4px 0 -2px; font-size: 16px; }   /* its own flex item: the name wraps beside it, never under it */
+.pbar > .plogo { margin: 0 -2px 0 -2px; font-size: 16px; flex: none; }   /* its own flex item: the name wraps beside it, never under it */
 .pbar .ladder-tag { white-space: nowrap; flex: none; }
-.pbar .name { font-weight: 600; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
-.pbar .elo { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
-.pbar .clock { font: 600 18px/1 ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 4px 8px; border-radius: 6px; background: #0b0d10; min-width: 64px; text-align: center; }
+.pbar .name { font-weight: 600; flex: 1 1 auto; min-width: 0; white-space: normal; overflow-wrap: break-word; word-break: normal; line-height: 1.2; }
+.pbar .pbar-meta { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 1px; margin-left: auto; flex: none; text-align: right; }
+.pbar .elo { color: var(--muted); font-size: 12.5px; line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pbar .elo:empty { display: none; }
+.pbar .clock { font: 600 18px/1 ui-monospace, "Cascadia Mono", Consolas, monospace; padding: 4px 8px; border-radius: 6px; background: #0b0d10; min-width: 64px; text-align: center; flex: none; }
 .pbar.to-move .clock { background: #fff; color: #000; }
-.pbar .think { font-size: 12px; color: var(--accent); min-width: 88px; text-align: right; font-variant-numeric: tabular-nums; }
+.pbar .think { font-size: 11px; line-height: 1.15; color: var(--accent); min-width: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pbar .think:empty { display: none; }
 /* The board and the result card that sits over it once the game is decided (owner 2026-10-26: "after a
    game the winner is shown in the middle of the board"). The box is the size reference for the card. */
 .board-box { position: relative; min-width: 0; container-type: inline-size; }
@@ -226,8 +276,9 @@ body.stream .eng-toggle .et-btn { padding: 2px 8px; font-size: 11px; }
 .linkbtn.small { padding: 2px 9px; font-size: 12px; }
 .nav .ply { color: var(--muted); font-size: 12px; margin-left: auto; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-th { text-align: left; color: var(--muted); font-size: 12px; font-weight: 600; padding: 5px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-td { padding: 7px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { text-align: left; color: var(--muted); font-size: 12px; font-weight: 600; padding: 5px 5px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 6px 5px; border-bottom: 1px solid var(--line); white-space: nowrap; font-size: 14px; }
+#standings { overflow-x: auto; }
 td.player { font-weight: 600; white-space: normal; }
 td .route { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
 .num { text-align: right; }
@@ -576,7 +627,7 @@ body:not(.stream) .topbracket:not([hidden]) { display: block; }
    where the full table is not on screen (one column, or focus without the leaderboard column) a
    standings strip rides in the sticky header. */
 @media (min-width: 1101px) {
-  .side { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .side { position: sticky; top: 12px; max-height: calc(100vh - var(--chrome-h, 120px) - 24px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 }
 .ticker { display: none; position: sticky; top: 0; z-index: 30; background: var(--bg); border-bottom: 1px solid var(--line); padding: 6px 22px;
   flex-wrap: wrap; align-items: baseline; gap: 3px 12px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
@@ -790,10 +841,12 @@ body.stream .hdr-links, body.stream .extras, body.stream .archive-bar { display:
   .pair { grid-template-columns: minmax(min-content, 1fr) 62px minmax(min-content, 1fr); }
   .lb-r { grid-template-columns: 20px minmax(min-content, 1fr) 30px 46px; }
   #standings { overflow-x: auto; }
-  .pbar { flex-wrap: wrap; gap: 1px 8px; }
-  .pbar .name { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pbar { flex-wrap: wrap; gap: 2px 8px; }
+  .pbar .name { flex: 1 1 0; min-width: 0; white-space: normal; overflow-wrap: break-word; word-break: normal; }
+  .pbar .pbar-meta { display: contents; }
+  .pbar .elo { margin-left: auto; }
   .pbar .ladder-tag { white-space: nowrap; }
-  .pbar .think { order: 1; flex: 0 0 100%; min-width: 0; text-align: left; padding-left: 22px; line-height: 15px; }
+  .pbar .think { order: 1; flex: 0 0 100%; min-width: 0; text-align: left; padding-left: 22px; line-height: 15px; display: block; }
   .pbar.live .think { min-height: 15px; }   /* a live game keeps the line, so the board does not jump on every move */
   .pbar:not(.live) .think:empty { display: none; }
   .rc-m { grid-template-columns: minmax(min-content, 1fr) auto minmax(min-content, 1fr); }
@@ -1690,7 +1743,7 @@ function updateBar(el, game, side, now, engMode) {
   el.setAttribute("aria-pressed", selectedEng ? "true" : "false");
   el.title = selectedEng ? `Showing only ${name || side}'s analysis (click to return to Running)` : `Click to show only ${name || side}'s analysis`;
   setHTML(el, `<span class="dot ${side[0]}"></span>${logo(name)}<span class="name" title="${esc(route(name))}">${nbw(name)}${ladderTag(name, game)}</span>`
-    + `<span class="elo">${s.elo ? Math.round(s.elo) : ""}</span><span class="think">${thinking}</span><span class="clock">${clock(clk)}</span>`);
+    + `<span class="pbar-meta"><span class="elo">${s.elo ? Math.round(s.elo) : ""}</span><span class="think">${thinking}</span></span><span class="clock">${clock(clk)}</span>`);
 }
 function keepVisible(box, el) {
   if (!el) return;
@@ -2448,6 +2501,18 @@ function renderBoards() {
   const age = HOSTED ? stateAgeS() : null;
   const now = typeof age === "number" && age >= 90 && data.updated_epoch_ms ? Number(data.updated_epoch_ms) : Date.now();
   for (const g of shown) updateCard(cardFor(g.id), g, now);
+  syncGridCards();
+}
+function syncGridCards() {
+  if (STREAM) return;
+  const boards = document.getElementById("boards");
+  if (!boards) return;
+  const list = Array.from(boards.children).filter(el => el.matches && el.matches(".card[data-game]"));
+  for (const el of list) {
+    const eligible = !el.classList.contains("focused") && list.length > 1;
+    if (!eligible) { el.classList.remove("grid-wide"); continue; }
+    el.classList.toggle("grid-wide", el.getBoundingClientRect().width >= 530);
+  }
 }
 
 // Stream mode: if the side column or the boards grow taller than the screen (bracket, long notes), shrink
@@ -4406,8 +4471,10 @@ async function poll() {
     const bars = (ban ? ban.offsetHeight : 0) + arch.offsetHeight + (top && !top.hidden ? top.offsetHeight : 0);
     document.documentElement.style.setProperty("--hdr-extra", Math.max(0, hdr.offsetHeight + tick.offsetHeight + bars - 60) + "px");
     document.documentElement.style.setProperty("--chrome-h", (hdr.offsetHeight + tick.offsetHeight + bars) + "px");
+    syncGridCards();
   };
-  try { const ro = new ResizeObserver(set); ro.observe(hdr); ro.observe(tick); ro.observe(arch); if (ban) ro.observe(ban); if (top) ro.observe(top); } catch (e) { window.addEventListener("resize", set); }
+  const boards = document.getElementById("boards");
+  try { const ro = new ResizeObserver(set); ro.observe(hdr); ro.observe(tick); ro.observe(arch); if (ban) ro.observe(ban); if (top) ro.observe(top); if (boards) ro.observe(boards); } catch (e) { window.addEventListener("resize", set); }
   set();
 })();
 function hasLiveHumanGame() {
