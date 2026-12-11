@@ -2906,12 +2906,12 @@ def run_single_tournament(
                         executor.submit(_play_board, b_num, gid_item, w_name, b_name)
                         for b_num, gid_item, w_name, b_name in board_tasks
                     ]
-                    for fut in concurrent.futures.as_completed(futures):
-                        try:
+                    try:
+                        for fut in concurrent.futures.as_completed(futures):
                             fut.result()
-                        except BaseException:
-                            abort_event.set()
-                            raise
+                    except BaseException:
+                        abort_event.set()
+                        raise
 
             if abort_event.is_set() and queen_stop_info is not None:
                 return _stop_on_queen_disconnect(
