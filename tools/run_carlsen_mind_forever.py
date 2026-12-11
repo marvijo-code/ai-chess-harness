@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import gzip
 import http.client
 import importlib.util
@@ -633,7 +634,7 @@ def _load_isolated_module(mod_name: str, file_path: Path) -> Any:
 
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     for _ in range(20):
         try:
@@ -1385,6 +1386,7 @@ class RelayStreamer:
         self.last_check_ts = 0.0
         self.blocked_by_other = False
         self.blocked_tournament_id: str | None = None
+        self._lock = threading.Lock()
         self._local_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     @property
@@ -1441,52 +1443,54 @@ class RelayStreamer:
             return False
         if not self.respect_active:
             return True
-        now = time.monotonic()
-        if not force_check and (now - self.last_check_ts) < 15.0:
-            return not self.blocked_by_other
-        self.last_check_ts = now
-        try:
-            req = urllib.request.Request(self.ingest_url + "/healthz", method="GET")
-            with self._open(req, timeout=5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:
-            print(f"[relay] /healthz probe failed ({exc}); skipping push for safety", flush=True)
-            self.blocked_by_other = True
-            return False
+        with self._lock:
+            now = time.monotonic()
+            if not force_check and (now - self.last_check_ts) < 15.0:
+                return not self.blocked_by_other
+            self.last_check_ts = now
+            try:
+                req = urllib.request.Request(self.ingest_url + "/healthz", method="GET")
+                with self._open(req, timeout=5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+            except Exception as exc:
+                print(f"[relay] /healthz probe failed ({exc}); skipping push for safety", flush=True)
+                self.blocked_by_other = True
+                return False
 
-        tid = data.get("tournament_id")
-        age = data.get("state_age_s")
-        if tid and tid != own_slug and age is not None and float(age) < self.grace_seconds:
-            if bool(data.get("finished")) or bool(data.get("abandoned")) or self._is_remote_tournament_done(str(tid)):
-                print(
-                    f"[relay] Previous tournament {tid} is finished/abandoned "
-                    f"(updated {float(age):.0f}s ago); taking relay live immediately.",
-                    flush=True,
-                )
-                self.blocked_by_other = False
-                self.blocked_tournament_id = None
-                return True
-            if not self.blocked_by_other or self.blocked_tournament_id != tid:
-                print(
-                    f"[relay] Polite guard active: {tid} updated {float(age):.0f}s ago "
-                    f"(< {int(self.grace_seconds)}s). Skipping relay push (pass --take-live to override).",
-                    flush=True,
-                )
-            self.blocked_by_other = True
-            self.blocked_tournament_id = str(tid)
-            return False
+            tid = data.get("tournament_id")
+            age = data.get("state_age_s")
+            if tid and tid != own_slug and age is not None and float(age) < self.grace_seconds:
+                if bool(data.get("finished")) or bool(data.get("abandoned")) or self._is_remote_tournament_done(str(tid)):
+                    print(
+                        f"[relay] Previous tournament {tid} is finished/abandoned "
+                        f"(updated {float(age):.0f}s ago); taking relay live immediately.",
+                        flush=True,
+                    )
+                    self.blocked_by_other = False
+                    self.blocked_tournament_id = None
+                    return True
+                if not self.blocked_by_other or self.blocked_tournament_id != tid:
+                    print(
+                        f"[relay] Polite guard active: {tid} updated {float(age):.0f}s ago "
+                        f"(< {int(self.grace_seconds)}s). Skipping relay push (pass --take-live to override).",
+                        flush=True,
+                    )
+                self.blocked_by_other = True
+                self.blocked_tournament_id = str(tid)
+                return False
 
-        if self.blocked_by_other:
-            print("[relay] Active tournament finished/idle; taking relay live now!", flush=True)
-        self.blocked_by_other = False
-        self.blocked_tournament_id = None
-        return True
+            if self.blocked_by_other:
+                print("[relay] Active tournament finished/idle; taking relay live now!", flush=True)
+            self.blocked_by_other = False
+            self.blocked_tournament_id = None
+            return True
 
-    def push_state(self, state: dict[str, Any]) -> bool:
+    def push_state(self, state: dict[str, Any], *, pre_encoded_json: bytes | None = None) -> bool:
         own_slug = str(state.get("id") or "")
         if not self.can_publish(own_slug):
             return False
-        body = gzip.compress(json.dumps(state).encode("utf-8"))
+        raw_bytes = pre_encoded_json if pre_encoded_json is not None else json.dumps(state).encode("utf-8")
+        body = gzip.compress(raw_bytes)
         req = urllib.request.Request(
             self.ingest_url + "/ingest/state",
             data=body,
@@ -1879,6 +1883,64 @@ def _order_round_robin_pairs(players_spec: list[dict[str, Any]]) -> list[tuple[s
     return ([first_pair] + rest) if first_pair is not None else pairs
 
 
+def _build_round_robin_rounds(
+    players_spec: list[dict[str, Any]],
+    games_per_pair: int,
+) -> list[list[tuple[str, str]]]:
+    """Build Berger/circle round-robin rounds where every round has strictly disjoint players."""
+    names = [str(p["name"]) for p in players_spec]
+    n_players = len(names)
+    legs = int(games_per_pair)
+    if n_players < 2 or legs <= 0:
+        return []
+
+    queen_name = next((n for n in names if is_queen_player(n)), None)
+    carlsen_name = next((n for n in names if "carlsen" in n.lower()), None)
+
+    slots: list[str | None]
+    if queen_name is not None and carlsen_name is not None and queen_name != carlsen_name:
+        others = [n for n in names if n not in (queen_name, carlsen_name)]
+        if n_players % 2 == 1:
+            slots = [queen_name, *others, None, carlsen_name]
+        else:
+            slots = [queen_name, *others, carlsen_name]
+    elif queen_name is not None:
+        others = [n for n in names if n != queen_name]
+        if n_players % 2 == 1:
+            slots = [queen_name, None, *others]
+        else:
+            slots = [queen_name, *others]
+    else:
+        slots = list(names)
+        if n_players % 2 == 1:
+            slots.append(None)
+
+    m = len(slots)
+    half = m // 2
+    ring = list(slots)
+    base_rounds: list[list[tuple[str, str]]] = []
+    for _ in range(m - 1):
+        round_pairs: list[tuple[str, str]] = []
+        for i in range(half):
+            a = ring[i]
+            b = ring[m - 1 - i]
+            if a is not None and b is not None:
+                round_pairs.append((a, b))
+        if round_pairs:
+            base_rounds.append(round_pairs)
+        ring = [ring[0], ring[-1], *ring[1:-1]]
+
+    schedule_rounds: list[list[tuple[str, str]]] = []
+    for g_idx in range(legs):
+        flip = g_idx % 2 == 1
+        for round_pairs in base_rounds:
+            if flip:
+                schedule_rounds.append([(b, a) for a, b in round_pairs])
+            else:
+                schedule_rounds.append(list(round_pairs))
+    return schedule_rounds
+
+
 def run_single_tournament(
     cycle_idx: int,
     out_dir: Path,
@@ -1914,6 +1976,7 @@ def run_single_tournament(
     colab_gpu_type: str = "L4 GPU",
     colab_epochs: int = 450,
     colab_fetch_more_carlsen: bool = True,
+    parallel_games: int = 0,
 ) -> dict[str, Any]:
     carlsen_ver = read_carlsen_version()
     resolved_queen_name = resolve_queen_display_name(queen_name, queen_endpoint_file)
@@ -2012,17 +2075,20 @@ def run_single_tournament(
             break
 
     eval_depth = max(0, int(eval_depth))
-    schedule: list[tuple[str, str]] = []
-    pairs = _order_round_robin_pairs(players_spec)
-    for g_idx in range(games_per_pair):
-        for a, b in pairs:
-            schedule.append((a, b) if (g_idx % 2 == 0) else (b, a))
-
-    first_is_queen = bool(schedule) and (
-        is_queen_player(schedule[0][0]) or is_queen_player(schedule[0][1])
+    round_schedule = _build_round_robin_rounds(players_spec, games_per_pair)
+    total_games = sum(len(rnd) for rnd in round_schedule)
+    max_boards_per_round = max((len(rnd) for rnd in round_schedule), default=1)
+    effective_parallel_games = (
+        max_boards_per_round
+        if int(parallel_games) <= 0
+        else max(1, min(int(parallel_games), max_boards_per_round))
     )
-    active_time_control_ms = queen_base_time_ms if first_is_queen else base_time_ms
-    active_inc_ms = queen_inc_ms if first_is_queen else inc_ms
+
+    first_round_has_queen = bool(round_schedule) and any(
+        is_queen_player(w) or is_queen_player(b) for w, b in round_schedule[0]
+    )
+    active_time_control_ms = queen_base_time_ms if first_round_has_queen else base_time_ms
+    active_inc_ms = queen_inc_ms if first_round_has_queen else inc_ms
     backend_status: dict[str, Any] | None = None
 
     elos: dict[str, float] = {str(p["name"]): start_elo for p in players_spec}
@@ -2049,6 +2115,16 @@ def run_single_tournament(
     carlsen_training_prog: list[dict[str, Any]] = []
     theory_training_prog: list[dict[str, Any]] = []
     current_round_num = 1
+    games_completed_count = 0
+
+    state_lock = threading.Lock()
+    eval_lock = threading.Lock()
+    relay_lock = threading.Lock()
+    local_train_lock = threading.Lock()
+    abort_event = threading.Event()
+    queen_stop_info: dict[str, Any] | None = None
+    state_seq = 0
+    latest_state_seq = 0
 
     def build_and_save_state(
         current_round: int,
@@ -2057,89 +2133,102 @@ def run_single_tournament(
         abandoned: bool = False,
         stop_reason: str = "",
     ) -> dict[str, Any]:
-        standings = []
-        ranked = sorted(
-            stats.values(),
-            key=lambda r: (-r["points"], -r["wins"], -elos[r["name"]], r["name"]),
-        )
-        for rank, row in enumerate(ranked, start=1):
-            e_now = elos[row["name"]]
-            standings.append({
-                **row,
-                "rank": rank,
-                "elo": round(e_now, 1),
-                "elo_delta": round(e_now - start_elo, 1),
-            })
-        winner = standings[0]["name"] if finished_all and not abandoned and standings else None
-        runner_up = standings[1]["name"] if finished_all and not abandoned and len(standings) >= 2 else None
-        current_finished_row = (
-            {
+        nonlocal state_seq, latest_state_seq
+        with state_lock:
+            standings = []
+            ranked = sorted(
+                stats.values(),
+                key=lambda r: (-r["points"], -r["wins"], -elos[r["name"]], r["name"]),
+            )
+            for rank, row in enumerate(ranked, start=1):
+                e_now = elos[row["name"]]
+                standings.append({
+                    **row,
+                    "rank": rank,
+                    "elo": round(e_now, 1),
+                    "elo_delta": round(e_now - start_elo, 1),
+                })
+            winner = standings[0]["name"] if finished_all and not abandoned and standings else None
+            runner_up = standings[1]["name"] if finished_all and not abandoned and len(standings) >= 2 else None
+            current_finished_row = (
+                {
+                    "id": slug,
+                    "number": tournament_number,
+                    "finished": True,
+                    "champion": winner,
+                    "runner_up": runner_up,
+                    "players": [p["name"] for p in players_spec],
+                }
+                if finished_all and not abandoned and winner
+                else None
+            )
+            training_status, notes = _build_training_status(
+                carlsen_ver, carlsen_training_prog, theory_training_prog
+            )
+            payload: dict[str, Any] = {
                 "id": slug,
                 "number": tournament_number,
-                "finished": True,
+                "title": title,
+                "live_url": live_url,
+                "games": state_games,
+                "standings": standings,
+                "players": [
+                    {"name": p["name"], "provider": p.get("provider", "uci"), "model": p.get("model", p["name"])}
+                    for p in players_spec
+                ],
+                "config": {
+                    "format": fmt,
+                    "timeControlMs": active_time_control_ms,
+                    "incrementMs": active_inc_ms,
+                    "baseTimeMs": base_time_ms,
+                    "queenTimeControlMs": queen_base_time_ms,
+                    "queenIncrementMs": queen_inc_ms,
+                    "movetimeMs": movetime_ms,
+                    "maxAttempts": max_attempts,
+                    "startElo": int(start_elo),
+                    "eloK": int(elo_k),
+                    "rounds": len(round_schedule),
+                    "parallelGames": effective_parallel_games,
+                },
+                "current_round": current_round,
+                "rounds": rounds,
+                "games_total": total_games,
+                "eval_track": eval_track,
+                "analysis": analysis,
+                "analysis_engine": SF_ANALYSIS_NAME if eval_depth > 0 and eval_cli is not None else None,
+                "finished": finished_all,
+                "abandoned": abandoned,
+                "backend_status": backend_status,
+                "winner": winner,
                 "champion": winner,
                 "runner_up": runner_up,
-                "players": [p["name"] for p in players_spec],
+                "ladder": build_ladder_view(ladder, players_spec, sf_depth),
+                "tournament_wins": compute_tournament_wins(history, current_finished_row, players_spec),
+                "carlsen_version": carlsen_ver,
+                "training_status": training_status,
+                "notes": notes,
+                "carlsen_training_progression": carlsen_training_prog,
+                "theory_training_progression": theory_training_prog,
+                "created_at": created_at,
+                "updated_at": _iso_now(),
+                "updated_epoch_ms": int(time.time() * 1000),
             }
-            if finished_all and not abandoned and winner
-            else None
-        )
-        training_status, notes = _build_training_status(
-            carlsen_ver, carlsen_training_prog, theory_training_prog
-        )
-        payload: dict[str, Any] = {
-            "id": slug,
-            "number": tournament_number,
-            "title": title,
-            "live_url": live_url,
-            "games": state_games,
-            "standings": standings,
-            "players": [
-                {"name": p["name"], "provider": p.get("provider", "uci"), "model": p.get("model", p["name"])}
-                for p in players_spec
-            ],
-            "config": {
-                "format": fmt,
-                "timeControlMs": active_time_control_ms,
-                "incrementMs": active_inc_ms,
-                "baseTimeMs": base_time_ms,
-                "queenTimeControlMs": queen_base_time_ms,
-                "queenIncrementMs": queen_inc_ms,
-                "movetimeMs": movetime_ms,
-                "maxAttempts": max_attempts,
-                "startElo": int(start_elo),
-                "eloK": int(elo_k),
-                "rounds": len(schedule),
-            },
-            "current_round": current_round,
-            "rounds": rounds,
-            "games_total": len(schedule),
-            "eval_track": eval_track,
-            "analysis": analysis,
-            "analysis_engine": SF_ANALYSIS_NAME if eval_depth > 0 and eval_cli is not None else None,
-            "finished": finished_all,
-            "abandoned": abandoned,
-            "backend_status": backend_status,
-            "winner": winner,
-            "champion": winner,
-            "runner_up": runner_up,
-            "ladder": build_ladder_view(ladder, players_spec, sf_depth),
-            "tournament_wins": compute_tournament_wins(history, current_finished_row, players_spec),
-            "carlsen_version": carlsen_ver,
-            "training_status": training_status,
-            "notes": notes,
-            "carlsen_training_progression": carlsen_training_prog,
-            "theory_training_progression": theory_training_prog,
-            "created_at": created_at,
-            "updated_at": _iso_now(),
-            "updated_epoch_ms": int(time.time() * 1000),
-        }
-        if stop_reason:
-            payload["stop_reason"] = _clean_no_dashes(stop_reason)
-        _atomic_write_text(state_path, json.dumps(payload, indent=2) + "\n")
+            if stop_reason:
+                payload["stop_reason"] = _clean_no_dashes(stop_reason)
+            payload_text = json.dumps(payload, indent=2) + "\n"
+            compact_bytes = json.dumps(payload).encode("utf-8")
+            _atomic_write_text(state_path, payload_text)
+            state_seq += 1
+            my_seq = state_seq
+            latest_state_seq = my_seq
+            snapshot = json.loads(compact_bytes)
         if relay.enabled:
-            relay.push_state(payload)
-        return payload
+            with relay_lock:
+                with state_lock:
+                    is_stale = my_seq < latest_state_seq
+                if not is_stale:
+                    relay.push_state(snapshot, pre_encoded_json=compact_bytes)
+        return snapshot
 
     try:
         if eval_depth > 0:
@@ -2197,23 +2286,27 @@ def run_single_tournament(
             )
             now_iso = _iso_now()
             now_ms = int(time.time() * 1000)
-            if active_gid and active_gid in state_games:
-                state_games[active_gid]["thinking"] = None
-                state_games[active_gid]["status"] = "aborted"
-                state_games[active_gid]["result"] = "*"
-                state_games[active_gid]["termination"] = stop_reason
-                state_games[active_gid]["end"] = now_iso
-            for rnd in rounds:
-                if rnd.get("status") in ("live", "running", "playing"):
-                    rnd["status"] = "aborted"
-            backend_status = {
-                "state": "stopped",
-                "player": q_name,
-                "reason": err_short,
-                "attempt": queen_disconnect_retries,
-                "max_attempts": queen_disconnect_retries,
-                "updated_epoch_ms": now_ms,
-            }
+            with state_lock:
+                for g_id, g_row in state_games.items():
+                    if g_id == active_gid or g_row.get("status") in ("live", "pending"):
+                        g_row["thinking"] = None
+                        g_row["status"] = "aborted"
+                        g_row["result"] = "*"
+                        if not g_row.get("termination"):
+                            g_row["termination"] = stop_reason
+                        if not g_row.get("end"):
+                            g_row["end"] = now_iso
+                for rnd in rounds:
+                    if rnd.get("status") in ("live", "running", "playing"):
+                        rnd["status"] = "aborted"
+                backend_status = {
+                    "state": "stopped",
+                    "player": q_name,
+                    "reason": err_short,
+                    "attempt": queen_disconnect_retries,
+                    "max_attempts": queen_disconnect_retries,
+                    "updated_epoch_ms": now_ms,
+                }
             stopped_state = build_and_save_state(
                 active_game_num,
                 True,
@@ -2267,425 +2360,570 @@ def run_single_tournament(
                     except QueenDisconnectError as q_exc:
                         return _stop_on_queen_disconnect(q_cli.name, q_exc, active_gid=None, active_game_num=1)
 
-        for game_num, (white_name, black_name) in enumerate(schedule, start=1):
-            current_round_num = game_num
-            gid = f"r{game_num}b1"
-            w_cli = clients[white_name]
-            b_cli = clients[black_name]
-            is_queen_game = is_queen_player(white_name) or is_queen_player(black_name)
-            game_base_time_ms = queen_base_time_ms if is_queen_game else base_time_ms
-            game_inc_ms = queen_inc_ms if is_queen_game else inc_ms
-            active_time_control_ms = game_base_time_ms
-            active_inc_ms = game_inc_ms
-            backend_status = None
-            queen_game_clients: list[QueenTournamentClient] = [
-                cli for cli in (w_cli, b_cli) if isinstance(cli, QueenTournamentClient)
-            ]
+        for round_num, round_pairings in enumerate(round_schedule, start=1):
+            current_round_num = round_num
+            round_has_queen = any(
+                is_queen_player(w) or is_queen_player(b) for w, b in round_pairings
+            )
+            active_time_control_ms = queen_base_time_ms if round_has_queen else base_time_ms
+            active_inc_ms = queen_inc_ms if round_has_queen else inc_ms
+            max_workers = (
+                len(round_pairings)
+                if int(parallel_games) <= 0
+                else max(1, min(int(parallel_games), len(round_pairings)))
+            )
 
-            sf_challenger_name: str | None = None
-            game_sf_depth: int | None = None
-            w_is_sf = is_stockfish_player(white_name)
-            b_is_sf = is_stockfish_player(black_name)
-            if w_is_sf != b_is_sf:
-                sf_cli = w_cli if w_is_sf else b_cli
-                sf_challenger_name = black_name if w_is_sf else white_name
-                lad_entry = prepare_ladder_game(ladder, sf_challenger_name, sf_depth)
-                game_sf_depth = int(lad_entry["depth"])
-                sf_cli.depth = game_sf_depth
-            w_cli.new_game()
-            b_cli.new_game()
             if eval_cli is not None:
-                try:
-                    eval_cli.new_game()
-                except Exception:
-                    pass
-
-            board = chess.Board()
-            moves_log: list[dict[str, Any]] = []
-            pgn_game = chess.pgn.Game()
-            pgn_game.headers["Event"] = title
-            pgn_game.headers["Site"] = "marvijo.com/ai-chess"
-            pgn_game.headers["Date"] = time.strftime("%Y.%m.%d")
-            pgn_game.headers["Round"] = str(game_num)
-            pgn_game.headers["White"] = white_name
-            pgn_game.headers["Black"] = black_name
-            pgn_game.headers["TimeControl"] = f"{game_base_time_ms // 1000}+{game_inc_ms // 1000}"
-            pgn_node = pgn_game
-
-            clocks = {"white": game_base_time_ms, "black": game_base_time_ms}
-            state_games[gid] = {
-                "id": gid,
-                "board": 1,
-                "round": game_num,
-                "white": white_name,
-                "black": black_name,
-                "status": "live",
-                "result": "*",
-                "termination": "",
-                "fen": board.fen(),
-                "moves": moves_log,
-                "clocks": dict(clocks),
-                "time_control_ms": game_base_time_ms,
-                "increment_ms": game_inc_ms,
-                "thinking": None,
-            }
-            if game_sf_depth is not None:
-                state_games[gid]["stockfish_depth"] = game_sf_depth
-            rounds.append({
-                "round": game_num,
-                "status": "live",
-                "pairings": [{"game_id": gid, "white": white_name, "black": black_name}],
-            })
-
-            if eval_depth > 0 and eval_cli is not None:
-                cp0, mate0, best0, pv0, d0 = _evaluate_position_sf(eval_cli, board, eval_depth, timeout=4.0)
-                eval_track[gid] = {
-                    "depth": d0 or eval_depth,
-                    "cp": [cp0 if cp0 is not None else 20],
-                    "best": [best0 or "e4"],
-                }
-                if cp0 is not None or mate0 is not None:
-                    ann0: dict[str, Any] = {
-                        "depth": d0 or eval_depth,
-                        "best": best0,
-                        "pv": pv0,
-                        "engine": SF_ANALYSIS_NAME,
-                    }
-                    if mate0 is not None and mate0 != 0:
-                        ann0["mate"] = mate0
-                    elif cp0 is not None:
-                        ann0["cp"] = cp0
-                    analysis[gid] = ann0
-
-            build_and_save_state(game_num, False)
-
-            result = "*"
-            termination = ""
-            while not board.is_game_over(claim_draw=True) and board.ply() < max_plies:
-                stm_cli = w_cli if board.turn == chess.WHITE else b_cli
-                opp_name = black_name if board.turn == chess.WHITE else white_name
-                side_str = "white" if board.turn == chess.WHITE else "black"
-
-                if clocks[side_str] <= 0:
-                    clocks[side_str] = 0
-                    state_games[gid]["clocks"] = dict(clocks)
-                    state_games[gid]["thinking"] = None
-                    result, termination = _handle_time_flag(board, side_str, stm_cli.name, opp_name, stats)
-                    break
-
-                turn_start_mono = time.monotonic()
-                state_games[gid]["thinking"] = {
-                    "side": side_str,
-                    "since_epoch_ms": int(time.time() * 1000),
-                }
-                build_and_save_state(game_num, False)
-
-                if isinstance(stm_cli, QueenTournamentClient):
-                    ply_next = board.ply() + 1
-                    deadline_mono = turn_start_mono + (clocks[side_str] / 1000.0)
-
-                    def _on_queen_delta(decoded_text: str) -> None:
-                        if relay.enabled and decoded_text:
-                            relay.push_thinking(slug, gid, ply_next, decoded_text)
-
-                    def _on_queen_retry(
-                        state_label: str,
-                        attempt_idx: int,
-                        max_retries: int,
-                        reason_text: str,
-                        wait_s: float,
-                    ) -> None:
-                        nonlocal backend_status
-                        if state_label == "retrying":
-                            state_games[gid]["thinking"] = None
-                            backend_status = {
-                                "state": "retrying",
-                                "player": stm_cli.name,
-                                "reason": reason_text,
-                                "attempt": attempt_idx,
-                                "max_attempts": max_retries,
-                                "next_retry_epoch_ms": int((time.time() + wait_s) * 1000),
-                                "updated_epoch_ms": int(time.time() * 1000),
-                            }
-                            build_and_save_state(game_num, False)
-                        else:
-                            backend_status = None
-                            state_games[gid]["thinking"] = {
-                                "side": side_str,
-                                "since_epoch_ms": int(time.time() * 1000),
-                            }
-                            build_and_save_state(game_num, False)
-
+                with eval_lock:
                     try:
-                        mv, raw_lines, elapsed_ms = stm_cli.go(
-                            board,
-                            movetime_ms,
-                            wtime_ms=clocks["white"],
-                            btime_ms=clocks["black"],
-                            game_id=f"{slug}-{gid}",
-                            deadline_monotonic=deadline_mono,
-                            on_stream_delta=_on_queen_delta,
-                            on_retry_status=_on_queen_retry,
-                        )
-                        backend_status = None
-                    except stm_cli._timeout_cls:
-                        backend_status = None
-                        clocks[side_str] = 0
-                        state_games[gid]["clocks"] = dict(clocks)
-                        state_games[gid]["thinking"] = None
-                        result, termination = _handle_time_flag(
-                            board, side_str, stm_cli.name, opp_name, stats
-                        )
-                        break
-                    except QueenDisconnectError as q_exc:
-                        if queen_on_disconnect == "stop":
-                            return _stop_on_queen_disconnect(
-                                stm_cli.name,
-                                q_exc,
-                                active_gid=gid,
-                                active_game_num=game_num,
-                            )
-                        backend_status = None
-                        state_games[gid]["thinking"] = None
-                        result = "0-1" if board.turn == chess.WHITE else "1-0"
-                        termination = _clean_no_dashes(f"{stm_cli.name} disconnected")
-                        stats[stm_cli.name]["forfeits"] += 1
-                        break
-                    except Exception as exc:
-                        backend_status = None
-                        state_games[gid]["thinking"] = None
-                        result = "0-1" if board.turn == chess.WHITE else "1-0"
-                        err_short = _clean_no_dashes(f"{type(exc).__name__}: {exc}")[:160]
-                        termination = _clean_no_dashes(f"{stm_cli.name} forfeit ({err_short})")
-                        stats[stm_cli.name]["forfeits"] += 1
-                        break
+                        eval_cli.new_game()
+                    except Exception:
+                        pass
 
+            round_pairings_meta: list[dict[str, Any]] = []
+            board_tasks: list[tuple[int, str, str, str]] = []
+            with state_lock:
+                backend_status = None
+                for board_num, (white_name, black_name) in enumerate(round_pairings, start=1):
+                    gid = f"r{round_num}b{board_num}"
+                    is_queen_game = is_queen_player(white_name) or is_queen_player(black_name)
+                    game_base_time_ms = queen_base_time_ms if is_queen_game else base_time_ms
+                    game_inc_ms = queen_inc_ms if is_queen_game else inc_ms
+                    round_pairings_meta.append({
+                        "board": board_num,
+                        "game_id": gid,
+                        "white": white_name,
+                        "black": black_name,
+                    })
+                    state_games[gid] = {
+                        "id": gid,
+                        "board": board_num,
+                        "round": round_num,
+                        "white": white_name,
+                        "black": black_name,
+                        "status": "pending",
+                        "result": "*",
+                        "termination": "",
+                        "fen": chess.STARTING_FEN,
+                        "moves": [],
+                        "clocks": {"white": game_base_time_ms, "black": game_base_time_ms},
+                        "time_control_ms": game_base_time_ms,
+                        "increment_ms": game_inc_ms,
+                        "thinking": None,
+                    }
+                    board_tasks.append((board_num, gid, white_name, black_name))
+                rounds.append({
+                    "round": round_num,
+                    "status": "live",
+                    "pairings": round_pairings_meta,
+                })
+
+            build_and_save_state(round_num, False)
+
+            def _play_board(board_num: int, gid: str, white_name: str, black_name: str) -> None:
+                nonlocal backend_status, games_completed_count, queen_stop_info
+                if abort_event.is_set():
+                    with state_lock:
+                        state_games[gid]["thinking"] = None
+                        state_games[gid]["status"] = "aborted"
+                        state_games[gid]["result"] = "*"
+                    return
+
+                w_cli = clients[white_name]
+                b_cli = clients[black_name]
+                is_queen_game = is_queen_player(white_name) or is_queen_player(black_name)
+                game_base_time_ms = queen_base_time_ms if is_queen_game else base_time_ms
+                game_inc_ms = queen_inc_ms if is_queen_game else inc_ms
+                queen_game_clients: list[QueenTournamentClient] = [
+                    cli for cli in (w_cli, b_cli) if isinstance(cli, QueenTournamentClient)
+                ]
+
+                sf_challenger_name: str | None = None
+                game_sf_depth: int | None = None
+                w_is_sf = is_stockfish_player(white_name)
+                b_is_sf = is_stockfish_player(black_name)
+                if w_is_sf != b_is_sf:
+                    sf_cli = w_cli if w_is_sf else b_cli
+                    sf_challenger_name = black_name if w_is_sf else white_name
+                    with state_lock:
+                        lad_entry = prepare_ladder_game(ladder, sf_challenger_name, sf_depth)
+                        game_sf_depth = int(lad_entry["depth"])
+                    sf_cli.depth = game_sf_depth
+                w_cli.new_game()
+                b_cli.new_game()
+
+                board = chess.Board()
+                moves_log: list[dict[str, Any]] = []
+                pgn_game = chess.pgn.Game()
+                pgn_game.headers["Event"] = title
+                pgn_game.headers["Site"] = "marvijo.com/ai-chess"
+                pgn_game.headers["Date"] = time.strftime("%Y.%m.%d")
+                pgn_game.headers["Round"] = f"{round_num}.{board_num}"
+                pgn_game.headers["White"] = white_name
+                pgn_game.headers["Black"] = black_name
+                pgn_game.headers["TimeControl"] = f"{game_base_time_ms // 1000}+{game_inc_ms // 1000}"
+                pgn_node = pgn_game
+
+                clocks = {"white": game_base_time_ms, "black": game_base_time_ms}
+                cp0: int | None = None
+                mate0: int | None = None
+                best0 = ""
+                pv0 = ""
+                d0 = 0
+                if eval_depth > 0 and eval_cli is not None and not abort_event.is_set():
+                    with eval_lock:
+                        cp0, mate0, best0, pv0, d0 = _evaluate_position_sf(
+                            eval_cli, board, eval_depth, timeout=4.0
+                        )
+
+                with state_lock:
+                    if abort_event.is_set():
+                        state_games[gid]["thinking"] = None
+                        state_games[gid]["status"] = "aborted"
+                        state_games[gid]["result"] = "*"
+                        return
+                    state_games[gid]["status"] = "live"
+                    state_games[gid]["fen"] = board.fen()
+                    state_games[gid]["moves"] = moves_log
+                    state_games[gid]["clocks"] = dict(clocks)
+                    state_games[gid]["time_control_ms"] = game_base_time_ms
+                    state_games[gid]["increment_ms"] = game_inc_ms
                     state_games[gid]["thinking"] = None
-                    clocks[side_str] = max(0, clocks[side_str] - elapsed_ms)
-                    if clocks[side_str] <= 0:
-                        clocks[side_str] = 0
-                        state_games[gid]["clocks"] = dict(clocks)
-                        result, termination = _handle_time_flag(
-                            board, side_str, stm_cli.name, opp_name, stats
-                        )
-                        break
-                    clocks[side_str] += game_inc_ms
-                else:
-                    eff_movetime_ms = movetime_ms
-                    if is_queen_game and not stm_cli.depth:
-                        eff_movetime_ms = max(50, min(movetime_ms, max(50, clocks[side_str] - 500)))
-                    mv, raw_lines, elapsed_ms = stm_cli.go(
-                        board, eff_movetime_ms, wtime_ms=clocks["white"], btime_ms=clocks["black"]
-                    )
-                    state_games[gid]["thinking"] = None
-                    clocks[side_str] = max(0, clocks[side_str] - elapsed_ms)
-                    if clocks[side_str] <= 0:
-                        clocks[side_str] = 0
-                        state_games[gid]["clocks"] = dict(clocks)
-                        result, termination = _handle_time_flag(
-                            board, side_str, stm_cli.name, opp_name, stats
-                        )
-                        break
-                    clocks[side_str] += game_inc_ms
-
-                if mv is None:
-                    result = "0-1" if board.turn == chess.WHITE else "1-0"
-                    termination = f"{stm_cli.name} forfeit (0000)"
-                    stats[stm_cli.name]["forfeits"] += 1
-                    break
-
-                board_before = board.copy(stack=False)
-                san = board.san(mv)
-                comment = _extract_comment(raw_lines)
-                if not comment and "stockfish" in stm_cli.name.lower():
-                    comment = _format_uci_thinking(stm_cli.name, board_before, mv, san, raw_lines, elapsed_ms)
-                thinking_text = _build_move_thinking(
-                    stm_cli, board_before, mv, san, raw_lines, elapsed_ms, comment
-                )
-
-                for qcli in queen_game_clients:
-                    qcli.record_fen(board.fen())
-                board.push(mv)
-                ply_now = board.ply()
-                pgn_node = pgn_node.add_variation(mv, comment=comment)
-
-                white_cp: int | None = None
-                white_mate: int | None = None
-                best_san = ""
-                pv_san = ""
-                used_depth = eval_depth
-                if eval_depth > 0 and eval_cli is not None:
-                    white_cp, white_mate, best_san, pv_san, used_depth = _evaluate_position_sf(
-                        eval_cli, board, eval_depth, timeout=4.0
-                    )
-                    track = eval_track.setdefault(gid, {"depth": used_depth or eval_depth, "cp": [], "best": []})
-                    track["depth"] = used_depth or track.get("depth") or eval_depth
-                    track["cp"].append(white_cp)
-                    track["best"].append(best_san)
-                    if white_cp is not None or white_mate is not None:
-                        ann: dict[str, Any] = {
-                            "depth": used_depth or eval_depth,
-                            "best": best_san,
-                            "pv": pv_san,
-                            "engine": SF_ANALYSIS_NAME,
+                    if game_sf_depth is not None:
+                        state_games[gid]["stockfish_depth"] = game_sf_depth
+                    if eval_depth > 0 and eval_cli is not None:
+                        eval_track[gid] = {
+                            "depth": d0 or eval_depth,
+                            "cp": [cp0 if cp0 is not None else 20],
+                            "best": [best0 or "e4"],
                         }
+                        if cp0 is not None or mate0 is not None:
+                            ann0: dict[str, Any] = {
+                                "depth": d0 or eval_depth,
+                                "best": best0,
+                                "pv": pv0,
+                                "engine": SF_ANALYSIS_NAME,
+                            }
+                            if mate0 is not None and mate0 != 0:
+                                ann0["mate"] = mate0
+                            elif cp0 is not None:
+                                ann0["cp"] = cp0
+                            analysis[gid] = ann0
+
+                build_and_save_state(round_num, False)
+
+                result = "*"
+                termination = ""
+                while not board.is_game_over(claim_draw=True) and board.ply() < max_plies:
+                    if abort_event.is_set():
+                        with state_lock:
+                            state_games[gid]["thinking"] = None
+                            state_games[gid]["status"] = "aborted"
+                            state_games[gid]["result"] = "*"
+                        return
+
+                    stm_cli = w_cli if board.turn == chess.WHITE else b_cli
+                    opp_name = black_name if board.turn == chess.WHITE else white_name
+                    side_str = "white" if board.turn == chess.WHITE else "black"
+
+                    if clocks[side_str] <= 0:
+                        with state_lock:
+                            clocks[side_str] = 0
+                            state_games[gid]["clocks"] = dict(clocks)
+                            state_games[gid]["thinking"] = None
+                            result, termination = _handle_time_flag(
+                                board, side_str, stm_cli.name, opp_name, stats
+                            )
+                        break
+
+                    turn_start_mono = time.monotonic()
+                    with state_lock:
+                        state_games[gid]["thinking"] = {
+                            "side": side_str,
+                            "since_epoch_ms": int(time.time() * 1000),
+                        }
+                    build_and_save_state(round_num, False)
+
+                    if isinstance(stm_cli, QueenTournamentClient):
+                        ply_next = board.ply() + 1
+                        deadline_mono = turn_start_mono + (clocks[side_str] / 1000.0)
+
+                        def _on_queen_delta(decoded_text: str) -> None:
+                            if relay.enabled and decoded_text and not abort_event.is_set():
+                                relay.push_thinking(slug, gid, ply_next, decoded_text)
+
+                        def _on_queen_retry(
+                            state_label: str,
+                            attempt_idx: int,
+                            max_retries: int,
+                            reason_text: str,
+                            wait_s: float,
+                        ) -> None:
+                            nonlocal backend_status
+                            with state_lock:
+                                if state_label == "retrying":
+                                    state_games[gid]["thinking"] = None
+                                    backend_status = {
+                                        "state": "retrying",
+                                        "player": stm_cli.name,
+                                        "reason": reason_text,
+                                        "attempt": attempt_idx,
+                                        "max_attempts": max_retries,
+                                        "next_retry_epoch_ms": int((time.time() + wait_s) * 1000),
+                                        "updated_epoch_ms": int(time.time() * 1000),
+                                    }
+                                else:
+                                    backend_status = None
+                                    state_games[gid]["thinking"] = {
+                                        "side": side_str,
+                                        "since_epoch_ms": int(time.time() * 1000),
+                                    }
+                            build_and_save_state(round_num, False)
+
+                        try:
+                            mv, raw_lines, elapsed_ms = stm_cli.go(
+                                board,
+                                movetime_ms,
+                                wtime_ms=clocks["white"],
+                                btime_ms=clocks["black"],
+                                game_id=f"{slug}-{gid}",
+                                deadline_monotonic=deadline_mono,
+                                on_stream_delta=_on_queen_delta,
+                                on_retry_status=_on_queen_retry,
+                            )
+                            with state_lock:
+                                backend_status = None
+                        except stm_cli._timeout_cls:
+                            with state_lock:
+                                backend_status = None
+                                clocks[side_str] = 0
+                                state_games[gid]["clocks"] = dict(clocks)
+                                state_games[gid]["thinking"] = None
+                                result, termination = _handle_time_flag(
+                                    board, side_str, stm_cli.name, opp_name, stats
+                                )
+                            break
+                        except QueenDisconnectError as q_exc:
+                            if queen_on_disconnect == "stop":
+                                with state_lock:
+                                    if queen_stop_info is None:
+                                        queen_stop_info = {
+                                            "q_name": stm_cli.name,
+                                            "exc": q_exc,
+                                            "gid": gid,
+                                            "round_num": round_num,
+                                        }
+                                    abort_event.set()
+                                    state_games[gid]["thinking"] = None
+                                    state_games[gid]["status"] = "aborted"
+                                    state_games[gid]["result"] = "*"
+                                return
+                            with state_lock:
+                                backend_status = None
+                                state_games[gid]["thinking"] = None
+                                result = "0-1" if board.turn == chess.WHITE else "1-0"
+                                termination = _clean_no_dashes(f"{stm_cli.name} disconnected")
+                                stats[stm_cli.name]["forfeits"] += 1
+                            break
+                        except Exception as exc:
+                            with state_lock:
+                                backend_status = None
+                                state_games[gid]["thinking"] = None
+                                result = "0-1" if board.turn == chess.WHITE else "1-0"
+                                err_short = _clean_no_dashes(f"{type(exc).__name__}: {exc}")[:160]
+                                termination = _clean_no_dashes(f"{stm_cli.name} forfeit ({err_short})")
+                                stats[stm_cli.name]["forfeits"] += 1
+                            break
+
+                        clocks[side_str] = max(0, clocks[side_str] - elapsed_ms)
+                        if clocks[side_str] <= 0:
+                            with state_lock:
+                                clocks[side_str] = 0
+                                state_games[gid]["thinking"] = None
+                                state_games[gid]["clocks"] = dict(clocks)
+                                result, termination = _handle_time_flag(
+                                    board, side_str, stm_cli.name, opp_name, stats
+                                )
+                            break
+                        clocks[side_str] += game_inc_ms
+                        with state_lock:
+                            state_games[gid]["thinking"] = None
+                    else:
+                        eff_movetime_ms = movetime_ms
+                        if is_queen_game and not stm_cli.depth:
+                            eff_movetime_ms = max(50, min(movetime_ms, max(50, clocks[side_str] - 500)))
+                        mv, raw_lines, elapsed_ms = stm_cli.go(
+                            board, eff_movetime_ms, wtime_ms=clocks["white"], btime_ms=clocks["black"]
+                        )
+                        clocks[side_str] = max(0, clocks[side_str] - elapsed_ms)
+                        if clocks[side_str] <= 0:
+                            with state_lock:
+                                clocks[side_str] = 0
+                                state_games[gid]["thinking"] = None
+                                state_games[gid]["clocks"] = dict(clocks)
+                                result, termination = _handle_time_flag(
+                                    board, side_str, stm_cli.name, opp_name, stats
+                                )
+                            break
+                        clocks[side_str] += game_inc_ms
+                        with state_lock:
+                            state_games[gid]["thinking"] = None
+
+                    if mv is None:
+                        with state_lock:
+                            result = "0-1" if board.turn == chess.WHITE else "1-0"
+                            termination = f"{stm_cli.name} forfeit (0000)"
+                            stats[stm_cli.name]["forfeits"] += 1
+                        break
+
+                    board_before = board.copy(stack=False)
+                    san = board.san(mv)
+                    comment = _extract_comment(raw_lines)
+                    if not comment and "stockfish" in stm_cli.name.lower():
+                        comment = _format_uci_thinking(stm_cli.name, board_before, mv, san, raw_lines, elapsed_ms)
+                    thinking_text = _build_move_thinking(
+                        stm_cli, board_before, mv, san, raw_lines, elapsed_ms, comment
+                    )
+
+                    for qcli in queen_game_clients:
+                        qcli.record_fen(board.fen())
+                    board.push(mv)
+                    ply_now = board.ply()
+                    pgn_node = pgn_node.add_variation(mv, comment=comment)
+
+                    white_cp: int | None = None
+                    white_mate: int | None = None
+                    best_san = ""
+                    pv_san = ""
+                    used_depth = eval_depth
+                    if eval_depth > 0 and eval_cli is not None and not abort_event.is_set():
+                        with eval_lock:
+                            white_cp, white_mate, best_san, pv_san, used_depth = _evaluate_position_sf(
+                                eval_cli, board, eval_depth, timeout=4.0
+                            )
+
+                    move_entry: dict[str, Any] = {
+                        "ply": ply_now,
+                        "side": side_str,
+                        "san": san,
+                        "uci": mv.uci(),
+                        "tries": 1,
+                        "elapsed_ms": elapsed_ms,
+                        "clock_ms": clocks[side_str],
+                        "comment": comment,
+                    }
+                    if white_cp is not None or (white_mate is not None and white_mate != 0):
+                        move_entry["eval_pov"] = "white"
+                        if white_cp is not None:
+                            move_entry["eval_cp"] = white_cp
                         if white_mate is not None and white_mate != 0:
-                            ann["mate"] = white_mate
-                        elif white_cp is not None:
-                            ann["cp"] = white_cp
-                        analysis[gid] = ann
+                            move_entry["mate"] = white_mate
+                        if pv_san:
+                            move_entry["sf_pv"] = pv_san
 
-                move_entry: dict[str, Any] = {
-                    "ply": ply_now,
-                    "side": side_str,
-                    "san": san,
-                    "uci": mv.uci(),
-                    "tries": 1,
-                    "elapsed_ms": elapsed_ms,
-                    "clock_ms": clocks[side_str],
-                    "comment": comment,
-                }
-                if white_cp is not None or (white_mate is not None and white_mate != 0):
-                    move_entry["eval_pov"] = "white"
-                    if white_cp is not None:
-                        move_entry["eval_cp"] = white_cp
-                    if white_mate is not None and white_mate != 0:
-                        move_entry["mate"] = white_mate
-                    if pv_san:
-                        move_entry["sf_pv"] = pv_san
-                moves_log.append(move_entry)
+                    with state_lock:
+                        if eval_depth > 0 and eval_cli is not None:
+                            track = eval_track.setdefault(
+                                gid, {"depth": used_depth or eval_depth, "cp": [], "best": []}
+                            )
+                            track["depth"] = used_depth or track.get("depth") or eval_depth
+                            track["cp"].append(white_cp)
+                            track["best"].append(best_san)
+                            if white_cp is not None or white_mate is not None:
+                                ann: dict[str, Any] = {
+                                    "depth": used_depth or eval_depth,
+                                    "best": best_san,
+                                    "pv": pv_san,
+                                    "engine": SF_ANALYSIS_NAME,
+                                }
+                                if white_mate is not None and white_mate != 0:
+                                    ann["mate"] = white_mate
+                                elif white_cp is not None:
+                                    ann["cp"] = white_cp
+                                analysis[gid] = ann
+                        moves_log.append(move_entry)
+                        state_games[gid]["fen"] = board.fen()
+                        state_games[gid]["clocks"] = dict(clocks)
 
-                state_games[gid]["fen"] = board.fen()
-                state_games[gid]["clocks"] = dict(clocks)
-                if relay.enabled and thinking_text:
-                    relay.push_thinking(slug, gid, ply_now, thinking_text)
-                build_and_save_state(game_num, False)
+                    if relay.enabled and thinking_text and not abort_event.is_set():
+                        relay.push_thinking(slug, gid, ply_now, thinking_text)
+                    build_and_save_state(round_num, False)
 
-            if result == "*":
-                outcome = board.outcome(claim_draw=True)
-                if outcome is not None:
-                    result = outcome.result()
-                    termination = outcome.termination.name.lower().replace("_", " ")
-                else:
-                    result, termination = _material_adjudicate(board)
+                if abort_event.is_set():
+                    with state_lock:
+                        state_games[gid]["thinking"] = None
+                        state_games[gid]["status"] = "aborted"
+                        state_games[gid]["result"] = "*"
+                    return
 
-            pgn_game.headers["Result"] = result
-            pgn_game.headers["Termination"] = termination
-            pgn_chunks.append(str(pgn_game) + "\n")
-            _atomic_write_text(pgn_path, "\n".join(pgn_chunks))
+                if result == "*":
+                    outcome = board.outcome(claim_draw=True)
+                    if outcome is not None:
+                        result = outcome.result()
+                        termination = outcome.termination.name.lower().replace("_", " ")
+                    else:
+                        result, termination = _material_adjudicate(board)
 
-            state_games[gid]["thinking"] = None
-            state_games[gid]["status"] = "finished"
-            state_games[gid]["result"] = result
-            state_games[gid]["termination"] = termination
-            state_games[gid]["fen"] = board.fen()
-            rounds[-1]["status"] = "finished"
+                pgn_game.headers["Result"] = result
+                pgn_game.headers["Termination"] = termination
 
-            w_pts = 1.0 if result == "1-0" else (0.0 if result == "0-1" else 0.5)
-            b_pts = 1.0 - w_pts
-            for name, pts in ((white_name, w_pts), (black_name, b_pts)):
-                stats[name]["played"] += 1
-                stats[name]["points"] += pts
-                if pts == 1.0:
-                    stats[name]["wins"] += 1
-                elif pts == 0.5:
-                    stats[name]["draws"] += 1
-                else:
-                    stats[name]["losses"] += 1
-            elos[white_name], elos[black_name] = _elo_update(
-                elos[white_name], elos[black_name], w_pts, k=elo_k
-            )
+                w_pts = 1.0 if result == "1-0" else (0.0 if result == "0-1" else 0.5)
+                b_pts = 1.0 - w_pts
+                outcome_tok = "white" if result == "1-0" else ("black" if result == "0-1" else "draw")
+                log_notes: list[str] = []
 
-            outcome_tok = "white" if result == "1-0" else ("black" if result == "0-1" else "draw")
-            log_notes: list[str] = []
+                if carlsen_player_name and carlsen_player_name in (white_name, black_name):
+                    clients[carlsen_player_name].record_result(outcome_tok)
+                    if train_backend == "local":
+                        with local_train_lock:
+                            tr_c = carlsen_trainer.train_weights(
+                                weights_path=CARLSEN_DIR / "weights.json",
+                                pt_path=CARLSEN_DIR / "weights.pt",
+                                replay_path=CARLSEN_DIR / "replay_buffer.jsonl",
+                                log_path=CARLSEN_DIR / "training_log.jsonl",
+                                stats_path=CARLSEN_DIR / "principles_stats.json",
+                                epochs=20,
+                            )
+                        with state_lock:
+                            carlsen_training_prog.append({
+                                "game_num": f"{round_num}.{board_num}",
+                                "match": f"{white_name} vs {black_name}",
+                                "result": result,
+                                **tr_c,
+                            })
+                        if tr_c.get("trained") and tr_c.get("kept", True):
+                            log_notes.append(f"carlsen loss {tr_c['loss_before']}->{tr_c['loss_after']}")
+                    else:
+                        log_notes.append("carlsen trace queued for Colab GPU")
 
-            if sf_challenger_name is not None:
-                challenger_pts = w_pts if sf_challenger_name == white_name else b_pts
-                lad_entry, promoted = record_ladder_game(
-                    ladder,
-                    sf_challenger_name,
-                    challenger_pts,
-                    sf_depth,
-                    slug,
-                    gid,
+                if theory_player_name and theory_player_name in (white_name, black_name):
+                    clients[theory_player_name].record_result(outcome_tok)
+                    if train_backend == "local":
+                        with local_train_lock:
+                            tr_t = theory_trainer.train_weights(
+                                weights_path=THEORY_DIR / "weights.json",
+                                pt_path=THEORY_DIR / "weights.pt",
+                                replay_path=THEORY_DIR / "replay_buffer.jsonl",
+                                log_path=THEORY_DIR / "training_log.jsonl",
+                                epochs=20,
+                            )
+                        with state_lock:
+                            theory_training_prog.append({
+                                "game_num": f"{round_num}.{board_num}",
+                                "match": f"{white_name} vs {black_name}",
+                                "result": result,
+                                **tr_t,
+                            })
+                        if tr_t.get("trained") and tr_t.get("kept", True):
+                            log_notes.append(f"theory loss {tr_t['loss_before']}->{tr_t['loss_after']}")
+                    else:
+                        log_notes.append("theory trace queued for Colab GPU")
+
+                with state_lock:
+                    if abort_event.is_set():
+                        state_games[gid]["thinking"] = None
+                        state_games[gid]["status"] = "aborted"
+                        state_games[gid]["result"] = "*"
+                        return
+
+                    pgn_chunks.append(str(pgn_game) + "\n")
+                    _atomic_write_text(pgn_path, "\n".join(pgn_chunks))
+
+                    state_games[gid]["thinking"] = None
+                    state_games[gid]["status"] = "finished"
+                    state_games[gid]["result"] = result
+                    state_games[gid]["termination"] = termination
+                    state_games[gid]["fen"] = board.fen()
+                    state_games[gid]["end"] = _iso_now()
+
+                    for name, pts in ((white_name, w_pts), (black_name, b_pts)):
+                        stats[name]["played"] += 1
+                        stats[name]["points"] += pts
+                        if pts == 1.0:
+                            stats[name]["wins"] += 1
+                        elif pts == 0.5:
+                            stats[name]["draws"] += 1
+                        else:
+                            stats[name]["losses"] += 1
+                    elos[white_name], elos[black_name] = _elo_update(
+                        elos[white_name], elos[black_name], w_pts, k=elo_k
+                    )
+
+                    if sf_challenger_name is not None:
+                        challenger_pts = w_pts if sf_challenger_name == white_name else b_pts
+                        lad_entry, promoted = record_ladder_game(
+                            ladder,
+                            sf_challenger_name,
+                            challenger_pts,
+                            sf_depth,
+                            slug,
+                            gid,
+                        )
+                        save_ladder(ladder_path, ladder)
+                        if promoted:
+                            step = lad_entry["steps"][-1]
+                            print(
+                                f"[ladder] {sf_challenger_name} promoted vs {SF_PLAYER_NAME}: "
+                                f"depth {step['from']} -> {step['to']} "
+                                f"({step['score']}/{lad_entry['series_games']} in {step['games']} games)",
+                                flush=True,
+                            )
+                            log_notes.append(f"ladder SF depth {step['from']}->{step['to']}")
+
+                    games_completed_count += 1
+                    completed_now = games_completed_count
+
+                note_str = (" | " + "; ".join(log_notes)) if log_notes else ""
+                print(
+                    f"[cycle {cycle_idx} round {round_num}/{len(round_schedule)} board {board_num} ({completed_now}/{total_games})] "
+                    f"{white_name} vs {black_name}: {result} ({board.ply()} plies, {termination}){note_str}",
+                    flush=True,
                 )
-                save_ladder(ladder_path, ladder)
-                if promoted:
-                    step = lad_entry["steps"][-1]
-                    print(
-                        f"[ladder] {sf_challenger_name} promoted vs {SF_PLAYER_NAME}: "
-                        f"depth {step['from']} -> {step['to']} "
-                        f"({step['score']}/{lad_entry['series_games']} in {step['games']} games)",
-                        flush=True,
-                    )
-                    log_notes.append(f"ladder SF depth {step['from']}->{step['to']}")
 
-            # Record played game traces for both self-improving engines (never train on laptop CPU)
-            if carlsen_player_name and carlsen_player_name in (white_name, black_name):
-                clients[carlsen_player_name].record_result(outcome_tok)
-                if train_backend == "local":
-                    tr_c = carlsen_trainer.train_weights(
-                        weights_path=CARLSEN_DIR / "weights.json",
-                        pt_path=CARLSEN_DIR / "weights.pt",
-                        replay_path=CARLSEN_DIR / "replay_buffer.jsonl",
-                        log_path=CARLSEN_DIR / "training_log.jsonl",
-                        stats_path=CARLSEN_DIR / "principles_stats.json",
-                        epochs=20,
-                    )
-                    carlsen_training_prog.append({
-                        "game_num": game_num,
-                        "match": f"{white_name} vs {black_name}",
-                        "result": result,
-                        **tr_c,
-                    })
-                    if tr_c.get("trained") and tr_c.get("kept", True):
-                        log_notes.append(f"carlsen loss {tr_c['loss_before']}->{tr_c['loss_after']}")
-                else:
-                    log_notes.append("carlsen trace queued for Colab GPU")
+                game_state = build_and_save_state(round_num, False)
+                if tracked_state_path is not None:
+                    with state_lock:
+                        tracked_snap = build_tracked_training_state(
+                            payload=game_state,
+                            cycle_idx=cycle_idx,
+                            movetime_ms=movetime_ms,
+                            ladder=ladder,
+                            history=history,
+                            state_games=state_games,
+                            carlsen_training_prog=carlsen_training_prog,
+                            theory_training_prog=theory_training_prog,
+                        )
+                        save_tracked_training_state(tracked_state_path, tracked_snap)
 
-            if theory_player_name and theory_player_name in (white_name, black_name):
-                clients[theory_player_name].record_result(outcome_tok)
-                if train_backend == "local":
-                    tr_t = theory_trainer.train_weights(
-                        weights_path=THEORY_DIR / "weights.json",
-                        pt_path=THEORY_DIR / "weights.pt",
-                        replay_path=THEORY_DIR / "replay_buffer.jsonl",
-                        log_path=THEORY_DIR / "training_log.jsonl",
-                        epochs=20,
-                    )
-                    theory_training_prog.append({
-                        "game_num": game_num,
-                        "match": f"{white_name} vs {black_name}",
-                        "result": result,
-                        **tr_t,
-                    })
-                    if tr_t.get("trained") and tr_t.get("kept", True):
-                        log_notes.append(f"theory loss {tr_t['loss_before']}->{tr_t['loss_after']}")
-                else:
-                    log_notes.append("theory trace queued for Colab GPU")
+            if max_workers == 1:
+                for b_num, gid_item, w_name, b_name in board_tasks:
+                    _play_board(b_num, gid_item, w_name, b_name)
+                    if abort_event.is_set():
+                        break
+            else:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+                    futures = [
+                        executor.submit(_play_board, b_num, gid_item, w_name, b_name)
+                        for b_num, gid_item, w_name, b_name in board_tasks
+                    ]
+                    for fut in concurrent.futures.as_completed(futures):
+                        try:
+                            fut.result()
+                        except BaseException:
+                            abort_event.set()
+                            raise
 
-            note_str = (" | " + "; ".join(log_notes)) if log_notes else ""
-            print(
-                f"[cycle {cycle_idx} game {game_num}/{len(schedule)}] {white_name} vs {black_name}: "
-                f"{result} ({board.ply()} plies, {termination}){note_str}",
-                flush=True,
-            )
-
-            game_state = build_and_save_state(game_num, game_num == len(schedule))
-            if tracked_state_path is not None:
-                save_tracked_training_state(
-                    tracked_state_path,
-                    build_tracked_training_state(
-                        payload=game_state,
-                        cycle_idx=cycle_idx,
-                        movetime_ms=movetime_ms,
-                        ladder=ladder,
-                        history=history,
-                        state_games=state_games,
-                        carlsen_training_prog=carlsen_training_prog,
-                        theory_training_prog=theory_training_prog,
-                    ),
+            if abort_event.is_set() and queen_stop_info is not None:
+                return _stop_on_queen_disconnect(
+                    str(queen_stop_info["q_name"]),
+                    queen_stop_info["exc"],
+                    active_gid=str(queen_stop_info["gid"]),
+                    active_game_num=int(queen_stop_info["round_num"]),
                 )
+
+            with state_lock:
+                rounds[-1]["status"] = "finished"
+            build_and_save_state(round_num, False)
 
         # Offload cycle weight training to Google Colab Pro+ GPU (keep updates ONLY if loss drops with >= games)
         colab_report: dict[str, Any] | None = None
@@ -2715,7 +2953,7 @@ def run_single_tournament(
                     t_promo = colab_report.get("theory") if isinstance(colab_report, dict) else None
                     if isinstance(c_promo, dict):
                         carlsen_training_prog.append({
-                            "game_num": len(schedule),
+                            "game_num": total_games,
                             "match": f"Colab Pro+ {colab_report.get('gpu_name', 'GPU')} cycle {cycle_idx}",
                             "result": "promoted" if c_promo.get("promoted") else "kept_previous",
                             "trained": bool(c_promo.get("promoted")),
@@ -2737,7 +2975,7 @@ def run_single_tournament(
                             )
                     if isinstance(t_promo, dict):
                         theory_training_prog.append({
-                            "game_num": len(schedule),
+                            "game_num": total_games,
                             "match": f"Colab Pro+ {colab_report.get('gpu_name', 'GPU')} cycle {cycle_idx}",
                             "result": "promoted" if t_promo.get("promoted") else "kept_previous",
                             "trained": bool(t_promo.get("promoted")),
@@ -2760,7 +2998,7 @@ def run_single_tournament(
                     colab_report = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
                     print(f"[colab] GPU training warning (live weights kept): {colab_report['error']}", flush=True)
 
-        final_state = build_and_save_state(len(schedule), True)
+        final_state = build_and_save_state(len(round_schedule), True)
 
         finished_epoch_ms = int(final_state.get("updated_epoch_ms") or int(time.time() * 1000))
         history_entry = {
@@ -2881,7 +3119,7 @@ def run_single_tournament(
             "carlsen_version_before": carlsen_ver,
             "carlsen_version_after": bump_res["new_version"] if bump_res else carlsen_ver,
             "version_bump": bump_res,
-            "games_played": len(schedule),
+            "games_played": games_completed_count,
             "movetime_ms": movetime_ms,
             "standings": final_state["standings"],
             "training_status": final_state.get("training_status"),
@@ -2898,17 +3136,19 @@ def run_single_tournament(
             relay.push_archive(final_state, summary)
         return summary
     except BaseException as exc:
+        abort_event.set()
         stop_reason = _clean_no_dashes(f"Runner stopped: {type(exc).__name__}: {exc}").strip()
         try:
-            for g in state_games.values():
-                if g.get("status") == "live":
-                    g["status"] = "aborted"
-                    g["thinking"] = None
-                    if not g.get("termination"):
-                        g["termination"] = stop_reason
-            for r in rounds:
-                if r.get("status") == "live":
-                    r["status"] = "aborted"
+            with state_lock:
+                for g in state_games.values():
+                    if g.get("status") in ("live", "pending"):
+                        g["status"] = "aborted"
+                        g["thinking"] = None
+                        if not g.get("termination"):
+                            g["termination"] = stop_reason
+                for r in rounds:
+                    if r.get("status") == "live":
+                        r["status"] = "aborted"
             build_and_save_state(current_round_num, True, abandoned=True, stop_reason=stop_reason)
             print(f"[runner] Saved and pushed stopped tournament state: {stop_reason}", flush=True)
         except Exception as save_exc:
@@ -3056,6 +3296,12 @@ def main(argv: list[str] | None = None) -> int:
         default=True,
         help="Import additional Carlsen games via fetch_carlsen_corpus.py --resume-lichess before Colab training",
     )
+    parser.add_argument(
+        "--parallel-games",
+        type=int,
+        default=0,
+        help="Max concurrent boards per round (0 = auto all disjoint boards in round; 1 = sequential)",
+    )
     args = parser.parse_args(argv)
 
     if args.include_sf_d2:
@@ -3133,6 +3379,7 @@ def main(argv: list[str] | None = None) -> int:
                 colab_gpu_type=args.colab_gpu_type,
                 colab_epochs=args.colab_epochs,
                 colab_fetch_more_carlsen=args.colab_fetch_more_carlsen,
+                parallel_games=args.parallel_games,
             )
             if last_summary.get("abandoned") and last_summary.get("exit_code") == QUEEN_DISCONNECT_EXIT_CODE:
                 print(
