@@ -16,25 +16,27 @@ Completely separate from `uci_natural_theory` with **zero textbook priors** (no 
   - Iterative-deepening PVS alpha-beta, aspiration windows, transposition table, quiescence with SEE, MVV-LVA, killers, history, LMR, null-move pruning, and Bracket C equal-move root tie-breaker.
   - Zero LLM, zero Stockfish, zero Leela, zero opening book, zero tablebase, zero fallback moves, `<500ms` `uci`/`isready`.
   - Emits `info string carlsen <VERSION> ...`, `info string THINKING_B64 ...`, `info string COMMENT ...`, and atomically flushes live `ThinkingFile` snapshots after each completed iterative-deepening depth `>= 2` for `marvijo.com/ai-chess`.
-- **PyTorch Trainer (`torch_trainer.py`):**
-  - `--pretrain-carlsen`: Pre-trains linear weights, residual MLP, and Bracket C tie-breakers stratified across all 5 completed Carlsen career batches (`batch_01_childhood`, `batch_02_rising_gm`, `batch_03_lichess`, `batch_04_peak_wcc_otb`, `batch_05_modern_otb`: 10,125 games, 362,827 MultiPV=3 positions).
-  - `--train`: Incremental online self-improvement on `replay_buffer.jsonl` after every played game using `AdamW`, gradient clipping, Texel sigmoid BCE+MSE loss, TD(lambda) `SmoothL1Loss`, and L2 Carlsen-prior anchor.
+- **PyTorch GPU Trainer (`torch_trainer.py` + `tools/train_chess_colab.py`):**
+  - Refuses local laptop CPU training by default (`cpu_training_disabled_use_colab_gpu`; pass `--allow-cpu` only for explicit dry-runs).
+  - `--joint-train`: Trains on Google Colab Pro+ CUDA GPU (`L4 GPU` with `T4 GPU` fallback) across all imported Carlsen games (`out/carlsen-mind/corpus/carlsen_all.jsonl`, expanded via `fetch_carlsen_corpus.py --resume-lichess`) plus all played tournament games in `replay_buffer.jsonl` (no 200-game cap so `games_trained` increases monotonically).
+  - Keeps and promotes updated `weights.json` / `weights.pt` ONLY when Colab GPU achieves strictly lower loss than the incoming baseline weights with equal or greater game counts.
 - **Tracked Training State & Version Bumping (`bump_version.py`):**
-  - `training_state.json` (compact live/latest snapshot with standings, Stockfish depth `ladder`, `tournaments_history`, `tournament_wins`, compact games with `moves_san`, and per-game PyTorch progression) and `training_history.jsonl` (append-only per-cycle ledger) live in tracked repo files so training can be understood and reconstructed without gitignored `out/` files.
+  - `training_state.json` (compact live/latest snapshot with standings, Stockfish depth `ladder`, `tournaments_history`, `tournament_wins`, compact games with `moves_san`, and per-game / Colab GPU progression) and `training_history.jsonl` (append-only per-cycle ledger) live in tracked repo files so training can be understood and reconstructed without gitignored `out/` files.
   - `bump_version.py` increments `VERSION`, appends to `weights.json` `wisdom_changelog`, updates `CARLSEN_PRINCIPLES.md` header and tracked training version metadata, and optionally commits/pushes ONLY `engines/uci-carlsen-mind/{VERSION,weights.json,CARLSEN_PRINCIPLES.md,principles_stats.json,training_log.jsonl,training_state.json,training_history.jsonl}` (plus `engines/uci-natural-theory/{weights.json,training_log.jsonl}` when Natural Theory trained in the cycle).
 
 ## Usage
 
 ```powershell
-# Pre-train from mined Carlsen corpus
-python engines/uci-carlsen-mind/torch_trainer.py --pretrain-carlsen
+# Train both uci_carlsen_mind and uci_natural_theory on Google Colab Pro+ GPU
+# (imports fresh Carlsen games and promotes live weights only if loss improves)
+python tools/train_chess_colab.py --fetch-more-carlsen --gpu-type "L4 GPU"
 
 # Run UCI engine
 engines\uci-carlsen-mind\uci-carlsen-mind.cmd
 
-# Run continuous self-improving tournament (local safe mode)
+# Run continuous self-improving tournament (zero laptop training; Colab Pro+ GPU at cycle end)
 python tools/run_carlsen_mind_forever.py --max-tournaments 1 --games-per-pair 2 --movetime-ms 250 --no-relay
 
 # Bump version after wisdom improves
-python engines/uci-carlsen-mind/bump_version.py --bump minor --reason "PyTorch pretrain + calibration"
+python engines/uci-carlsen-mind/bump_version.py --bump minor --reason "Colab GPU training + calibration"
 ```

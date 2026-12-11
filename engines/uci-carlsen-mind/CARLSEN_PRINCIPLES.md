@@ -1,6 +1,6 @@
 # Carlsen Mind Batch Report: merged_5_eras_100pct_career
 
-> Engine Version: `v0.14` | Updated: `2026-12-10T22:52:23Z` | Last Bump: Cycle 1 calibration: 4.0/6 pts, cumulative PyTorch loss delta -0.000237 (last 0.547006 -> 0.546987)
+> Engine Version: `v0.15` | Updated: `2026-12-11T00:04:28Z` | Last Bump: Colab Pro+ NVIDIA L4 GPU joint training: 10351 imported Carlsen + 75 played games (106984 positions), replay loss 0.553399 -> 0.549241, joint loss 0.662907 -> 0.657326; theory loss 0.388937 -> 0.385979 (73 played games)
 
 ## Summary
 - Games analyzed: 10125 (Wins: 5918, Draws: 2497, Losses: 1710, Win rate: 58.4%)
