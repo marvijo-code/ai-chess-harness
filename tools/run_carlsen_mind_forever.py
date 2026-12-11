@@ -350,7 +350,11 @@ def load_ladder(
                     continue
                 norm = _normalize_ladder_entry(v, default_d, sg)
                 existing = ladder["players"].get(canon)
-                if existing is None or norm["depth"] > existing["depth"]:
+                if existing is None or (norm["depth"], norm["score"], norm["games"]) > (
+                    existing["depth"],
+                    existing["score"],
+                    existing["games"],
+                ):
                     ladder["players"][canon] = norm
     if reconstructed and ladder["players"]:
         save_ladder(path, ladder)
@@ -373,12 +377,12 @@ def ensure_ladder_entry(ladder: dict[str, Any], challenger_name: str, default_de
 
 
 def prepare_ladder_game(ladder: dict[str, Any], challenger_name: str, default_depth: int) -> dict[str, Any]:
-    """Return challenger's ladder entry, resetting a finished or unwinnable series before play."""
+    """Return challenger's ladder entry, carrying unbeaten scores across tournaments.
+
+    Only resets if a legacy entry still has a recorded loss against Stockfish at this depth.
+    """
     entry = ensure_ladder_entry(ladder, challenger_name, default_depth)
-    sg = max(1, int(entry.get("series_games") or ladder.get("series_games") or LADDER_SERIES_GAMES))
-    games = int(entry.get("games") or 0)
-    score = float(entry.get("score") or 0.0)
-    if games >= sg or (score + (sg - games) <= sg / 2.0):
+    if int(entry.get("losses") or 0) > 0:
         entry["score"] = 0.0
         entry["games"] = 0
         entry["wins"] = 0
@@ -396,20 +400,27 @@ def record_ladder_game(
     tournament_id: str,
     game_id: str,
 ) -> tuple[dict[str, Any], bool]:
-    """Update challenger's 3-game series vs Stockfish 19 and promote depth immediately on >50%."""
+    """Update challenger's unbeaten Stockfish 19 depth score; a loss resets to 0, >50% promotes."""
     entry = ensure_ladder_entry(ladder, challenger_name, default_depth)
     sg = max(1, int(entry.get("series_games") or ladder.get("series_games") or LADDER_SERIES_GAMES))
     pts = float(challenger_points)
+    if pts <= 0.0:
+        # Stockfish beat the challenger: reset the score count for this depth.
+        entry["score"] = 0.0
+        entry["games"] = 0
+        entry["wins"] = 0
+        entry["draws"] = 0
+        entry["losses"] = 0
+        entry["streak"] = 0
+        return entry, False
+
     entry["score"] = round(float(entry.get("score") or 0.0) + pts, 2)
     entry["games"] = int(entry.get("games") or 0) + 1
     if pts >= 1.0:
         entry["wins"] = int(entry.get("wins") or 0) + 1
         entry["streak"] = int(entry.get("streak") or 0) + 1
-    elif pts >= 0.5:
-        entry["draws"] = int(entry.get("draws") or 0) + 1
     else:
-        entry["losses"] = int(entry.get("losses") or 0) + 1
-        entry["streak"] = 0
+        entry["draws"] = int(entry.get("draws") or 0) + 1
 
     promoted = False
     if entry["score"] > sg / 2.0:
