@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -42,6 +43,26 @@ DEFAULT_WEIGHTS_PATH = ENGINE_DIR / "weights.json"
 DEFAULT_PT_PATH = ENGINE_DIR / "weights.pt"
 DEFAULT_REPLAY_PATH = ENGINE_DIR / "replay_buffer.jsonl"
 DEFAULT_LOG_PATH = ENGINE_DIR / "training_log.jsonl"
+
+CPU_DISABLED_REASON = "cpu_training_disabled_use_colab_gpu"
+
+
+def _resolve_device(allow_cpu: bool = False) -> tuple[torch.device | None, str]:
+    """Return CUDA GPU device when available; refuse CPU unless allow_cpu=True."""
+    if torch.cuda.is_available():
+        try:
+            gpu_name = str(torch.cuda.get_device_name(0))
+        except Exception:
+            gpu_name = "cuda:0"
+        return torch.device("cuda"), gpu_name
+    if allow_cpu:
+        return torch.device("cpu"), "cpu"
+    return None, ""
+
+
+def _sigmoid_scalar(x: float) -> float:
+    x = max(-30.0, min(30.0, x))
+    return 1.0 / (1.0 + math.exp(-x))
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -105,7 +126,7 @@ class NaturalTheoryNet(nn.Module):
         return linear_cp + residual_cp
 
 
-def load_replay_games(replay_path: Path, max_games: int = 200) -> list[dict[str, Any]]:
+def load_replay_games(replay_path: Path, max_games: int = 0) -> list[dict[str, Any]]:
     if not replay_path.exists():
         return []
     games: list[dict[str, Any]] = []
@@ -171,7 +192,7 @@ def build_training_tensors(
                 eg = mg
             cp = float(pos.get("search_cp_white", 0.0))
             cp_clamped = max(-2000.0, min(2000.0, cp))
-            v_s = float(torch.sigmoid(torch.tensor(cp_clamped / texel_k)).item())
+            v_s = _sigmoid_scalar(cp_clamped / texel_k)
             search_probs.append(v_s)
             valid_positions.append({"mg": mg, "eg": eg, "phase": float(pos.get("phase", 0.0))})
 
@@ -262,21 +283,38 @@ def train_weights(
     pt_path: Path = DEFAULT_PT_PATH,
     replay_path: Path = DEFAULT_REPLAY_PATH,
     log_path: Path = DEFAULT_LOG_PATH,
-    epochs: int = 20,
+    epochs: int = 400,
     lr_linear: float = 0.9,
     lr_mlp: float = 0.015,
-    anchor_coeff: float = 0.08,
-    max_games: int = 200,
+    anchor_coeff: float = 0.05,
+    max_games: int = 0,
+    allow_cpu: bool = False,
+    require_improvement: bool = True,
 ) -> dict[str, Any]:
-    """Run one PyTorch self-improvement update pass and atomically save weights.json."""
+    """Run one PyTorch GPU self-improvement pass and atomically save weights.json if improved."""
     cur = load_weights(weights_path)
+    device, gpu_name = _resolve_device(allow_cpu=allow_cpu)
+    if device is None:
+        return {
+            "trained": False,
+            "kept": False,
+            "reason": CPU_DISABLED_REASON,
+            "device": "cpu",
+            "gpu_name": "",
+            "version": cur["version"],
+        }
+
+    prev_games_trained = int(cur.get("games_trained", 0))
     games = load_replay_games(replay_path, max_games=max_games)
     if not games:
         if not weights_path.exists():
             _atomic_write_text(weights_path, json.dumps(cur, indent=2))
         return {
             "trained": False,
+            "kept": False,
             "reason": "no_replay_games",
+            "device": str(device),
+            "gpu_name": gpu_name,
             "games_in_buffer": 0,
             "version": cur["version"],
         }
@@ -307,26 +345,51 @@ def train_weights(
     if mg_t.shape[0] == 0:
         return {
             "trained": False,
+            "kept": False,
             "reason": "no_valid_positions",
+            "device": str(device),
+            "gpu_name": gpu_name,
             "games_in_buffer": len(games),
             "version": cur["version"],
         }
 
+    model = model.to(device)
+    mg_t = mg_t.to(device)
+    eg_t = eg_t.to(device)
+    phase_t = phase_t.to(device)
+    outcome_t = outcome_t.to(device)
+    td_t = td_t.to(device)
+
     huber = nn.SmoothL1Loss(beta=0.05)
     with torch.no_grad():
-        loss_before_t, parts_before = _compute_loss(
+        _, parts_before = _compute_loss(
             model, mg_t, eg_t, phase_t, outcome_t, td_t, huber, anchor_coeff
         )
 
+    best_loss = float(parts_before["total"])
+    best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+
+    # Un-saturate a collapsed MLP branch while keeping linear weights intact
+    with torch.no_grad():
+        b2_abs = abs(float(model.mlp_fc2.bias.view(-1)[0].item()))
+        w1_max = float(model.mlp_fc1.weight.abs().max().item())
+        if b2_abs > 3.5 or w1_max < 0.005:
+            nn.init.normal_(model.mlp_fc1.weight, mean=0.0, std=0.08)
+            nn.init.zeros_(model.mlp_fc1.bias)
+            nn.init.normal_(model.mlp_fc2.weight, mean=0.0, std=0.05)
+            nn.init.zeros_(model.mlp_fc2.bias)
+
+    total_epochs = max(1, epochs)
     optimizer = torch.optim.AdamW(
         [
             {"params": [model.mg_weights, model.eg_weights], "lr": lr_linear, "weight_decay": 0.0},
             {"params": list(model.mlp_fc1.parameters()) + list(model.mlp_fc2.parameters()), "lr": lr_mlp, "weight_decay": 1e-4},
         ]
     )
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=total_epochs, eta_min=1e-4)
 
     steps_run = 0
-    for _ in range(max(1, epochs)):
+    for _ in range(total_epochs):
         optimizer.zero_grad()
         loss_t, _ = _compute_loss(
             model, mg_t, eg_t, phase_t, outcome_t, td_t, huber, anchor_coeff
@@ -335,15 +398,49 @@ def train_weights(
         nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
         optimizer.step()
         _clamp_weights(model)
+        scheduler.step()
         steps_run += 1
+        with torch.no_grad():
+            cur_loss_t, _ = _compute_loss(
+                model, mg_t, eg_t, phase_t, outcome_t, td_t, huber, anchor_coeff
+            )
+            cur_val = float(cur_loss_t.item())
+            if cur_val < best_loss:
+                best_loss = cur_val
+                best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
+    model.load_state_dict({k: v.to(device) for k, v in best_state.items()})
     with torch.no_grad():
-        loss_after_t, parts_after = _compute_loss(
+        _, parts_after = _compute_loss(
             model, mg_t, eg_t, phase_t, outcome_t, td_t, huber, anchor_coeff
         )
 
-    new_mg = [round(float(x), 4) for x in model.mg_weights.detach().tolist()]
-    new_eg = [round(float(x), 4) for x in model.eg_weights.detach().tolist()]
+    total_games = len(games)
+    improved = parts_after["total"] < parts_before["total"]
+    games_ok = total_games >= prev_games_trained
+    kept = (improved and games_ok) if require_improvement else True
+
+    if not kept:
+        reject_reason = "games_count_decreased" if not games_ok else "loss_not_improved"
+        return {
+            "trained": True,
+            "kept": False,
+            "reason": reject_reason,
+            "device": str(device),
+            "gpu_name": gpu_name,
+            "version": int(cur.get("version", 1)),
+            "games_trained": total_games,
+            "prev_games_trained": prev_games_trained,
+            "positions": int(mg_t.shape[0]),
+            "epochs": steps_run,
+            "loss_before": round(parts_before["total"], 6),
+            "loss_after": round(parts_after["total"], 6),
+            "loss_delta": round(parts_after["total"] - parts_before["total"], 6),
+        }
+
+    model_cpu = model.to("cpu")
+    new_mg = [round(float(x), 4) for x in model_cpu.mg_weights.detach().tolist()]
+    new_eg = [round(float(x), 4) for x in model_cpu.eg_weights.detach().tolist()]
 
     deltas: list[dict[str, Any]] = []
     for i, name in enumerate(FEATURE_NAMES):
@@ -355,7 +452,6 @@ def train_weights(
     deltas.sort(key=lambda d: d["max_abs"], reverse=True)
 
     new_version = int(cur.get("version", 1)) + 1
-    total_games = len(games)
     total_steps = int(cur.get("train_steps", 0)) + steps_run
 
     updated_payload = {
@@ -364,6 +460,8 @@ def train_weights(
         "train_steps": total_steps,
         "positions_trained": int(mg_t.shape[0]),
         "texel_k": texel_k,
+        "device": str(device),
+        "gpu_name": gpu_name,
         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "feature_names": list(FEATURE_NAMES),
         "mg_weights": {name: new_mg[i] for i, name in enumerate(FEATURE_NAMES)},
@@ -372,10 +470,10 @@ def train_weights(
             "enabled": True,
             "hidden": hidden,
             "scale_cp": scale_cp,
-            "w1": [[round(float(v), 6) for v in row] for row in model.mlp_fc1.weight.detach().tolist()],
-            "b1": [round(float(v), 6) for v in model.mlp_fc1.bias.detach().tolist()],
-            "w2": [round(float(v), 6) for v in model.mlp_fc2.weight.detach().view(-1).tolist()],
-            "b2": round(float(model.mlp_fc2.bias.detach().view(-1)[0].item()), 6),
+            "w1": [[round(float(v), 6) for v in row] for row in model_cpu.mlp_fc1.weight.detach().tolist()],
+            "b1": [round(float(v), 6) for v in model_cpu.mlp_fc1.bias.detach().tolist()],
+            "w2": [round(float(v), 6) for v in model_cpu.mlp_fc2.weight.detach().view(-1).tolist()],
+            "b2": round(float(model_cpu.mlp_fc2.bias.detach().view(-1)[0].item()), 6),
         },
         "loss_before": round(parts_before["total"], 6),
         "loss_after": round(parts_after["total"], 6),
@@ -389,7 +487,9 @@ def train_weights(
     torch.save(
         {
             "version": new_version,
-            "model_state_dict": model.state_dict(),
+            "device": str(device),
+            "gpu_name": gpu_name,
+            "model_state_dict": model_cpu.state_dict(),
             "games_trained": total_games,
             "train_steps": total_steps,
             "loss_before": parts_before["total"],
@@ -401,6 +501,9 @@ def train_weights(
     log_entry = {
         "timestamp": updated_payload["updated_at"],
         "version": new_version,
+        "device": str(device),
+        "gpu_name": gpu_name,
+        "kept": True,
         "games_trained": total_games,
         "positions": int(mg_t.shape[0]),
         "epochs": steps_run,
@@ -415,9 +518,14 @@ def train_weights(
 
     return {
         "trained": True,
+        "kept": True,
+        "device": str(device),
+        "gpu_name": gpu_name,
         "version": new_version,
         "games_trained": total_games,
+        "prev_games_trained": prev_games_trained,
         "positions": int(mg_t.shape[0]),
+        "epochs": steps_run,
         "loss_before": updated_payload["loss_before"],
         "loss_after": updated_payload["loss_after"],
         "loss_delta": log_entry["loss_delta"],
@@ -426,18 +534,24 @@ def train_weights(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="PyTorch trainer for uci_natural_theory")
-    parser.add_argument("--train", action="store_true", help="Run weight optimization pass")
+    parser = argparse.ArgumentParser(description="PyTorch GPU trainer for uci_natural_theory")
+    parser.add_argument("--train", action="store_true", help="Run weight optimization pass on CUDA GPU")
     parser.add_argument("--init-weights", action="store_true", help="Write default weights.json if missing")
     parser.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS_PATH)
     parser.add_argument("--pt", type=Path, default=DEFAULT_PT_PATH)
     parser.add_argument("--replay", type=Path, default=DEFAULT_REPLAY_PATH)
     parser.add_argument("--log", type=Path, default=DEFAULT_LOG_PATH)
-    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--epochs", type=int, default=400)
     parser.add_argument("--lr-linear", type=float, default=0.9)
     parser.add_argument("--lr-mlp", type=float, default=0.015)
-    parser.add_argument("--anchor", type=float, default=0.08)
-    parser.add_argument("--max-games", type=int, default=200)
+    parser.add_argument("--anchor", type=float, default=0.05)
+    parser.add_argument("--max-games", type=int, default=0, help="Max replay games (0 = all played games)")
+    parser.add_argument(
+        "--allow-cpu",
+        action="store_true",
+        help="Explicitly allow CPU fallback (disabled by default so training runs on Colab GPU)",
+    )
+    parser.add_argument("--no-require-improvement", action="store_true", help="Write weights even if loss did not drop")
     args = parser.parse_args(argv)
 
     if args.init_weights and not args.weights.exists():
@@ -454,8 +568,12 @@ def main(argv: list[str] | None = None) -> int:
             lr_mlp=args.lr_mlp,
             anchor_coeff=args.anchor,
             max_games=args.max_games,
+            allow_cpu=args.allow_cpu,
+            require_improvement=not args.no_require_improvement,
         )
         print(json.dumps(result))
+        if result.get("reason") == CPU_DISABLED_REASON:
+            return 2
     return 0
 
 

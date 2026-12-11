@@ -214,6 +214,7 @@ def run_tournament(
     max_plies: int | None = None,
     relay_ingest: str = "",
     relay_token: str | None = None,
+    train_backend: str = "colab",
 ) -> dict[str, Any]:
     cfg = json.loads(config_path.read_text(encoding="utf-8"))
     players_spec: list[dict[str, Any]] = list(cfg["players"])
@@ -419,12 +420,12 @@ def run_tournament(
                 elos[white_name], elos[black_name], w_pts, k=elo_k
             )
 
-            # Record result & self-improve uci_natural_theory after every game it played
+            # Record played game traces for uci_natural_theory (never train on laptop CPU)
             theory_played = ("uci_natural_theory" in (white_name, black_name))
             if theory_played:
                 outcome_tok = "white" if result == "1-0" else ("black" if result == "0-1" else "draw")
                 clients["uci_natural_theory"].record_result(outcome_tok)
-                if train_each:
+                if train_each and train_backend == "local":
                     tr = train_weights(
                         weights_path=weights_path,
                         pt_path=pt_path,
@@ -444,11 +445,28 @@ def run_tournament(
                         flush=True,
                     )
                 else:
-                    print(f"[game {game_num}/{len(schedule)}] {white_name} vs {black_name}: {result} ({board.ply()} plies)", flush=True)
+                    print(
+                        f"[game {game_num}/{len(schedule)}] {white_name} vs {black_name}: {result} ({board.ply()} plies) | "
+                        f"theory trace queued for Colab GPU",
+                        flush=True,
+                    )
             else:
                 print(f"[game {game_num}/{len(schedule)}] {white_name} vs {black_name}: {result} ({board.ply()} plies)", flush=True)
 
             build_and_save_state(game_num, game_num == len(schedule))
+
+        if train_each and train_backend == "colab":
+            try:
+                from train_chess_colab import run_colab_training_cycle
+
+                colab_res = run_colab_training_cycle(
+                    targets=["theory"],
+                    auto_push=False,
+                    tracked_state_path=None,
+                )
+                training_progression.append({"game_num": len(schedule), "match": "Colab Pro+ GPU", **colab_res})
+            except Exception as exc:
+                training_progression.append({"game_num": len(schedule), "match": "Colab Pro+ GPU", "ok": False, "error": str(exc)})
 
         final_state = build_and_save_state(len(schedule), True)
         summary = {
@@ -476,6 +494,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-plies", type=int, default=None)
     parser.add_argument("--relay-ingest", type=str, default="")
     parser.add_argument("--relay-token-file", type=Path, default=None)
+    parser.add_argument(
+        "--train-backend",
+        choices=["colab", "none", "local"],
+        default="colab",
+        help="Where PyTorch training runs (default: colab Pro+ GPU; never laptop CPU)",
+    )
     args = parser.parse_args(argv)
 
     token = None
@@ -490,6 +514,7 @@ def main(argv: list[str] | None = None) -> int:
         max_plies=args.max_plies,
         relay_ingest=args.relay_ingest,
         relay_token=token,
+        train_backend=args.train_backend,
     )
     print(json.dumps(summary, indent=2))
     return 0

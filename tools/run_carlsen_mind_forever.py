@@ -1909,6 +1909,11 @@ def run_single_tournament(
     base_time_ms: int = DEFAULT_BASE_TIME_MS,
     queen_base_time_ms: int = DEFAULT_QUEEN_BASE_TIME_MS,
     queen_inc_ms: int = DEFAULT_QUEEN_INC_MS,
+    train_backend: str = "colab",
+    colab_train_every_cycles: int = 1,
+    colab_gpu_type: str = "L4 GPU",
+    colab_epochs: int = 450,
+    colab_fetch_more_carlsen: bool = True,
 ) -> dict[str, Any]:
     carlsen_ver = read_carlsen_version()
     resolved_queen_name = resolve_queen_display_name(queen_name, queen_endpoint_file)
@@ -2615,44 +2620,49 @@ def run_single_tournament(
                     )
                     log_notes.append(f"ladder SF depth {step['from']}->{step['to']}")
 
-            # Self-improve uci_carlsen_mind after every game it played
+            # Record played game traces for both self-improving engines (never train on laptop CPU)
             if carlsen_player_name and carlsen_player_name in (white_name, black_name):
                 clients[carlsen_player_name].record_result(outcome_tok)
-                tr_c = carlsen_trainer.train_weights(
-                    weights_path=CARLSEN_DIR / "weights.json",
-                    pt_path=CARLSEN_DIR / "weights.pt",
-                    replay_path=CARLSEN_DIR / "replay_buffer.jsonl",
-                    log_path=CARLSEN_DIR / "training_log.jsonl",
-                    stats_path=CARLSEN_DIR / "principles_stats.json",
-                    epochs=20,
-                )
-                carlsen_training_prog.append({
-                    "game_num": game_num,
-                    "match": f"{white_name} vs {black_name}",
-                    "result": result,
-                    **tr_c,
-                })
-                if tr_c.get("trained"):
-                    log_notes.append(f"carlsen loss {tr_c['loss_before']}->{tr_c['loss_after']}")
+                if train_backend == "local":
+                    tr_c = carlsen_trainer.train_weights(
+                        weights_path=CARLSEN_DIR / "weights.json",
+                        pt_path=CARLSEN_DIR / "weights.pt",
+                        replay_path=CARLSEN_DIR / "replay_buffer.jsonl",
+                        log_path=CARLSEN_DIR / "training_log.jsonl",
+                        stats_path=CARLSEN_DIR / "principles_stats.json",
+                        epochs=20,
+                    )
+                    carlsen_training_prog.append({
+                        "game_num": game_num,
+                        "match": f"{white_name} vs {black_name}",
+                        "result": result,
+                        **tr_c,
+                    })
+                    if tr_c.get("trained") and tr_c.get("kept", True):
+                        log_notes.append(f"carlsen loss {tr_c['loss_before']}->{tr_c['loss_after']}")
+                else:
+                    log_notes.append("carlsen trace queued for Colab GPU")
 
-            # Self-improve uci_natural_theory after every game it played
             if theory_player_name and theory_player_name in (white_name, black_name):
                 clients[theory_player_name].record_result(outcome_tok)
-                tr_t = theory_trainer.train_weights(
-                    weights_path=THEORY_DIR / "weights.json",
-                    pt_path=THEORY_DIR / "weights.pt",
-                    replay_path=THEORY_DIR / "replay_buffer.jsonl",
-                    log_path=THEORY_DIR / "training_log.jsonl",
-                    epochs=20,
-                )
-                theory_training_prog.append({
-                    "game_num": game_num,
-                    "match": f"{white_name} vs {black_name}",
-                    "result": result,
-                    **tr_t,
-                })
-                if tr_t.get("trained"):
-                    log_notes.append(f"theory loss {tr_t['loss_before']}->{tr_t['loss_after']}")
+                if train_backend == "local":
+                    tr_t = theory_trainer.train_weights(
+                        weights_path=THEORY_DIR / "weights.json",
+                        pt_path=THEORY_DIR / "weights.pt",
+                        replay_path=THEORY_DIR / "replay_buffer.jsonl",
+                        log_path=THEORY_DIR / "training_log.jsonl",
+                        epochs=20,
+                    )
+                    theory_training_prog.append({
+                        "game_num": game_num,
+                        "match": f"{white_name} vs {black_name}",
+                        "result": result,
+                        **tr_t,
+                    })
+                    if tr_t.get("trained") and tr_t.get("kept", True):
+                        log_notes.append(f"theory loss {tr_t['loss_before']}->{tr_t['loss_after']}")
+                else:
+                    log_notes.append("theory trace queued for Colab GPU")
 
             note_str = (" | " + "; ".join(log_notes)) if log_notes else ""
             print(
@@ -2676,6 +2686,79 @@ def run_single_tournament(
                         theory_training_prog=theory_training_prog,
                     ),
                 )
+
+        # Offload cycle weight training to Google Colab Pro+ GPU (keep updates ONLY if loss drops with >= games)
+        colab_report: dict[str, Any] | None = None
+        if train_backend == "colab" and (cycle_idx % max(1, int(colab_train_every_cycles)) == 0):
+            colab_targets: list[str] = []
+            if carlsen_player_name:
+                colab_targets.append("carlsen")
+            if theory_player_name:
+                colab_targets.append("theory")
+            if colab_targets:
+                try:
+                    colab_mod = _load_isolated_module(
+                        "train_chess_colab",
+                        REPO_ROOT / "tools" / "train_chess_colab.py",
+                    )
+                    colab_report = colab_mod.run_colab_training_cycle(
+                        carlsen_dir=CARLSEN_DIR,
+                        theory_dir=THEORY_DIR,
+                        targets=colab_targets,
+                        gpu_type=colab_gpu_type,
+                        epochs=colab_epochs,
+                        fetch_more_carlsen=colab_fetch_more_carlsen,
+                        auto_push=False,
+                        tracked_state_path=None,
+                    )
+                    c_promo = colab_report.get("carlsen") if isinstance(colab_report, dict) else None
+                    t_promo = colab_report.get("theory") if isinstance(colab_report, dict) else None
+                    if isinstance(c_promo, dict):
+                        carlsen_training_prog.append({
+                            "game_num": len(schedule),
+                            "match": f"Colab Pro+ {colab_report.get('gpu_name', 'GPU')} cycle {cycle_idx}",
+                            "result": "promoted" if c_promo.get("promoted") else "kept_previous",
+                            "trained": bool(c_promo.get("promoted")),
+                            "kept": bool(c_promo.get("promoted")),
+                            **c_promo,
+                        })
+                        if c_promo.get("promoted"):
+                            print(
+                                f"[colab] Promoted uci_carlsen_mind ({colab_report.get('gpu_name')}): "
+                                f"replay {c_promo['loss_before']}->{c_promo['loss_after']}, "
+                                f"joint {c_promo['joint_loss_before']}->{c_promo['joint_loss_after']} "
+                                f"({c_promo['pretrain_games']} Carlsen + {c_promo['games_trained']} played games)",
+                                flush=True,
+                            )
+                        else:
+                            print(
+                                f"[colab] Kept previous uci_carlsen_mind weights ({c_promo.get('reason', 'not_promoted')})",
+                                flush=True,
+                            )
+                    if isinstance(t_promo, dict):
+                        theory_training_prog.append({
+                            "game_num": len(schedule),
+                            "match": f"Colab Pro+ {colab_report.get('gpu_name', 'GPU')} cycle {cycle_idx}",
+                            "result": "promoted" if t_promo.get("promoted") else "kept_previous",
+                            "trained": bool(t_promo.get("promoted")),
+                            "kept": bool(t_promo.get("promoted")),
+                            **t_promo,
+                        })
+                        if t_promo.get("promoted"):
+                            print(
+                                f"[colab] Promoted uci_natural_theory ({colab_report.get('gpu_name')}): "
+                                f"loss {t_promo['loss_before']}->{t_promo['loss_after']} "
+                                f"({t_promo['games_trained']} played games)",
+                                flush=True,
+                            )
+                        else:
+                            print(
+                                f"[colab] Kept previous uci_natural_theory weights ({t_promo.get('reason', 'not_promoted')})",
+                                flush=True,
+                            )
+                except Exception as exc:
+                    colab_report = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                    print(f"[colab] GPU training warning (live weights kept): {colab_report['error']}", flush=True)
 
         final_state = build_and_save_state(len(schedule), True)
 
@@ -2703,6 +2786,8 @@ def run_single_tournament(
             carlsen_training_prog=carlsen_training_prog,
             theory_training_prog=theory_training_prog,
         )
+        if colab_report is not None:
+            final_tracked_snapshot["colab_training"] = colab_report
         if tracked_state_path is not None:
             save_tracked_training_state(tracked_state_path, final_tracked_snapshot)
         if tracked_history_path is not None:
@@ -2726,13 +2811,14 @@ def run_single_tournament(
                     "games": final_tracked_snapshot["games"],
                     "carlsen_training_progression": carlsen_training_prog,
                     "theory_training_progression": theory_training_prog,
+                    "colab_training": colab_report,
                 },
             )
 
         # Evaluate whether Carlsen Mind wisdom improved and bump VERSION (never crash live runner)
         bump_res: dict[str, Any] | None = None
         if carlsen_training_prog:
-            trained_entries = [e for e in carlsen_training_prog if e.get("trained")]
+            trained_entries = [e for e in carlsen_training_prog if e.get("trained") and e.get("kept", True)]
             if trained_entries:
                 cum_delta = round(sum(float(e.get("loss_delta", 0.0)) for e in trained_entries), 6)
                 last_before = trained_entries[-1].get("loss_before")
@@ -2743,15 +2829,19 @@ def run_single_tournament(
                 improved = (
                     cum_delta < -1e-4
                     or (last_before is not None and last_after is not None and float(last_after) < float(last_before))
-                    or (c_played > 0 and c_pts >= c_played * 0.5)
                 )
                 if improved:
+                    gpu_label = (
+                        f"Colab {colab_report.get('gpu_name', 'GPU')} "
+                        if isinstance(colab_report, dict) and colab_report.get("gpu_name")
+                        else ""
+                    )
                     reason = (
-                        f"Cycle {cycle_idx} calibration: {c_pts:.1f}/{c_played} pts, "
-                        f"cumulative PyTorch loss delta {cum_delta:+.6f} (last {last_before} -> {last_after})"
+                        f"Cycle {cycle_idx} {gpu_label}calibration: {c_pts:.1f}/{c_played} pts, "
+                        f"loss {last_before} -> {last_after} (delta {cum_delta:+.6f})"
                     )
                     extra_commit_files: list[Path] = []
-                    if theory_training_prog:
+                    if any(e.get("trained") and e.get("kept", True) for e in theory_training_prog):
                         extra_commit_files.extend([
                             THEORY_DIR / "weights.json",
                             THEORY_DIR / "training_log.jsonl",
@@ -2946,6 +3036,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--active-grace-seconds", type=float, default=300.0)
     parser.add_argument("--take-live", action="store_true", help="Override --respect-active-tournament")
     parser.add_argument("--auto-push-version", action="store_true", help="Git commit+push version bumps")
+    parser.add_argument(
+        "--train-backend",
+        choices=["colab", "none", "local"],
+        default="colab",
+        help="Where PyTorch weight training runs (default: colab Pro+ GPU; never laptop CPU)",
+    )
+    parser.add_argument(
+        "--colab-train-every-cycles",
+        type=int,
+        default=1,
+        help="Dispatch Colab Pro+ GPU training every N tournament cycles (default: 1)",
+    )
+    parser.add_argument("--colab-gpu-type", type=str, default="L4 GPU")
+    parser.add_argument("--colab-epochs", type=int, default=450)
+    parser.add_argument(
+        "--colab-fetch-more-carlsen",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Import additional Carlsen games via fetch_carlsen_corpus.py --resume-lichess before Colab training",
+    )
     args = parser.parse_args(argv)
 
     if args.include_sf_d2:
@@ -3018,6 +3128,11 @@ def main(argv: list[str] | None = None) -> int:
                 base_time_ms=args.base_time_ms,
                 queen_base_time_ms=args.queen_base_time_ms,
                 queen_inc_ms=args.queen_inc_ms,
+                train_backend=args.train_backend,
+                colab_train_every_cycles=args.colab_train_every_cycles,
+                colab_gpu_type=args.colab_gpu_type,
+                colab_epochs=args.colab_epochs,
+                colab_fetch_more_carlsen=args.colab_fetch_more_carlsen,
             )
             if last_summary.get("abandoned") and last_summary.get("exit_code") == QUEEN_DISCONNECT_EXIT_CODE:
                 print(

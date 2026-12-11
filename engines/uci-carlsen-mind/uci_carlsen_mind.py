@@ -86,7 +86,8 @@ class SearchTimeout(Exception):
 class EngineConfig:
     def __init__(self) -> None:
         self.hash_mb: int = 64
-        self.auto_train: bool = True
+        # Disabled by default so weight training runs on Colab Pro+ GPU, never laptop CPU.
+        self.auto_train: bool = False
         self.weights_path: Path = DEFAULT_WEIGHTS_PATH
         self.replay_path: Path = DEFAULT_REPLAY_PATH
         self.thinking_file: Path | None = None

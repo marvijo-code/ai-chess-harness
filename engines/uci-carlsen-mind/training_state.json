@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-10T22:52:22Z",
+  "updated_at": "2026-12-11T00:03:31Z",
   "tournament_id": "carlsen-mind-v0-13-c1-20261211-001408",
   "number": 1011,
   "cycle": 1,
@@ -1732,14 +1732,61 @@
       ]
     }
   ],
-  "carlsen_version_after": "v0.14",
+  "carlsen_version_after": "v0.15",
   "last_version_bump": {
-    "version": "v0.14",
-    "previous_version": "v0.13",
+    "version": "v0.15",
+    "previous_version": "v0.14",
     "bump": "minor",
-    "timestamp": "2026-12-10T22:52:23Z",
-    "reason": "Cycle 1 calibration: 4.0/6 pts, cumulative PyTorch loss delta -0.000237 (last 0.547006 -> 0.546987)",
-    "games_trained": 73,
-    "loss_after": 0.546987
+    "timestamp": "2026-12-11T00:04:28Z",
+    "reason": "Colab Pro+ NVIDIA L4 GPU joint training: 10351 imported Carlsen + 75 played games (106984 positions), replay loss 0.553399 -> 0.549241, joint loss 0.662907 -> 0.657326; theory loss 0.388937 -> 0.385979 (73 played games)",
+    "games_trained": 75,
+    "loss_after": 0.549241
+  },
+  "colab_training": {
+    "ok": true,
+    "timestamp": "2026-12-11T00:02:43Z",
+    "gpu_name": "NVIDIA L4",
+    "torch_version": "2.14.1+cu130",
+    "elapsed_seconds": 46.19,
+    "bundle_bytes": 8130560,
+    "corpus_games_available": 10356,
+    "import_info": {
+      "fetched": true,
+      "before_games": 10125,
+      "after_games": 10356,
+      "added_games": 231
+    },
+    "carlsen": {
+      "promoted": true,
+      "device": "cuda",
+      "gpu_name": "NVIDIA L4",
+      "prev_games_trained": 75,
+      "games_trained": 75,
+      "prev_pretrain_games": 2199,
+      "pretrain_games": 10351,
+      "total_games": 10426,
+      "loss_before": 0.553399,
+      "loss_after": 0.549241,
+      "loss_delta": -0.004158,
+      "joint_loss_before": 0.662907,
+      "joint_loss_after": 0.657326,
+      "joint_loss_delta": -0.005581,
+      "carlsen_loss_before": 0.772414,
+      "carlsen_loss_after": 0.76541,
+      "positions": 106984,
+      "epochs": 450
+    },
+    "theory": {
+      "promoted": true,
+      "device": "cuda",
+      "gpu_name": "NVIDIA L4",
+      "prev_games_trained": 73,
+      "games_trained": 73,
+      "loss_before": 0.388937,
+      "loss_after": 0.385979,
+      "loss_delta": -0.002958,
+      "positions": 3114,
+      "epochs": 450
+    }
   }
 }
