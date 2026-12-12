@@ -1,6 +1,6 @@
 # Carlsen Mind Batch Report: merged_5_eras_100pct_career
 
-> Engine Version: `v0.25` | Updated: `2026-12-12T17:38:49Z` | Last Bump: Cycle 1 Colab Tesla T4 calibration: 3.5/6 pts, loss 0.56331 -> 0.563288 (delta -0.000022)
+> Engine Version: `v0.26` | Updated: `2026-12-12T18:57:26Z` | Last Bump: Cycle 2 Colab Tesla T4 calibration: 3.0/6 pts, loss 0.562374 -> 0.56224 (delta -0.000134)
 
 ## Summary
 - Games analyzed: 10125 (Wins: 5918, Draws: 2497, Losses: 1710, Win rate: 58.4%)
