@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import re
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -178,7 +179,9 @@ def stream_lichess_user(
     max_games: int = 0,
     until_ms: int | None = None,
     append: bool = False,
-) -> tuple[Path, dict[str, Any]]:
+    since_ms: int | None = None,
+    write_raw: bool = True,
+) -> tuple[Path | None, dict[str, Any], str]:
     raw_dir.mkdir(parents=True, exist_ok=True)
     pgn_path = raw_dir / f"lichess_{username}.pgn"
     url = (
@@ -187,10 +190,14 @@ def stream_lichess_user(
     )
     if until_ms is not None:
         url += f"&until={until_ms}"
+    if since_ms is not None:
+        url += f"&since={since_ms}"
     if max_games > 0:
         url += f"&max={max_games}"
 
-    print(f"[lichess:{username}] Streaming (cap {max_seconds}s, until={until_ms}) ...")
+    print(
+        f"[lichess:{username}] Streaming (cap {max_seconds}s, until={until_ms}, since={since_ms}) ..."
+    )
     req = urllib.request.Request(
         url,
         headers={
@@ -236,24 +243,44 @@ def stream_lichess_user(
         if not any(tok in tail for tok in (" 1-0", " 0-1", " 1/2-1/2", "\n1-0", "\n0-1", "\n1/2-1/2")):
             raw_text = raw_text[:last_ev].rstrip() + "\n\n"
 
-    mode = "a" if append and pgn_path.exists() else "w"
-    with pgn_path.open(mode, encoding="utf-8") as fh:
-        if mode == "a":
-            fh.write("\n\n")
-        fh.write(raw_text)
+    saved_path: Path | None = None
+    if write_raw:
+        mode = "a" if append and pgn_path.exists() else "w"
+        with pgn_path.open(mode, encoding="utf-8") as fh:
+            if mode == "a":
+                fh.write("\n\n")
+            fh.write(raw_text)
+        saved_path = pgn_path
 
     elapsed = round(time.monotonic() - start, 2)
     print(f"[lichess:{username}] Done: ~{games_est} games, {total_bytes} bytes in {elapsed}s (cap_reached={timed_out})")
-    return pgn_path, {
+    return saved_path, {
         "username": username,
-        "pgn_path": str(pgn_path),
+        "pgn_path": str(saved_path) if saved_path is not None else None,
         "bytes_fetched": total_bytes,
         "games_estimated": games_est,
         "elapsed_seconds": elapsed,
         "cap_reached": timed_out,
         "error": error_msg,
         "requested_until_ms": until_ms,
-    }
+        "requested_since_ms": since_ms,
+    }, raw_text
+
+
+def load_existing_jsonl(jsonl_path: Path) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    with jsonl_path.open("r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(rec, dict) and rec.get("dedup_key"):
+                records.append(rec)
+    return records
 
 
 def utc_header_to_ms(date_str: str | None, time_str: str | None) -> int | None:
@@ -475,63 +502,179 @@ def main() -> int:
         except json.JSONDecodeError:
             existing_cursors = {}
 
+    jsonl_path = out_dir / "carlsen_all.jsonl"
+    incremental_resume = bool(
+        args.resume_lichess
+        and jsonl_path.is_file()
+        and not args.force_otb
+        and not args.extra_pgn
+    )
+
     all_records: list[dict[str, Any]] = []
-
-    if not args.skip_otb:
-        zip_path = download_pgn_mentor(raw_dir, force=args.force_otb)
-        for inner_name, text in extract_pgn_texts_from_zip(zip_path):
-            parsed = iter_parsed_games(text, "pgn_mentor")
-            print(f"[pgn_mentor] Parsed {len(parsed)} games from {inner_name}")
-            all_records.extend(parsed)
-
-    for extra_path in args.extra_pgn:
-        if extra_path.exists():
-            text = extra_path.read_text(encoding="utf-8", errors="replace")
-            parsed = iter_parsed_games(text, f"extra_{extra_path.stem}")
-            print(f"[extra] Parsed {len(parsed)} games from {extra_path}")
-            all_records.extend(parsed)
-
+    existing_count = 0
     lichess_meta: dict[str, Any] = dict(existing_cursors)
-    if not args.skip_lichess:
-        per_user_sec = min(90, max(10, args.lichess_seconds_per_user))
-        for user in LICHESS_USERS:
-            until_ms = None
-            append = False
-            if args.resume_lichess and user in existing_cursors:
-                oldest = existing_cursors[user].get("oldest_utc_ms")
-                if oldest:
-                    until_ms = int(oldest) - 1
-                    append = True
-            pgn_path, stream_info = stream_lichess_user(
-                user,
-                raw_dir,
-                max_seconds=per_user_sec,
-                max_games=args.lichess_max_games,
-                until_ms=until_ms,
-                append=append,
-            )
-            text = pgn_path.read_text(encoding="utf-8", errors="replace")
-            source_name = f"lichess_{user}"
-            parsed = iter_parsed_games(text, source_name)
-            utc_vals = [r["utc_ms"] for r in parsed if r.get("utc_ms") is not None]
-            stream_info["parsed_standard_games"] = len(parsed)
-            stream_info["oldest_utc_ms"] = min(utc_vals) if utc_vals else None
-            stream_info["newest_utc_ms"] = max(utc_vals) if utc_vals else None
-            lichess_meta[user] = stream_info
-            print(f"[lichess:{user}] Parsed {len(parsed)} standard games")
-            all_records.extend(parsed)
+
+    if incremental_resume:
+        existing_records = load_existing_jsonl(jsonl_path)
+        existing_count = len(existing_records)
+        existing_keys = {str(r["dedup_key"]) for r in existing_records}
+        print(f"[corpus] Incremental resume: loaded {existing_count} existing games from {jsonl_path}")
+
+        new_records: list[dict[str, Any]] = []
+        if not args.skip_lichess:
+            per_user_sec = min(90, max(10, args.lichess_seconds_per_user))
+            chunks_dir = raw_dir / "chunks"
+            for user in LICHESS_USERS:
+                source_name = f"lichess_{user}"
+                prev_meta = existing_cursors.get(user) if isinstance(existing_cursors.get(user), dict) else {}
+                existing_oldest = prev_meta.get("oldest_utc_ms")
+                existing_newest = prev_meta.get("newest_utc_ms")
+                if existing_oldest is None or existing_newest is None:
+                    user_existing_utcs = [
+                        int(r["utc_ms"])
+                        for r in existing_records
+                        if r.get("source") == source_name and r.get("utc_ms") is not None
+                    ]
+                    if existing_oldest is None and user_existing_utcs:
+                        existing_oldest = min(user_existing_utcs)
+                    if existing_newest is None and user_existing_utcs:
+                        existing_newest = max(user_existing_utcs)
+
+                until_ms = int(existing_oldest) - 1 if existing_oldest is not None else None
+                _, stream_info, chunk_text = stream_lichess_user(
+                    user,
+                    raw_dir,
+                    max_seconds=per_user_sec,
+                    max_games=args.lichess_max_games,
+                    until_ms=until_ms,
+                    write_raw=False,
+                )
+                fetch_direction = "backward"
+                if (
+                    stream_info["bytes_fetched"] == 0
+                    and not stream_info.get("error")
+                    and existing_newest is not None
+                ):
+                    forward_sec = min(20, per_user_sec)
+                    _, fwd_info, fwd_text = stream_lichess_user(
+                        user,
+                        raw_dir,
+                        max_seconds=forward_sec,
+                        max_games=args.lichess_max_games,
+                        since_ms=int(existing_newest) + 1,
+                        write_raw=False,
+                    )
+                    stream_info = fwd_info
+                    chunk_text = fwd_text
+                    fetch_direction = "forward"
+                    stream_info["backward_exhausted"] = True
+
+                stream_info["fetch_direction"] = fetch_direction
+                parsed = iter_parsed_games(chunk_text, source_name) if chunk_text.strip() else []
+                new_for_user = [r for r in parsed if str(r["dedup_key"]) not in existing_keys]
+                if parsed and new_for_user:
+                    chunks_dir.mkdir(parents=True, exist_ok=True)
+                    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+                    chunk_path = chunks_dir / f"lichess_{user}_{fetch_direction}_{stamp}.pgn"
+                    atomic_write_text(chunk_path, chunk_text)
+                    stream_info["pgn_path"] = str(chunk_path)
+
+                chunk_utcs = [int(r["utc_ms"]) for r in parsed if r.get("utc_ms") is not None]
+                oldest_candidates = [
+                    int(v)
+                    for v in (existing_oldest, min(chunk_utcs) if chunk_utcs else None)
+                    if v is not None
+                ]
+                newest_candidates = [
+                    int(v)
+                    for v in (existing_newest, max(chunk_utcs) if chunk_utcs else None)
+                    if v is not None
+                ]
+                stream_info["oldest_utc_ms"] = min(oldest_candidates) if oldest_candidates else None
+                stream_info["newest_utc_ms"] = max(newest_candidates) if newest_candidates else None
+                stream_info["chunk_parsed_games"] = len(parsed)
+                stream_info["chunk_new_games"] = len(new_for_user)
+                prev_parsed = int(prev_meta.get("parsed_standard_games") or 0)
+                stream_info["parsed_standard_games"] = prev_parsed + len(new_for_user)
+                lichess_meta[user] = stream_info
+                print(
+                    f"[lichess:{user}] Incremental ({fetch_direction}): "
+                    f"parsed {len(parsed)} standard games ({len(new_for_user)} new)"
+                )
+                new_records.extend(parsed)
+                for rec in new_for_user:
+                    existing_keys.add(str(rec["dedup_key"]))
+
+        all_records = existing_records + new_records
     else:
-        for user in LICHESS_USERS:
-            pgn_path = raw_dir / f"lichess_{user}.pgn"
-            if pgn_path.exists():
-                text = pgn_path.read_text(encoding="utf-8", errors="replace")
-                parsed = iter_parsed_games(text, f"lichess_{user}")
-                print(f"[lichess:{user}] Loaded {len(parsed)} cached standard games")
+        if not args.skip_otb:
+            zip_path = download_pgn_mentor(raw_dir, force=args.force_otb)
+            for inner_name, text in extract_pgn_texts_from_zip(zip_path):
+                parsed = iter_parsed_games(text, "pgn_mentor")
+                print(f"[pgn_mentor] Parsed {len(parsed)} games from {inner_name}")
                 all_records.extend(parsed)
 
-    deduped, dups_removed = deduplicate_and_sort(all_records)
+        for extra_path in args.extra_pgn:
+            if extra_path.exists():
+                text = extra_path.read_text(encoding="utf-8", errors="replace")
+                parsed = iter_parsed_games(text, f"extra_{extra_path.stem}")
+                print(f"[extra] Parsed {len(parsed)} games from {extra_path}")
+                all_records.extend(parsed)
 
-    jsonl_path = out_dir / "carlsen_all.jsonl"
+        if not args.skip_lichess:
+            per_user_sec = min(90, max(10, args.lichess_seconds_per_user))
+            for user in LICHESS_USERS:
+                until_ms = None
+                append = False
+                if args.resume_lichess and user in existing_cursors:
+                    oldest = existing_cursors[user].get("oldest_utc_ms")
+                    if oldest:
+                        until_ms = int(oldest) - 1
+                        append = True
+                pgn_path, stream_info, _ = stream_lichess_user(
+                    user,
+                    raw_dir,
+                    max_seconds=per_user_sec,
+                    max_games=args.lichess_max_games,
+                    until_ms=until_ms,
+                    append=append,
+                    write_raw=True,
+                )
+                assert pgn_path is not None
+                text = pgn_path.read_text(encoding="utf-8", errors="replace")
+                source_name = f"lichess_{user}"
+                parsed = iter_parsed_games(text, source_name)
+                utc_vals = [r["utc_ms"] for r in parsed if r.get("utc_ms") is not None]
+                stream_info["parsed_standard_games"] = len(parsed)
+                stream_info["oldest_utc_ms"] = min(utc_vals) if utc_vals else None
+                stream_info["newest_utc_ms"] = max(utc_vals) if utc_vals else None
+                lichess_meta[user] = stream_info
+                print(f"[lichess:{user}] Parsed {len(parsed)} standard games")
+                all_records.extend(parsed)
+        else:
+            for user in LICHESS_USERS:
+                pgn_path = raw_dir / f"lichess_{user}.pgn"
+                if pgn_path.exists():
+                    text = pgn_path.read_text(encoding="utf-8", errors="replace")
+                    parsed = iter_parsed_games(text, f"lichess_{user}")
+                    print(f"[lichess:{user}] Loaded {len(parsed)} cached standard games")
+                    all_records.extend(parsed)
+
+    deduped, dups_removed = deduplicate_and_sort(all_records)
+    if incremental_resume and len(deduped) < existing_count:
+        print(
+            f"[corpus] Refusing to shrink corpus from {existing_count} to {len(deduped)} games",
+            file=sys.stderr,
+        )
+        return 1
+
+    if incremental_resume:
+        counts_by_source = Counter(r.get("source", "") for r in deduped)
+        for user in LICHESS_USERS:
+            meta_entry = lichess_meta.get(user)
+            if isinstance(meta_entry, dict):
+                meta_entry["parsed_standard_games"] = int(counts_by_source.get(f"lichess_{user}", 0))
+
     jsonl_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_jsonl = jsonl_path.with_suffix(".jsonl.tmp")
     with tmp_jsonl.open("w", encoding="utf-8") as fh:
