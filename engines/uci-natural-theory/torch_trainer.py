@@ -435,6 +435,8 @@ def train_weights(
             "epochs": steps_run,
             "loss_before": round(parts_before["total"], 6),
             "loss_after": round(parts_after["total"], 6),
+            "loss_before_raw": float(parts_before["total"]),
+            "loss_after_raw": float(parts_after["total"]),
             "loss_delta": round(parts_after["total"] - parts_before["total"], 6),
         }
 
@@ -477,6 +479,8 @@ def train_weights(
         },
         "loss_before": round(parts_before["total"], 6),
         "loss_after": round(parts_after["total"], 6),
+        "loss_before_raw": float(parts_before["total"]),
+        "loss_after_raw": float(parts_after["total"]),
         "loss_parts_before": {k: round(v, 6) for k, v in parts_before.items()},
         "loss_parts_after": {k: round(v, 6) for k, v in parts_after.items()},
         "top_weight_deltas": deltas[:10],
@@ -509,6 +513,8 @@ def train_weights(
         "epochs": steps_run,
         "loss_before": updated_payload["loss_before"],
         "loss_after": updated_payload["loss_after"],
+        "loss_before_raw": float(parts_before["total"]),
+        "loss_after_raw": float(parts_after["total"]),
         "loss_delta": round(updated_payload["loss_after"] - updated_payload["loss_before"], 6),
         "top_weight_deltas": deltas[:6],
     }
@@ -528,6 +534,8 @@ def train_weights(
         "epochs": steps_run,
         "loss_before": updated_payload["loss_before"],
         "loss_after": updated_payload["loss_after"],
+        "loss_before_raw": float(parts_before["total"]),
+        "loss_after_raw": float(parts_after["total"]),
         "loss_delta": log_entry["loss_delta"],
         "top_weight_deltas": deltas[:6],
     }

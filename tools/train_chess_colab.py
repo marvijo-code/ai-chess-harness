@@ -480,17 +480,37 @@ def _evaluate_and_promote_carlsen(
     new_total = new_games + new_pretrain
     loss_before = float(c_res.get("loss_before", 999.0))
     loss_after = float(c_res.get("loss_after", 999.0))
+    loss_before_raw = float(
+        c_res["loss_before_raw"] if c_res.get("loss_before_raw") is not None else loss_before
+    )
+    loss_after_raw = float(
+        c_res["loss_after_raw"] if c_res.get("loss_after_raw") is not None else loss_after
+    )
     joint_before = float(c_res.get("joint_loss_before", loss_before))
     joint_after = float(c_res.get("joint_loss_after", loss_after))
+    joint_before_raw = float(
+        c_res["joint_loss_before_raw"]
+        if c_res.get("joint_loss_before_raw") is not None
+        else (c_res["joint_loss_before"] if c_res.get("joint_loss_before") is not None else loss_before_raw)
+    )
+    joint_after_raw = float(
+        c_res["joint_loss_after_raw"]
+        if c_res.get("joint_loss_after_raw") is not None
+        else (c_res["joint_loss_after"] if c_res.get("joint_loss_after") is not None else loss_after_raw)
+    )
 
-    if not (loss_after < loss_before and joint_after < joint_before):
+    if not (loss_after_raw < loss_before_raw and joint_after_raw < joint_before_raw):
         return {
             "promoted": False,
             "reason": "host_gate_loss_not_improved",
             "loss_before": loss_before,
             "loss_after": loss_after,
+            "loss_before_raw": loss_before_raw,
+            "loss_after_raw": loss_after_raw,
             "joint_loss_before": joint_before,
             "joint_loss_after": joint_after,
+            "joint_loss_before_raw": joint_before_raw,
+            "joint_loss_after_raw": joint_after_raw,
         }
     if new_games < prev_games or new_total < prev_total:
         return {
@@ -535,10 +555,14 @@ def _evaluate_and_promote_carlsen(
         "total_games": new_total,
         "loss_before": loss_before,
         "loss_after": loss_after,
-        "loss_delta": round(loss_after - loss_before, 6),
+        "loss_before_raw": loss_before_raw,
+        "loss_after_raw": loss_after_raw,
+        "loss_delta": round(loss_after_raw - loss_before_raw, 6),
         "joint_loss_before": joint_before,
         "joint_loss_after": joint_after,
-        "joint_loss_delta": round(joint_after - joint_before, 6),
+        "joint_loss_before_raw": joint_before_raw,
+        "joint_loss_after_raw": joint_after_raw,
+        "joint_loss_delta": round(joint_after_raw - joint_before_raw, 6),
         "carlsen_loss_before": c_res.get("carlsen_loss_before"),
         "carlsen_loss_after": c_res.get("carlsen_loss_after"),
         "positions": c_res.get("positions"),
@@ -564,8 +588,21 @@ def _evaluate_and_promote_theory(
     new_games = int(t_res.get("games_trained", 0))
     loss_before = float(t_res.get("loss_before", 999.0))
     loss_after = float(t_res.get("loss_after", 999.0))
-    if not (loss_after < loss_before):
-        return {"promoted": False, "reason": "host_gate_loss_not_improved", "loss_before": loss_before, "loss_after": loss_after}
+    loss_before_raw = float(
+        t_res["loss_before_raw"] if t_res.get("loss_before_raw") is not None else loss_before
+    )
+    loss_after_raw = float(
+        t_res["loss_after_raw"] if t_res.get("loss_after_raw") is not None else loss_after
+    )
+    if not (loss_after_raw < loss_before_raw):
+        return {
+            "promoted": False,
+            "reason": "host_gate_loss_not_improved",
+            "loss_before": loss_before,
+            "loss_after": loss_after,
+            "loss_before_raw": loss_before_raw,
+            "loss_after_raw": loss_after_raw,
+        }
     if new_games < prev_games:
         return {"promoted": False, "reason": "host_gate_games_count_decreased", "prev_games_trained": prev_games, "new_games_trained": new_games}
 
@@ -593,7 +630,9 @@ def _evaluate_and_promote_theory(
         "games_trained": new_games,
         "loss_before": loss_before,
         "loss_after": loss_after,
-        "loss_delta": round(loss_after - loss_before, 6),
+        "loss_before_raw": loss_before_raw,
+        "loss_after_raw": loss_after_raw,
+        "loss_delta": round(loss_after_raw - loss_before_raw, 6),
         "positions": t_res.get("positions"),
         "epochs": t_res.get("epochs"),
     }

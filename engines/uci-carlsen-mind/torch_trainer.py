@@ -762,6 +762,8 @@ def _export_model(
         },
         "loss_before": round(parts_before["total"], 6),
         "loss_after": round(parts_after["total"], 6),
+        "loss_before_raw": float(parts_before["total"]),
+        "loss_after_raw": float(parts_after["total"]),
         "loss_parts_before": {k: round(v, 6) for k, v in parts_before.items()},
         "loss_parts_after": {k: round(v, 6) for k, v in parts_after.items()},
         "top_weight_deltas": deltas[:10],
@@ -802,6 +804,8 @@ def _export_model(
         "epochs": steps_run,
         "loss_before": updated_payload["loss_before"],
         "loss_after": updated_payload["loss_after"],
+        "loss_before_raw": float(parts_before["total"]),
+        "loss_after_raw": float(parts_after["total"]),
         "loss_delta": round(updated_payload["loss_after"] - updated_payload["loss_before"], 6),
         "top_weight_deltas": deltas[:6],
     }
@@ -809,6 +813,8 @@ def _export_model(
         for k in (
             "joint_loss_before",
             "joint_loss_after",
+            "joint_loss_before_raw",
+            "joint_loss_after_raw",
             "carlsen_loss_before",
             "carlsen_loss_after",
             "replay_positions",
@@ -835,6 +841,8 @@ def _export_model(
         "epochs": steps_run,
         "loss_before": updated_payload["loss_before"],
         "loss_after": updated_payload["loss_after"],
+        "loss_before_raw": float(parts_before["total"]),
+        "loss_after_raw": float(parts_after["total"]),
         "loss_delta": log_entry["loss_delta"],
         "top_weight_deltas": deltas[:6],
     }
@@ -970,6 +978,8 @@ def pretrain_from_carlsen(
             "epochs": steps_run,
             "loss_before": round(parts_before["total"], 6),
             "loss_after": round(parts_after["total"], 6),
+            "loss_before_raw": float(parts_before["total"]),
+            "loss_after_raw": float(parts_after["total"]),
             "meta": meta,
         }
 
@@ -1162,6 +1172,8 @@ def train_weights(
             "epochs": steps_run,
             "loss_before": round(parts_before["total"], 6),
             "loss_after": round(parts_after["total"], 6),
+            "loss_before_raw": float(parts_before["total"]),
+            "loss_after_raw": float(parts_after["total"]),
             "loss_delta": round(parts_after["total"] - parts_before["total"], 6),
         }
 
@@ -1389,6 +1401,8 @@ def train_joint_colab(
     extra_fields: dict[str, Any] = {
         "joint_loss_before": round(baseline_joint, 6),
         "joint_loss_after": round(after_joint, 6),
+        "joint_loss_before_raw": float(baseline_joint),
+        "joint_loss_after_raw": float(after_joint),
         "joint_loss_delta": round(after_joint - baseline_joint, 6),
         "replay_positions": int(r_mg.shape[0]),
         "carlsen_positions": int(c_mg.shape[0]),
@@ -1422,6 +1436,8 @@ def train_joint_colab(
             "epochs": steps_run,
             "loss_before": round(primary_before["total"], 6),
             "loss_after": round(primary_after["total"], 6),
+            "loss_before_raw": float(primary_before["total"]),
+            "loss_after_raw": float(primary_after["total"]),
             "loss_delta": round(primary_after["total"] - primary_before["total"], 6),
             **extra_fields,
             "meta": corpus_meta,

@@ -92,6 +92,141 @@ _DISCONNECT_TEXT_MARKERS = (
 )
 
 
+def _commit_and_push_theory_weights(
+    repo_root: Path,
+    theory_dir: Path,
+    cycle_idx: int,
+    colab_report: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Commit and push only uci_natural_theory tracked weight files when promoted standalone."""
+    candidates = [
+        theory_dir / "weights.json",
+        theory_dir / "training_log.jsonl",
+    ]
+    staged: list[str] = []
+    for fpath in candidates:
+        if not fpath.is_file():
+            continue
+        try:
+            rel = fpath.resolve().relative_to(repo_root.resolve()).as_posix()
+        except ValueError:
+            continue
+        if rel not in staged:
+            staged.append(rel)
+    if not staged:
+        return {"pushed": False, "committed": False, "reason": "no_theory_files"}
+
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    def _run_git(git_args: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *git_args],
+            cwd=str(repo_root),
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60.0,
+            creationflags=no_win,
+        )
+
+    def _short_err(proc: subprocess.CompletedProcess[str], fallback: str) -> str:
+        raw = (proc.stderr or "").strip() or (proc.stdout or "").strip() or fallback
+        return (_clean_no_dashes(raw) or fallback)[:240]
+
+    source_tag = (
+        "Colab training"
+        if isinstance(colab_report, dict) and colab_report.get("gpu_name")
+        else "training"
+    )
+    msg = _clean_no_dashes(
+        f"chore(natural-theory): update weights after Cycle {cycle_idx} {source_tag}"
+    )
+
+    committed = False
+    try:
+        add_proc = _run_git(["add", "--", *staged])
+        if add_proc.returncode != 0:
+            return {
+                "pushed": False,
+                "committed": False,
+                "files": staged,
+                "error": _short_err(add_proc, "git add failed"),
+            }
+
+        diff_check = _run_git(["diff", "--cached", "--quiet", "--", *staged])
+        if diff_check.returncode == 0:
+            return {"pushed": False, "committed": False, "reason": "no_staged_diff", "files": staged}
+
+        commit_proc = _run_git(["commit", "-m", msg, "--", *staged])
+        if commit_proc.returncode != 0:
+            return {
+                "pushed": False,
+                "committed": False,
+                "files": staged,
+                "message": msg,
+                "error": _short_err(commit_proc, "git commit failed"),
+            }
+        committed = True
+
+        push_proc = _run_git(["push"])
+        if push_proc.returncode == 0:
+            return {"pushed": True, "committed": True, "files": staged, "message": msg}
+
+        first_err = _short_err(push_proc, "git push failed")
+        branch_proc = _run_git(["rev-parse", "--abbrev-ref", "HEAD"])
+        if branch_proc.returncode == 0 and (branch_proc.stdout or "").strip() == "main":
+            fetch_proc = _run_git(["fetch", "origin", "main"])
+            if fetch_proc.returncode == 0:
+                rebase_proc = _run_git(["rebase", "--autostash", "origin/main"])
+                if rebase_proc.returncode != 0:
+                    _run_git(["rebase", "--abort"])
+                    return {
+                        "pushed": False,
+                        "committed": True,
+                        "rebase_aborted": True,
+                        "files": staged,
+                        "message": msg,
+                        "error": _short_err(rebase_proc, first_err),
+                    }
+                retry_proc = _run_git(["push"])
+                if retry_proc.returncode == 0:
+                    return {
+                        "pushed": True,
+                        "committed": True,
+                        "recovered_by_rebase": True,
+                        "files": staged,
+                        "message": msg,
+                    }
+                return {
+                    "pushed": False,
+                    "committed": True,
+                    "recovered_by_rebase": True,
+                    "files": staged,
+                    "message": msg,
+                    "error": _short_err(retry_proc, first_err),
+                }
+
+        return {
+            "pushed": False,
+            "committed": True,
+            "files": staged,
+            "message": msg,
+            "error": first_err,
+        }
+    except Exception as exc:
+        err = _clean_no_dashes(f"{type(exc).__name__}: {exc}")[:240]
+        return {
+            "pushed": False,
+            "committed": committed,
+            "files": staged,
+            "message": msg,
+            "error": err or "git operation failed",
+        }
+
+
 def canonical_player_name(name: str) -> str:
     """Normalize versioned engine names and legacy SF depth labels for persistent history."""
     raw = str(name or "").strip()
@@ -3072,19 +3207,33 @@ def run_single_tournament(
 
         # Evaluate whether Carlsen Mind wisdom improved and bump VERSION (never crash live runner)
         bump_res: dict[str, Any] | None = None
+        theory_promoted_cycle = any(
+            e.get("trained") and e.get("kept", True) for e in theory_training_prog
+        )
+        theory_pushed_with_carlsen = False
         if carlsen_training_prog:
             trained_entries = [e for e in carlsen_training_prog if e.get("trained") and e.get("kept", True)]
             if trained_entries:
                 cum_delta = round(sum(float(e.get("loss_delta", 0.0)) for e in trained_entries), 6)
-                last_before = trained_entries[-1].get("loss_before")
-                last_after = trained_entries[-1].get("loss_after")
+                last_entry = trained_entries[-1]
+                last_before = last_entry.get("loss_before")
+                last_after = last_entry.get("loss_after")
+                last_before_raw = last_entry.get("loss_before_raw")
+                last_after_raw = last_entry.get("loss_after_raw")
                 c_stat = stats.get(carlsen_player_name or "", {})
                 c_pts = c_stat.get("points", 0.0)
                 c_played = c_stat.get("played", 0)
-                improved = (
-                    cum_delta < -1e-4
-                    or (last_before is not None and last_after is not None and float(last_after) < float(last_before))
+                raw_improved = (
+                    last_before_raw is not None
+                    and last_after_raw is not None
+                    and float(last_after_raw) < float(last_before_raw)
                 )
+                rounded_improved = (
+                    last_before is not None
+                    and last_after is not None
+                    and float(last_after) < float(last_before)
+                )
+                improved = cum_delta < -1e-4 or raw_improved or rounded_improved
                 if improved:
                     gpu_label = (
                         f"Colab {colab_report.get('gpu_name', 'GPU')} "
@@ -3096,7 +3245,7 @@ def run_single_tournament(
                         f"loss {last_before} -> {last_after} (delta {cum_delta:+.6f})"
                     )
                     extra_commit_files: list[Path] = []
-                    if any(e.get("trained") and e.get("kept", True) for e in theory_training_prog):
+                    if theory_promoted_cycle:
                         extra_commit_files.extend([
                             THEORY_DIR / "weights.json",
                             THEORY_DIR / "training_log.jsonl",
@@ -3114,11 +3263,33 @@ def run_single_tournament(
                             flush=True,
                         )
                         git_info = bump_res.get("git") if isinstance(bump_res, dict) else None
-                        if auto_push_version and isinstance(git_info, dict) and not git_info.get("pushed"):
-                            warn_err = git_info.get("error") or git_info.get("reason") or "push skipped"
-                            print(f"[version] bump/push warning: {warn_err}", flush=True)
+                        if auto_push_version and isinstance(git_info, dict):
+                            if theory_promoted_cycle and (git_info.get("pushed") or git_info.get("committed")):
+                                theory_pushed_with_carlsen = True
+                            if not git_info.get("pushed"):
+                                warn_err = git_info.get("error") or git_info.get("reason") or "push skipped"
+                                print(f"[version] bump/push warning: {warn_err}", flush=True)
                     except Exception as exc:
                         print(f"[version] bump/push warning: {type(exc).__name__}: {exc}", flush=True)
+
+        if theory_promoted_cycle and auto_push_version and not theory_pushed_with_carlsen:
+            try:
+                theory_git = _commit_and_push_theory_weights(
+                    repo_root=ROOT,
+                    theory_dir=THEORY_DIR,
+                    cycle_idx=cycle_idx,
+                    colab_report=colab_report,
+                )
+                if theory_git.get("pushed"):
+                    print(
+                        f"[theory] Committed and pushed standalone uci_natural_theory weights: {theory_git.get('message')}",
+                        flush=True,
+                    )
+                elif theory_git.get("reason") != "no_staged_diff":
+                    warn_err = theory_git.get("error") or theory_git.get("reason") or "push skipped"
+                    print(f"[theory] commit/push warning: {warn_err}", flush=True)
+            except Exception as exc:
+                print(f"[theory] commit/push warning: {type(exc).__name__}: {exc}", flush=True)
 
         summary = {
             "id": slug,
