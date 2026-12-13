@@ -167,11 +167,13 @@ def send_telegram_milestone(message: str) -> None:
         return
     try:
         subprocess.run(
-            [sys.executable, str(TELEGRAM_SCRIPT), message],
+            [sys.executable, str(TELEGRAM_SCRIPT), "--text", message],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=15,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except Exception:
         pass
@@ -980,6 +982,8 @@ def run_bo3_match(
 
 
 def _build_relay_client(args: argparse.Namespace) -> RelayClient | None:
+    if getattr(args, "no_relay", False):
+        return None
     relay_url = (args.relay_url or os.environ.get("AICHESS_RELAY_URL", "")).strip()
     token_file = (args.ingest_token_file or os.environ.get("AICHESS_INGEST_TOKEN_FILE", "")).strip()
     if not relay_url:
@@ -1045,7 +1049,8 @@ def run_climb(args: argparse.Namespace) -> int:
             movetime_ms=effective_movetime_ms,
             max_attempts=args.max_attempts_per_depth,
         )
-        for attempt in range(1, args.max_attempts_per_depth + 1):
+        attempt = 1
+        while attempt <= args.max_attempts_per_depth:
             if args.max_play_seconds and (time.monotonic() - start_mono) >= args.max_play_seconds:
                 _append_climb_log(climb_dir, "wall_budget_reached", depth=current_depth, attempt=attempt)
                 return 0
@@ -1094,19 +1099,39 @@ def run_climb(args: argparse.Namespace) -> int:
                 break
 
             if summary.get("quota_limited"):
+                if args.quota_cooldown_seconds <= 0:
+                    _append_climb_log(
+                        climb_dir,
+                        "quota_limit_abort",
+                        depth=current_depth,
+                        attempt=attempt,
+                        error=summary.get("quota_error", ""),
+                    )
+                    if args.telegram:
+                        send_telegram_milestone(
+                            f"ai_natural_neon PAUSED at Depth {current_depth} attempt {attempt}: "
+                            f"provider usage limit reached (stopped to avoid forfeit spam)"
+                        )
+                    return 3
+                sleep_seconds = float(args.quota_cooldown_seconds)
+                if args.max_play_seconds:
+                    remaining_budget = args.max_play_seconds - (time.monotonic() - start_mono)
+                    if remaining_budget <= 0:
+                        _append_climb_log(climb_dir, "wall_budget_reached", depth=current_depth, attempt=attempt)
+                        return 0
+                    sleep_seconds = min(sleep_seconds, remaining_budget)
                 _append_climb_log(
                     climb_dir,
-                    "quota_limit_abort",
+                    "quota_cooldown",
                     depth=current_depth,
                     attempt=attempt,
-                    error=summary.get("quota_error", ""),
+                    sleep_seconds=int(round(sleep_seconds)),
                 )
-                if args.telegram:
-                    send_telegram_milestone(
-                        f"ai_natural_neon PAUSED at Depth {current_depth} attempt {attempt}: "
-                        f"provider usage limit reached (stopped to avoid forfeit spam)"
-                    )
-                return 3
+                time.sleep(max(0.0, sleep_seconds))
+                if args.max_play_seconds and (time.monotonic() - start_mono) >= args.max_play_seconds:
+                    _append_climb_log(climb_dir, "wall_budget_reached", depth=current_depth, attempt=attempt)
+                    return 0
+                continue
 
             if args.stop_on_depth_fail:
                 _append_climb_log(
@@ -1122,6 +1147,8 @@ def run_climb(args: argparse.Namespace) -> int:
                         f"({summary['wins']}W-{summary['draws']}D-{summary['losses']}L); paused for inspection"
                     )
                 return 2
+
+            attempt += 1
 
         if not passed_depth:
             _append_climb_log(
@@ -1162,9 +1189,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--inc-ms", type=int, default=0)
     parser.add_argument("--max-plies", type=int, default=300)
     parser.add_argument("--relay-url", default=None, help="Optional relay ingest URL (e.g. http://127.0.0.1:18782)")
+    parser.add_argument("--no-relay", action="store_true", help="Disable live relay pushes even if AICHESS_RELAY_URL is set")
     parser.add_argument("--ingest-token-file", default=None, help="Path to relay ingest token file")
     parser.add_argument("--tournament-number", type=int, default=7, help="Starting tournament number for relay state")
     parser.add_argument("--max-play-seconds", type=int, default=None, help="Optional wall-clock budget in seconds")
+    parser.add_argument("--quota-cooldown-seconds", type=int, default=0, help="Seconds to sleep and retry on provider quota limits (0 = abort)")
     parser.add_argument("--lc0-path", default=None, help="Optional Lc0 binary path passed to ai_natural_neon")
     parser.add_argument("--lc0-weights", default=None, help="Optional LD2.pb.gz weights path passed to ai_natural_neon")
     parser.add_argument("--lc0-threads", type=int, default=None, help="Optional Lc0 threads option")
