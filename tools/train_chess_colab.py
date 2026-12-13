@@ -33,7 +33,25 @@ CARLSEN_DIR = REPO_ROOT / "engines" / "uci-carlsen-mind"
 THEORY_DIR = REPO_ROOT / "engines" / "uci-natural-theory"
 DEFAULT_CORPUS_PATH = REPO_ROOT / "out" / "carlsen-mind" / "corpus" / "carlsen_all.jsonl"
 DEFAULT_FETCH_SCRIPT = REPO_ROOT / "tools" / "carlsen_mind" / "fetch_carlsen_corpus.py"
-DEFAULT_COLAB_RUNNER = Path(r"C:\dev\ai-tools\agent-skills\yt-create-vid\scripts\render_colab_pro.py")
+
+
+def _default_colab_runner() -> Path:
+    env_runner = os.environ.get("COLAB_RUNNER", "").strip()
+    if env_runner:
+        return Path(env_runner)
+    candidates = [
+        Path.home() / "dev" / "ai-tools" / "agent-skills" / "yt-create-vid" / "scripts" / "render_colab_pro.py",
+        Path.home() / "dev" / "ai-tools" / "scripts" / "render_colab_pro.py",
+        Path(r"C:\dev\ai-tools\agent-skills\yt-create-vid\scripts\render_colab_pro.py"),
+        Path(r"C:\dev\ai-tools\scripts\render_colab_pro.py"),
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return candidates[0] if sys.platform != "win32" else candidates[2]
+
+
+DEFAULT_COLAB_RUNNER = _default_colab_runner()
 TRACKED_TRAINING_STATE_PATH = CARLSEN_DIR / "training_state.json"
 
 _NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
