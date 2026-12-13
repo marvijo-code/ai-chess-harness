@@ -41,11 +41,19 @@ _NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 def _resolve_colab_runner(explicit: Path | None) -> Path:
     if explicit is not None:
         return explicit
-    if DEFAULT_COLAB_RUNNER.is_file():
-        return DEFAULT_COLAB_RUNNER
-    if ALT_COLAB_RUNNER.is_file():
-        return ALT_COLAB_RUNNER
-    return DEFAULT_COLAB_RUNNER
+    env_runner = os.environ.get("COLAB_RUNNER", "").strip()
+    if env_runner:
+        return Path(env_runner)
+    candidates = [
+        Path.home() / "dev" / "ai-tools" / "agent-skills" / "yt-create-vid" / "scripts" / "render_colab_pro.py",
+        Path.home() / "dev" / "ai-tools" / "scripts" / "render_colab_pro.py",
+        DEFAULT_COLAB_RUNNER,
+        ALT_COLAB_RUNNER,
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return candidates[0] if sys.platform != "win32" else DEFAULT_COLAB_RUNNER
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
