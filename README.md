@@ -106,7 +106,7 @@ To check credentials and model access without starting a series, use this **inst
 python .\tools\play_llm_series.py --preflight-only --player1 $player1 --player2 $player2
 ```
 
-If a command-line tool is not found, install it and open a new terminal. For a nonstandard installation, set `LLM_CODEX_BIN` or `LLM_CLAUDE_BIN` to its executable's full path. To keep preferred players locally, edit only the provider, model, effort, and display-name fields under `llmMatch.player1` and `llmMatch.player2` in `chess-harness.config.json`; never put credentials in that file.
+If a command-line tool is not found, install it and open a new terminal. For a nonstandard installation, set `LLM_CODEX_BIN` or `LLM_CLAUDE_BIN` to its executable's full path. To keep preferred players locally, add only the provider, model, effort, and `name` fields under a new `llmMatch.player1` and `llmMatch.player2` section in `chess-harness.config.json` (the checked-in file has no `llmMatch` section; the defaults live in `tools/play_llm_series.py`); never put credentials in that file.
 
 ### Stockfish-backed matches and viewer analysis
 
@@ -135,16 +135,18 @@ $blackModel = Read-Host 'OpenRouter model ID for Black'
   -Player2 "openrouter:${blackModel}:low" -Games 1
 ```
 
-You can mix a subscription player with an API player by changing just one `-Player1` or `-Player2` value. Setting `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` does not configure the series launcher's subscription providers; use their login commands above, or select a supported API route explicitly.
+You can mix a subscription player with an API player by changing just one `-Player1` or `-Player2` value. Setting `OPENAI_API_KEY` does not configure the series launcher's `codex` route, and setting `ANTHROPIC_API_KEY` does not configure its `claude` route; use their login commands above, or select a supported API route explicitly (for example `anthropic:<model>:<effort>` below).
 
 ### Other supported subscription keys
 
 The series runner also has these explicit routes, implemented in `engines/llm-chess-engine/subscription_providers.py`:
 
 - `opencode-go`: reads `OPENCODE_GO_API_KEY` and calls the OpenCode Go subscription endpoint.
+- `opencode-zen`: reads `OPENCODE_GO_API_KEY_2` first, then `OPENCODE_GO_API_KEY`, and calls the OpenCode Zen endpoint (the free tier).
 - `zai`: reads `ZAI_API_KEY` and calls the Z.ai Coding Plan endpoint.
 - `alibaba`: reads `ALIBABA_TOKEN_PLAN_API_KEY` and calls the configured Alibaba Token Plan endpoint.
 - `openrouter-chat`: reads `OPENROUTER_API_KEY` and uses the alternate OpenRouter chat adapter, with metered API credit.
+- `anthropic`: reads `ANTHROPIC_API_KEY` and calls the Anthropic Messages API, with metered API credit.
 
 Use a key for the named plan and a model that plan actually serves. Set only the key for your chosen route, using the same masked-input pattern:
 
