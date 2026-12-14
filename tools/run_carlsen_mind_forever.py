@@ -55,15 +55,44 @@ DEFAULT_QUEEN_INC_MS = 0
 DEFAULT_QUEEN_FAST_STOP_AFTER = "best_move"
 DEFAULT_QUEEN_DISCONNECT_RETRIES = 4
 DEFAULT_QUEEN_DISCONNECT_RETRY_WAIT = 15.0
-DEFAULT_QUEEN_ON_DISCONNECT = "stop"
+DEFAULT_QUEEN_ON_DISCONNECT = "drop"
 QUEEN_DISCONNECT_EXIT_CODE = 4
 LADDER_SERIES_GAMES = 3
 LADDER_WINS_TO_STEP = 2
 _CARLSEN_VERSION_RE = re.compile(r"^(uci_carlsen_mind)\s+v\d+(?:\.\d+)*$", re.IGNORECASE)
 _SF_DEPTH_SUFFIX_RE = re.compile(r"^stockfish\s*19(?:\s*\(d\d+\))?$", re.IGNORECASE)
 _HTTP_DISCONNECT_RE = re.compile(
-    r"\b(?:http|status|error)\s*(?:code\s*)?(?:502|503|504|520|521|522|523|524|525|526|530|1033)\b",
+    r"\b(?:http|status|error)\s*(?:code\s*)?(?:402|429|502|503|504|520|521|522|523|524|525|526|530|1033)\b",
     re.IGNORECASE,
+)
+_QUOTA_OR_SPOT_MARKERS = (
+    "out of quota",
+    "quota exceeded",
+    "insufficient_quota",
+    "resource_exhausted",
+    "rate limit",
+    "rate_limit",
+    "too many requests",
+    "usage limit",
+    "usagelimitexceeded",
+    "compute units",
+    "cannot connect to gpu",
+    "no gpu available",
+    "gpu backend",
+    "colab spot",
+    "spot quota",
+    "spot instance",
+    "preempted",
+    "preemption",
+    "out of credits",
+    "insufficient credits",
+    "billing limit",
+    "payment required",
+    "http 402",
+    "http 429",
+    "status 402",
+    "status 429",
+    "error code: 429",
 )
 _DISCONNECT_TEXT_MARKERS = (
     "getaddrinfo",
@@ -85,6 +114,9 @@ _DISCONNECT_TEXT_MARKERS = (
     "gateway timeout",
     "temporary failure in name resolution",
     "queen stream ended without done event",
+    "colab disconnected",
+    "runtime disconnected",
+    "tunnel error",
     "winerror 10054",
     "winerror 10060",
     "winerror 10061",
@@ -870,8 +902,60 @@ def resolve_queen_display_name(explicit_name: str | None, endpoint_file: Path) -
     return QUEEN_PLAYER_NAME
 
 
+def _queen_endpoint_fingerprint(explicit_url: str | None, endpoint_file: Path) -> str:
+    """Stable key for the configured Queen endpoint so unchanged dead endpoints skip immediately."""
+    if explicit_url and explicit_url.strip():
+        return f"url:{explicit_url.strip().rstrip('/')}"
+    resolved = _resolve_repo_path(endpoint_file)
+    if resolved.is_file():
+        try:
+            st = resolved.stat()
+            url_val = ""
+            try:
+                data = json.loads(resolved.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    url_val = str(data.get("url") or data.get("queen_url") or data.get("endpoint") or "").strip().rstrip("/")
+            except (OSError, json.JSONDecodeError):
+                pass
+            return f"file:{resolved}:{st.st_mtime_ns}:{st.st_size}:{url_val}"
+        except OSError:
+            return f"file:{resolved}:err"
+    env_url = os.environ.get("QUEEN_URL", "").strip().rstrip("/")
+    return f"env:{env_url}"
+
+
+def _is_quota_or_spot_error(exc_or_text: BaseException | str) -> bool:
+    """Return True when an exception or message indicates quota, rate limit, or Colab/Spot exhaustion."""
+    if isinstance(exc_or_text, str):
+        low = exc_or_text.lower()
+        return any(marker in low for marker in _QUOTA_OR_SPOT_MARKERS)
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc_or_text]
+    while stack:
+        cur = stack.pop()
+        obj_id = id(cur)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        if isinstance(cur, urllib.error.HTTPError):
+            if int(getattr(cur, "code", 0) or 0) in (402, 429):
+                return True
+        text = f"{type(cur).__name__}: {cur}".lower()
+        if any(marker in text for marker in _QUOTA_OR_SPOT_MARKERS):
+            return True
+        reason_obj = getattr(cur, "reason", None)
+        if isinstance(reason_obj, BaseException) and id(reason_obj) not in seen:
+            stack.append(reason_obj)
+        for linked in (getattr(cur, "__cause__", None), getattr(cur, "__context__", None)):
+            if isinstance(linked, BaseException) and id(linked) not in seen:
+                stack.append(linked)
+    return False
+
+
 def _is_backend_disconnect_error(exc: Exception) -> bool:
-    """Return True when exc (or its cause/context chain) indicates a Colab/tunnel/network disconnect."""
+    """Return True when exc (or its cause/context chain) indicates a Colab/Spot/quota/tunnel disconnect."""
+    if _is_quota_or_spot_error(exc):
+        return True
     seen: set[int] = set()
     stack: list[BaseException] = [exc]
     while stack:
@@ -882,7 +966,7 @@ def _is_backend_disconnect_error(exc: Exception) -> bool:
         seen.add(obj_id)
 
         if isinstance(cur, urllib.error.HTTPError):
-            if int(getattr(cur, "code", 0) or 0) in (502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530):
+            if int(getattr(cur, "code", 0) or 0) in (402, 429, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530):
                 return True
         elif isinstance(
             cur,
@@ -1303,10 +1387,12 @@ class QueenTournamentClient:
         self,
         *,
         on_retry_status: Callable[[str, int, int, str, float], None] | None = None,
+        max_retries: int | None = None,
     ) -> str:
         """Verify Queen /health before starting a tournament cycle, retrying on transient disconnects."""
         last_err = ""
-        total_attempts = 1 + self.disconnect_retries
+        retries = self.disconnect_retries if max_retries is None else max(0, int(max_retries))
+        total_attempts = 1 + retries
         for attempt in range(1, total_attempts + 1):
             try:
                 player = self._refresh_player(30.0)
@@ -1320,9 +1406,11 @@ class QueenTournamentClient:
                 health_msg = f"{type(exc).__name__}: {exc}"
             if healthy:
                 if attempt > 1 and on_retry_status is not None:
-                    on_retry_status("resumed", attempt - 1, self.disconnect_retries, health_msg, 0.0)
+                    on_retry_status("resumed", attempt - 1, retries, health_msg, 0.0)
                 return health_msg
             last_err = _clean_no_dashes(health_msg)[:220]
+            if _is_quota_or_spot_error(last_err):
+                break
             if attempt >= total_attempts:
                 break
             retry_idx = attempt
@@ -1330,19 +1418,19 @@ class QueenTournamentClient:
                 on_retry_status(
                     "retrying",
                     retry_idx,
-                    self.disconnect_retries,
+                    retries,
                     f"Queen preflight failed: {last_err}",
                     self.disconnect_retry_wait,
                 )
             print(
                 f"[queen] Preflight health check failed ({last_err}); "
-                f"retrying {retry_idx}/{self.disconnect_retries} in {self.disconnect_retry_wait:.1f}s",
+                f"retrying {retry_idx}/{retries} in {self.disconnect_retry_wait:.1f}s",
                 flush=True,
             )
             _sleep_interruptible(self.disconnect_retry_wait)
         raise QueenDisconnectError(
             _clean_no_dashes(
-                f"{self.name} preflight unreachable after {self.disconnect_retries} retries: {last_err}"
+                f"{self.name} preflight unreachable after {retries} retries: {last_err}"
             )
         )
 
@@ -1444,6 +1532,12 @@ class QueenTournamentClient:
                     raise
                 if _is_backend_disconnect_error(exc):
                     last_disconnect_err = exc
+                    if _is_quota_or_spot_error(exc):
+                        raise QueenDisconnectError(
+                            _clean_no_dashes(
+                                f"{self.name} out of quota or Colab Spot unavailable: {exc}"
+                            )
+                        ) from exc
                     reconnected = False
                     while retry_idx < self.disconnect_retries:
                         retry_idx += 1
@@ -2093,6 +2187,21 @@ def _build_round_robin_rounds(
     return schedule_rounds
 
 
+def _default_tournament_title(
+    carlsen_ver: str,
+    *,
+    include_queen: bool,
+    no_playbook: bool,
+) -> str:
+    if include_queen:
+        if no_playbook:
+            return f"Carlsen Mind ({carlsen_ver}) vs Queen (4-bit L4) vs Natural Theory vs SF19"
+        return f"Carlsen Mind ({carlsen_ver}) vs Queen (4-bit L4) vs Natural Theory vs Playbook vs SF19"
+    if no_playbook:
+        return f"Carlsen Mind ({carlsen_ver}) & Natural Theory Live Training vs Stockfish 19"
+    return f"Carlsen Mind ({carlsen_ver}) vs Natural Theory vs Playbook vs SF19"
+
+
 def run_single_tournament(
     cycle_idx: int,
     out_dir: Path,
@@ -2129,12 +2238,15 @@ def run_single_tournament(
     colab_epochs: int = 450,
     colab_fetch_more_carlsen: bool = True,
     parallel_games: int = 0,
+    skipped_queen_fingerprints: dict[str, tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     carlsen_ver = read_carlsen_version()
     resolved_queen_name = resolve_queen_display_name(queen_name, queen_endpoint_file)
     base_time_ms = max(60000, int(base_time_ms))
     queen_base_time_ms = max(60000, int(queen_base_time_ms))
     queen_inc_ms = max(0, int(queen_inc_ms))
+    using_config_title = False
+    base_config_title = ""
     if config_path is not None and config_path.exists():
         cfg = json.loads(config_path.read_text(encoding="utf-8"))
         players_spec = list(cfg["players"])
@@ -2150,7 +2262,9 @@ def run_single_tournament(
                     "model": QUEEN_MODEL_NAME,
                 },
             )
-        title = str(cfg.get("title", f"Carlsen Mind {carlsen_ver} Self-Improving Arena"))
+        using_config_title = True
+        base_config_title = str(cfg.get("title", f"Carlsen Mind {carlsen_ver} Self-Improving Arena"))
+        title = base_config_title
         if include_queen and "queen" not in title.lower():
             title = f"{title} + Queen (4-bit L4)"
         cfg_base = cfg.get("timeControlMs", cfg.get("baseTimeMs"))
@@ -2170,15 +2284,11 @@ def run_single_tournament(
             include_queen=include_queen,
             queen_name=resolved_queen_name,
         )
-        if include_queen:
-            if no_playbook:
-                title = f"Carlsen Mind ({carlsen_ver}) vs Queen (4-bit L4) vs Natural Theory vs SF19"
-            else:
-                title = f"Carlsen Mind ({carlsen_ver}) vs Queen (4-bit L4) vs Natural Theory vs Playbook vs SF19"
-        elif no_playbook:
-            title = f"Carlsen Mind ({carlsen_ver}) & Natural Theory Live Training vs Stockfish 19"
-        else:
-            title = f"Carlsen Mind ({carlsen_ver}) vs Natural Theory vs Playbook vs SF19"
+        title = _default_tournament_title(
+            carlsen_ver,
+            include_queen=include_queen,
+            no_playbook=no_playbook,
+        )
         inc_ms = max(1000, movetime_ms)
         max_attempts = 1
         fmt = "round-robin"
@@ -2275,6 +2385,8 @@ def run_single_tournament(
     local_train_lock = threading.Lock()
     abort_event = threading.Event()
     queen_stop_info: dict[str, Any] | None = None
+    dropped_players: set[str] = set()
+    benched_players: list[dict[str, Any]] = []
     state_seq = 0
     latest_state_seq = 0
 
@@ -2287,9 +2399,12 @@ def run_single_tournament(
     ) -> dict[str, Any]:
         nonlocal state_seq, latest_state_seq
         with state_lock:
+            active_players_spec = [
+                p for p in players_spec if str(p["name"]) not in dropped_players
+            ]
             standings = []
             ranked = sorted(
-                stats.values(),
+                (r for r in stats.values() if r["name"] not in dropped_players),
                 key=lambda r: (-r["points"], -r["wins"], -elos[r["name"]], r["name"]),
             )
             for rank, row in enumerate(ranked, start=1):
@@ -2309,7 +2424,7 @@ def run_single_tournament(
                     "finished": True,
                     "champion": winner,
                     "runner_up": runner_up,
-                    "players": [p["name"] for p in players_spec],
+                    "players": [p["name"] for p in active_players_spec],
                 }
                 if finished_all and not abandoned and winner
                 else None
@@ -2326,8 +2441,9 @@ def run_single_tournament(
                 "standings": standings,
                 "players": [
                     {"name": p["name"], "provider": p.get("provider", "uci"), "model": p.get("model", p["name"])}
-                    for p in players_spec
+                    for p in active_players_spec
                 ],
+                "benched": list(benched_players),
                 "config": {
                     "format": fmt,
                     "timeControlMs": active_time_control_ms,
@@ -2354,8 +2470,8 @@ def run_single_tournament(
                 "winner": winner,
                 "champion": winner,
                 "runner_up": runner_up,
-                "ladder": build_ladder_view(ladder, players_spec, sf_depth),
-                "tournament_wins": compute_tournament_wins(history, current_finished_row, players_spec),
+                "ladder": build_ladder_view(ladder, active_players_spec, sf_depth),
+                "tournament_wins": compute_tournament_wins(history, current_finished_row, active_players_spec),
                 "carlsen_version": carlsen_ver,
                 "training_status": training_status,
                 "notes": notes,
@@ -2502,27 +2618,130 @@ def run_single_tournament(
             print(f"[queen] {stop_reason}", flush=True)
             return stopped_summary
 
-        # Preflight Queen /health before starting any games so a dead Colab never produces 0-ply forfeits
-        if queen_on_disconnect == "stop":
-            for q_cli in clients.values():
-                if isinstance(q_cli, QueenTournamentClient):
-                    try:
-                        q_health = q_cli.preflight_health()
-                        print(f"[queen] Preflight OK for {q_cli.name}: {q_health}", flush=True)
-                    except QueenDisconnectError as q_exc:
+        # Preflight Queen /health before starting any games so a dead or out-of-quota Colab
+        # either drops the model cleanly (default) or stops the tournament without 0-ply forfeits.
+        if queen_on_disconnect in ("drop", "stop"):
+            preflight_dropped: list[tuple[str, Exception]] = []
+            for q_name, q_cli in list(clients.items()):
+                if not isinstance(q_cli, QueenTournamentClient):
+                    continue
+                cur_fp = _queen_endpoint_fingerprint(queen_url, queen_endpoint_file)
+                if (
+                    queen_on_disconnect == "drop"
+                    and skipped_queen_fingerprints is not None
+                    and q_name in skipped_queen_fingerprints
+                    and skipped_queen_fingerprints[q_name][0] == cur_fp
+                ):
+                    prev_reason = skipped_queen_fingerprints[q_name][1]
+                    reason_kind = (
+                        "out of quota / Colab Spot"
+                        if _is_quota_or_spot_error(prev_reason)
+                        else "Colab/Spot unavailable"
+                    )
+                    dropped_players.add(q_name)
+                    benched_players.append({
+                        "name": q_name,
+                        "kind": reason_kind,
+                        "reason": prev_reason,
+                        "removed_at": _iso_now(),
+                    })
+                    q_cli.close()
+                    clients.pop(q_name, None)
+                    preflight_dropped.append((q_name, QueenDisconnectError(prev_reason)))
+                    print(
+                        f"[queen] Skipping {q_name} (previously removed, endpoint unchanged: {prev_reason})",
+                        flush=True,
+                    )
+                    continue
+                try:
+                    q_health = q_cli.preflight_health(
+                        max_retries=(1 if queen_on_disconnect == "drop" else None)
+                    )
+                    if skipped_queen_fingerprints is not None:
+                        skipped_queen_fingerprints.pop(q_name, None)
+                    print(f"[queen] Preflight OK for {q_cli.name}: {q_health}", flush=True)
+                except QueenDisconnectError as q_exc:
+                    if queen_on_disconnect == "stop":
                         return _stop_on_queen_disconnect(q_cli.name, q_exc, active_gid=None, active_game_num=1)
+                    err_short = _clean_no_dashes(f"{type(q_exc).__name__}: {q_exc}")[:220]
+                    reason_kind = (
+                        "out of quota / Colab Spot"
+                        if _is_quota_or_spot_error(q_exc)
+                        else "Colab/Spot unavailable"
+                    )
+                    dropped_players.add(q_name)
+                    benched_players.append({
+                        "name": q_name,
+                        "kind": reason_kind,
+                        "reason": err_short,
+                        "removed_at": _iso_now(),
+                    })
+                    if skipped_queen_fingerprints is not None:
+                        skipped_queen_fingerprints[q_name] = (cur_fp, err_short)
+                    q_cli.close()
+                    clients.pop(q_name, None)
+                    preflight_dropped.append((q_name, q_exc))
+                    print(
+                        f"[queen] Removed {q_name} before start ({reason_kind}: {err_short}); "
+                        "continuing with remaining players",
+                        flush=True,
+                    )
+            if preflight_dropped:
+                players_spec = [p for p in players_spec if str(p["name"]) not in dropped_players]
+                for dropped_name, _ in preflight_dropped:
+                    elos.pop(dropped_name, None)
+                    stats.pop(dropped_name, None)
+                if len(players_spec) < 2:
+                    last_name, last_exc = preflight_dropped[-1]
+                    return _stop_on_queen_disconnect(last_name, last_exc, active_gid=None, active_game_num=1)
+                still_has_queen = any(is_queen_spec(p) for p in players_spec)
+                if using_config_title:
+                    title = (
+                        f"{base_config_title} + Queen (4-bit L4)"
+                        if still_has_queen and "queen" not in base_config_title.lower()
+                        else base_config_title
+                    )
+                else:
+                    title = _default_tournament_title(
+                        carlsen_ver,
+                        include_queen=still_has_queen,
+                        no_playbook=no_playbook,
+                    )
+                round_schedule = _build_round_robin_rounds(players_spec, games_per_pair)
+                total_games = sum(len(rnd) for rnd in round_schedule)
+                max_boards_per_round = max((len(rnd) for rnd in round_schedule), default=1)
+                effective_parallel_games = (
+                    max_boards_per_round
+                    if int(parallel_games) <= 0
+                    else max(1, min(int(parallel_games), max_boards_per_round))
+                )
+                first_round_has_queen = bool(round_schedule) and any(
+                    is_queen_player(w) or is_queen_player(b) for w, b in round_schedule[0]
+                )
+                active_time_control_ms = queen_base_time_ms if first_round_has_queen else base_time_ms
+                active_inc_ms = queen_inc_ms if first_round_has_queen else inc_ms
 
         for round_num, round_pairings in enumerate(round_schedule, start=1):
+            with state_lock:
+                active_pairings = [
+                    (w, b) for w, b in round_pairings
+                    if w not in dropped_players and b not in dropped_players
+                ]
+                skipped_in_round = len(round_pairings) - len(active_pairings)
+                if skipped_in_round > 0:
+                    total_games = max(games_completed_count, total_games - skipped_in_round)
+            if not active_pairings:
+                continue
             current_round_num = round_num
             round_has_queen = any(
-                is_queen_player(w) or is_queen_player(b) for w, b in round_pairings
+                is_queen_player(w) or is_queen_player(b) for w, b in active_pairings
             )
             active_time_control_ms = queen_base_time_ms if round_has_queen else base_time_ms
             active_inc_ms = queen_inc_ms if round_has_queen else inc_ms
             max_workers = (
-                len(round_pairings)
+                len(active_pairings)
                 if int(parallel_games) <= 0
-                else max(1, min(int(parallel_games), len(round_pairings)))
+                else max(1, min(int(parallel_games), len(active_pairings)))
             )
 
             if eval_cli is not None:
@@ -2536,7 +2755,7 @@ def run_single_tournament(
             board_tasks: list[tuple[int, str, str, str]] = []
             with state_lock:
                 backend_status = None
-                for board_num, (white_name, black_name) in enumerate(round_pairings, start=1):
+                for board_num, (white_name, black_name) in enumerate(active_pairings, start=1):
                     gid = f"r{round_num}b{board_num}"
                     is_queen_game = is_queen_player(white_name) or is_queen_player(black_name)
                     game_base_time_ms = queen_base_time_ms if is_queen_game else base_time_ms
@@ -2573,7 +2792,7 @@ def run_single_tournament(
             build_and_save_state(round_num, False)
 
             def _play_board(board_num: int, gid: str, white_name: str, black_name: str) -> None:
-                nonlocal backend_status, games_completed_count, queen_stop_info
+                nonlocal backend_status, games_completed_count, queen_stop_info, total_games, title
                 if abort_event.is_set():
                     with state_lock:
                         state_games[gid]["thinking"] = None
@@ -2769,6 +2988,60 @@ def run_single_tournament(
                                     state_games[gid]["thinking"] = None
                                     state_games[gid]["status"] = "aborted"
                                     state_games[gid]["result"] = "*"
+                                return
+                            if queen_on_disconnect == "drop":
+                                err_short = _clean_no_dashes(f"{type(q_exc).__name__}: {q_exc}")[:220]
+                                reason_kind = (
+                                    "out of quota / Colab Spot"
+                                    if _is_quota_or_spot_error(q_exc)
+                                    else "Colab/Spot unavailable"
+                                )
+                                drop_msg = _clean_no_dashes(
+                                    f"Removed - {stm_cli.name} unavailable ({reason_kind})"
+                                )
+                                with state_lock:
+                                    backend_status = None
+                                    state_games[gid]["thinking"] = None
+                                    state_games[gid]["status"] = "aborted"
+                                    state_games[gid]["result"] = "*"
+                                    state_games[gid]["termination"] = drop_msg
+                                    state_games[gid]["end"] = _iso_now()
+                                    total_games = max(games_completed_count, total_games - 1)
+                                    if stm_cli.name not in dropped_players:
+                                        dropped_players.add(stm_cli.name)
+                                        benched_players.append({
+                                            "name": stm_cli.name,
+                                            "kind": reason_kind,
+                                            "reason": err_short,
+                                            "removed_at": _iso_now(),
+                                        })
+                                        if skipped_queen_fingerprints is not None:
+                                            skipped_queen_fingerprints[stm_cli.name] = (
+                                                _queen_endpoint_fingerprint(queen_url, queen_endpoint_file),
+                                                err_short,
+                                            )
+                                        still_has_queen = any(
+                                            is_queen_spec(p) and str(p["name"]) not in dropped_players
+                                            for p in players_spec
+                                        )
+                                        if using_config_title:
+                                            title = (
+                                                f"{base_config_title} + Queen (4-bit L4)"
+                                                if still_has_queen and "queen" not in base_config_title.lower()
+                                                else base_config_title
+                                            )
+                                        else:
+                                            title = _default_tournament_title(
+                                                carlsen_ver,
+                                                include_queen=still_has_queen,
+                                                no_playbook=no_playbook,
+                                            )
+                                print(
+                                    f"[queen] Removed {stm_cli.name} mid-tournament ({reason_kind}: {err_short}); "
+                                    "continuing remaining players",
+                                    flush=True,
+                                )
+                                build_and_save_state(round_num, False)
                                 return
                             with state_lock:
                                 backend_status = None
@@ -3153,13 +3426,14 @@ def run_single_tournament(
         final_state = build_and_save_state(len(round_schedule), True)
 
         finished_epoch_ms = int(final_state.get("updated_epoch_ms") or int(time.time() * 1000))
+        active_player_names = [p["name"] for p in players_spec if str(p["name"]) not in dropped_players]
         history_entry = {
             "id": slug,
             "number": tournament_number,
             "finished": True,
             "champion": final_state.get("winner"),
             "runner_up": final_state.get("runner_up"),
-            "players": [p["name"] for p in players_spec],
+            "players": active_player_names,
             "updated_epoch_ms": finished_epoch_ms,
         }
         history = [r for r in history if str(r.get("id") or "") != slug]
@@ -3301,7 +3575,9 @@ def run_single_tournament(
             "finished": True,
             "champion": final_state.get("winner"),
             "runner_up": final_state.get("runner_up"),
-            "players": [p["name"] for p in players_spec],
+            "players": active_player_names,
+            "benched": list(benched_players),
+            "dropped_players": sorted(dropped_players),
             "games": len(state_games),
             "rounds": len(rounds),
             "carlsen_version_before": carlsen_ver,
@@ -3423,9 +3699,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--queen-on-disconnect",
-        choices=["stop", "forfeit"],
+        choices=["drop", "stop", "forfeit"],
         default=DEFAULT_QUEEN_ON_DISCONNECT,
-        help="Action when Queen remains unreachable after retries: stop tournament cleanly (exit 4) or forfeit game",
+        help=(
+            "Action when Queen is out of quota, Colab Spot unavailable, or unreachable after retries: "
+            "drop model and continue tournament (default), stop tournament cleanly (exit 4), or forfeit game"
+        ),
     )
     parser.add_argument(
         "--base-time-ms",
@@ -3532,6 +3811,7 @@ def main(argv: list[str] | None = None) -> int:
 
         cycle = 0
         last_summary: dict[str, Any] = {}
+        skipped_queen_fingerprints: dict[str, tuple[str, str]] = {}
         while args.max_tournaments <= 0 or cycle < args.max_tournaments:
             cycle += 1
             last_summary = run_single_tournament(
@@ -3568,6 +3848,7 @@ def main(argv: list[str] | None = None) -> int:
                 colab_epochs=args.colab_epochs,
                 colab_fetch_more_carlsen=args.colab_fetch_more_carlsen,
                 parallel_games=args.parallel_games,
+                skipped_queen_fingerprints=skipped_queen_fingerprints,
             )
             if last_summary.get("abandoned") and last_summary.get("exit_code") == QUEEN_DISCONNECT_EXIT_CODE:
                 print(
