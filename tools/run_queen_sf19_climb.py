@@ -3,7 +3,7 @@
 
 Plays two-engine matches between Queen (princeton-nlp/queen_pawn-8) and
 Stockfish 19 starting at --start-depth (default 4) up to --target-depth
-(default 12) at 10+0 (--base-ms 600000, --inc-ms 0) with real wall-clock
+(default 12) at 15+0 (--base-ms 900000, --inc-ms 0) with real wall-clock
 tracking, FIDE insufficient-material dead-draw checks on flag, alternating
 colors, Best-of-3 rung gates (clinch at score > rung_games / 2, retry current
 depth on non-win), hot-reloaded Queen endpoint/token files, /move-stream
@@ -66,7 +66,7 @@ DEFAULT_OUT_DIR = Path("out/queen-sf19-climb")
 DEFAULT_ENDPOINT_FILE = Path("out/queen-sf19-climb/colab/endpoint.json")
 DEFAULT_QUEEN_TOKEN_FILE = Path("out/queen-sf19-climb/colab/token.txt")
 DEFAULT_RELAY_URL = "http://127.0.0.1:18781"
-DEFAULT_BASE_MS = 600_000
+DEFAULT_BASE_MS = 900_000
 DEFAULT_INC_MS = 0
 DEFAULT_START_DEPTH = 4
 DEFAULT_TARGET_DEPTH = 12
