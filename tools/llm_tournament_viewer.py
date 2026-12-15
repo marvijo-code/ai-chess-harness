@@ -1720,24 +1720,56 @@ function cardFor(id) {
   cards.set(id, c);
   return c;
 }
-function updateBar(el, game, side, now, engMode) {
+function initialClockMs(game, side) {
+  const cfg = (data && data.config) || {};
+  if (isArmageddon(game)) {
+    return side === "white" ? (cfg.armageddonWhiteMs || 600000) : (cfg.armageddonBlackMs || 450000);
+  }
+  if (typeof game.time_control_ms === "number" && game.time_control_ms >= 0) {
+    return game.time_control_ms;
+  }
+  return cfg.timeControlMs || 0;
+}
+function replayClockMs(game, side, ply) {
+  const moves = game.moves || [];
+  const limit = Math.min(moves.length, Math.max(0, ply | 0));
+  for (let i = limit - 1; i >= 0; i--) {
+    const m = moves[i];
+    if (!m || m.side !== side) continue;
+    if (typeof m.clock_ms === "number") return m.clock_ms;
+    const cfg = (data && data.config) || {};
+    const inc = isArmageddon(game) ? (cfg.armageddonIncrementMs ?? cfg.incrementMs ?? 0) : (cfg.incrementMs || 0);
+    let rem = initialClockMs(game, side);
+    for (let j = 0; j <= i; j++) {
+      const mj = moves[j];
+      if (mj && mj.side === side) rem = Math.max(0, rem - (mj.elapsed_ms || 0) + inc);
+    }
+    return rem;
+  }
+  return initialClockMs(game, side);
+}
+function updateBar(el, game, side, now, engMode, ply, total) {
   const live = isGameLive(game);
+  const replaying = typeof ply === "number" && typeof total === "number" && ply < total;
+  const moves = game.moves || [];
   const name = game[side];
   const s = standingRow(name);
-  const toMove = (game.fen || "").split(" ")[1] === "b" ? "black" : "white";
-  const moving = live && toMove === side;
+  const toMove = replaying
+    ? (ply > 0 && moves[ply - 1] ? (moves[ply - 1].side === "white" ? "black" : "white") : (moves[0] ? moves[0].side : "white"))
+    : ((game.fen || "").split(" ")[1] === "b" ? "black" : "white");
+  const moving = !replaying && live && toMove === side;
   const ticking = moving && game.thinking && game.thinking.side === side;
   const think = ticking && game.thinking.since_epoch_ms ? Math.max(0, now - game.thinking.since_epoch_ms) : 0;
-  // The side to move's clock runs down live from the moment its model starts thinking.
-  let clk = game.clocks ? game.clocks[side] : ((data.config || {}).timeControlMs || 0);
+  // During replay, show each player's clock at the viewed ply instead of the live/final clock.
+  let clk = replaying ? replayClockMs(game, side, ply) : (game.clocks ? game.clocks[side] : initialClockMs(game, side));
   if (ticking) clk = Math.max(0, clk - think);
-  const waiting = live && game.waiting && game.waiting.side === side;
+  const waiting = !replaying && live && game.waiting && game.waiting.side === side;
   const bs = data && data.backend_status && typeof data.backend_status === "object" ? data.backend_status : null;
-  const retryingSide = live && bs && bs.state === "retrying" && (!bs.player || bs.player === name) && toMove === side;
+  const retryingSide = !replaying && live && bs && bs.state === "retrying" && (!bs.player || bs.player === name) && toMove === side;
   const thinking = waiting ? "waiting for usage limit" : retryingSide ? `retrying ${bs.attempt || 1}/${bs.max_attempts || 1}` : ticking ? `thinking ${clock(think)}` : (moving ? "starting..." : "");
   const selectedEng = engMode === side;
-  el.classList.toggle("to-move", moving);
-  el.classList.toggle("live", live);
+  el.classList.toggle("to-move", replaying ? toMove === side : moving);
+  el.classList.toggle("live", !replaying && live);
   el.classList.add("clickable");
   el.classList.toggle("eng-selected", selectedEng);
   el.dataset.side = side;
@@ -2426,8 +2458,8 @@ function updateCard(c, game, now) {
     + `<span class="clk">White ${clock(cfg.armageddonWhiteMs || 600000)}, Black ${clock(cfg.armageddonBlackMs || 450000)}${armaInc ? `, +${Math.round(armaInc / 1000)} s` : ""}</span></span>` : "";
   setHTML(p.head, `<span class="tag ${koGame ? "ko" : ""}">${esc(label)}${pinned && ply < total ? " - replay" : ""}</span><span class="head-right">${onAir ? `<span class="air-tag" title="The spoken commentary is about this board">On commentary</span>` : ""}${pill}${flipBtn}${btn}</span>${arma}`);
   const engMode = engViewFor(game);
-  updateBar(p.top, game, flipped ? "white" : "black", now, engMode);
-  updateBar(p.bottom, game, flipped ? "black" : "white", now, engMode);
+  updateBar(p.top, game, flipped ? "white" : "black", now, engMode, ply, total);
+  updateBar(p.bottom, game, flipped ? "black" : "white", now, engMode, ply, total);
   const strip = focused && autoFocus && !focusPinned;   // only when the camera moves by itself
   p.strip.classList.toggle("on", strip);
   setHTML(p.striphead, strip ? liveStripHead(game.id, Date.now()) : "");
