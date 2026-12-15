@@ -50,7 +50,7 @@ QUEEN_MODEL_NAME = "princeton-nlp/queen_pawn-8"
 DEFAULT_QUEEN_ENDPOINT_FILE = Path("out/ai-natural-neon-orch/queen-colab/endpoint.json")
 DEFAULT_QUEEN_TOKEN_FILE = Path("out/ai-natural-neon-orch/queen-colab/.queen_token")
 DEFAULT_BASE_TIME_MS = 300_000
-DEFAULT_QUEEN_BASE_TIME_MS = 600_000
+DEFAULT_QUEEN_BASE_TIME_MS = 900_000
 DEFAULT_QUEEN_INC_MS = 0
 DEFAULT_QUEEN_FAST_STOP_AFTER = "best_move"
 DEFAULT_QUEEN_DISCONNECT_RETRIES = 4
@@ -3716,13 +3716,13 @@ def main(argv: list[str] | None = None) -> int:
         "--queen-base-time-ms",
         type=int,
         default=DEFAULT_QUEEN_BASE_TIME_MS,
-        help="Base clock per player in ms for games involving Queen (default: 600000 = 10 min)",
+        help="Base clock per player in ms for games involving Queen (default: 900000 = 15 min)",
     )
     parser.add_argument(
         "--queen-inc-ms",
         type=int,
         default=DEFAULT_QUEEN_INC_MS,
-        help="Per-move increment in ms for games involving Queen (default: 0 = strict 10+0)",
+        help="Per-move increment in ms for games involving Queen (default: 0 = strict 15+0)",
     )
     parser.add_argument(
         "--pid-file",
