@@ -1,6 +1,6 @@
 # Carlsen Mind Batch Report: merged_5_eras_100pct_career
 
-> Engine Version: `v0.49` | Updated: `2026-12-16T02:46:18Z` | Last Bump: Cycle 20 Colab NVIDIA L4 calibration: 2.0/4 pts, loss 0.551386 -> 0.551319 (delta -0.000067)
+> Engine Version: `v0.50` | Updated: `2026-12-16T04:09:19Z` | Last Bump: Cycle 22 Colab NVIDIA L4 calibration: 1.5/4 pts, loss 0.551574 -> 0.551559 (delta -0.000016)
 
 ## Summary
 - Games analyzed: 10125 (Wins: 5918, Draws: 2497, Losses: 1710, Win rate: 58.4%)
