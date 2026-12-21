@@ -409,3 +409,6 @@
 - [x] Emit unrounded `loss_before_raw`, `loss_after_raw`, `joint_loss_before_raw`, and `joint_loss_after_raw` in `engines/uci-carlsen-mind/torch_trainer.py` and `engines/uci-natural-theory/torch_trainer.py`, and gate promotions and version bumps on raw floats in `tools/train_chess_colab.py` and `tools/run_carlsen_mind_forever.py` (PRD 231).
 - [x] Add standalone `uci_natural_theory` scoped commit/push persistence (`weights.json`, `training_log.jsonl`) in `tools/run_carlsen_mind_forever.py` when theory promotes without a Carlsen version bump (PRD 231).
 - [x] Validate `python -m py_compile` across all 5 modified Python files and zero em/en-dash check across all modified files (Validation 131).
+- [x] Lichess hardest-100 fixture builder, puzzle gauntlet, fail-fast live suite and the from-nothing tool climb (PRD 232).
+- [x] Offline gauntlet, suite and climb tests green (Validation 132).
+- [ ] Live GLM 5.3 Flash baseline and tool climb on OpenRouter, spend reported (Validation 132).
