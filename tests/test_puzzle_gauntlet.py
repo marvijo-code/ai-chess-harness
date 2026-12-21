@@ -471,16 +471,19 @@ class ImportedToolsTests(unittest.TestCase):
     def test_engine_gets_the_imported_folder(self):
         import subscription_providers as sp
 
-        player = pg.player_config(tools_dir="C:/own", shared_tools=True, extra_dirs=["C:/imp"])
-        env = pls.engine_env(player, pg.engine_cfg())
-        self.assertEqual(env["LLM_EXTRA_TOOLS_DIRS"], "C:/imp")
-        self.assertNotIn("LLM_SHARED_TOOLS", env)
-        with mock.patch.dict(os.environ, {"LLM_EXTRA_TOOLS_DIRS": "C:/imp", "LLM_TOOLS_DIR": ""}):
-            client = sp.SubscriptionChessClient("openrouter-chat", lambda m: None)
-        self.assertEqual(client.extra_tool_dirs, [Path("C:/imp")])
-        with mock.patch.object(sp.player_tools_mod, "run_tools", return_value=sp.player_tools_mod.ToolsBlock()) as run:
-            client._tools_text(chess.Board(), {}, [])
-        self.assertEqual(run.call_args.kwargs["extra_dirs"], [Path("C:/imp")])
+        with tempfile.TemporaryDirectory() as tmp:
+            own = Path(tmp) / "own"
+            imp = Path(tmp) / "imp"
+            player = pg.player_config(tools_dir=str(own), shared_tools=True, extra_dirs=[str(imp)])
+            env = pls.engine_env(player, pg.engine_cfg())
+            self.assertEqual(env["LLM_EXTRA_TOOLS_DIRS"], str(imp))
+            self.assertNotIn("LLM_SHARED_TOOLS", env)
+            with mock.patch.dict(os.environ, {"LLM_EXTRA_TOOLS_DIRS": str(imp), "LLM_TOOLS_DIR": ""}):
+                client = sp.SubscriptionChessClient("openrouter-chat", lambda m: None)
+            self.assertEqual(client.extra_tool_dirs, [imp])
+            with mock.patch.object(sp.player_tools_mod, "run_tools", return_value=sp.player_tools_mod.ToolsBlock()) as run:
+                client._tools_text(chess.Board(), {}, [])
+            self.assertEqual(run.call_args.kwargs["extra_dirs"], [imp])
 
     def test_author_prompt_lists_borrowed_tools(self):
         text = climb.author_prompt("story", [], {}, 0, 0, 100, borrowed=["claude-loose-sweep: flags loose pieces"])
