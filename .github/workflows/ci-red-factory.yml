@@ -4,6 +4,7 @@ on:
   workflow_run:
     workflows: ["Chess Runner Docker Image", "Chess GPU Runner Docker Image"]
     types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       simulate_workflow:
