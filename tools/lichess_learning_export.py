@@ -3451,16 +3451,19 @@ APP_JS = r"""
     const hProg = getHabitProgress();
     const doneCount = habits.filter((_, hi) => !!hProg["s" + st.stage + "_" + hi]).length;
 
+    const cleanMonths = (v) => String(v == null ? "" : v).replace(/\s*(months?|mo)\b/gi, "").trim();
+    const cleanHours = (v) => String(v == null ? "" : v).replace(/\s*(hrs?\/(?:wk|week)|hours?\/(?:wk|week))\b/gi, "").trim();
+
     const stageTabsHtml = '<div class="stage-tabs">' + stages.map((s, idx) =>
       '<button type="button" class="stage-tab' + (idx === state.roadmapStage ? " active" : "") + '" data-stage-idx="' + idx + '">' +
-        '<div class="stage-tab-num">Stage ' + esc(s.stage) + " - " + esc(s.timelineMonths) + " mo</div>" +
+        '<div class="stage-tab-num">Stage ' + esc(s.stage) + " - " + esc(cleanMonths(s.timelineMonths)) + " mo</div>" +
         '<div class="stage-tab-range">' + esc(s.fromRating) + " -&gt; " + esc(s.toRating) + "</div>" +
         '<div class="stage-tab-name">' + esc(s.title) + "</div>" +
       "</button>"
     ).join("") + "</div>";
 
     const splitHtml = '<div style="margin-bottom:14px;">' +
-      '<div style="display:flex;justify-content:space-between;margin-bottom:6px;font-size:13px;"><strong>Weekly Training Split (' + esc(st.weeklyHours) + ' hrs/week)</strong><span class="muted">Timeline: ' + esc(st.timelineMonths) + " months</span></div>" +
+      '<div style="display:flex;justify-content:space-between;margin-bottom:6px;font-size:13px;"><strong>Weekly Training Split (' + esc(cleanHours(st.weeklyHours)) + ' hrs/week)</strong><span class="muted">Timeline: ' + esc(cleanMonths(st.timelineMonths)) + " months</span></div>" +
       '<div class="split-bar">' + splits.map((sp, i) =>
         '<div style="width:' + sp.pct + "%;background:" + splitColors[i % splitColors.length] + ';" title="' + esc(sp.area + ": " + sp.pct + "%") + '"></div>'
       ).join("") + "</div>" +
