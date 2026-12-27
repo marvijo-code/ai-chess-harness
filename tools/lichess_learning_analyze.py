@@ -1717,6 +1717,7 @@ def build_profile_and_history(
     username: str,
     profile_raw: dict[str, Any] | None,
     history_raw: list[dict[str, Any]] | None,
+    games: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, list[list[Any]]]]:
     rating_history: dict[str, list[list[Any]]] = {}
     peaks_by_perf: dict[str, tuple[int, str]] = {}
@@ -1748,6 +1749,39 @@ def build_profile_and_history(
                 perf_key = PERF_HISTORY_MAP.get(name, name.lower())
                 if best_r > 0:
                     peaks_by_perf[perf_key] = (best_r, best_date)
+
+    # Fallback: synthesize exact daily rating history and peaks from games.ndjson
+    # whenever Lichess /rating-history is empty or omits a perf.
+    if games:
+        label_by_perf = {
+            "blitz": "Blitz",
+            "bullet": "Bullet",
+            "rapid": "Rapid",
+            "classical": "Classical",
+        }
+        daily_by_perf: dict[str, dict[str, int]] = {}
+        game_peaks: dict[str, tuple[int, str]] = {}
+        for g in sorted(games, key=lambda x: int(x.get("ts") or 0)):
+            pk = str(g.get("perf") or "").lower()
+            if pk not in label_by_perf:
+                continue
+            my_r = g.get("myR")
+            ts_ms = int(g.get("ts") or 0)
+            if my_r is None or ts_ms <= 0:
+                continue
+            post_r = int(my_r) + int(g.get("ratingDiff") or 0)
+            dt_sast = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc) + timedelta(hours=2)
+            day_str = dt_sast.strftime("%Y-%m-%d")
+            daily_by_perf.setdefault(pk, {})[day_str] = post_r
+            cur_peak = game_peaks.get(pk)
+            if cur_peak is None or post_r >= cur_peak[0]:
+                game_peaks[pk] = (post_r, day_str)
+        for pk, day_map in daily_by_perf.items():
+            label = label_by_perf[pk]
+            if label not in rating_history and day_map:
+                rating_history[label] = [[d, day_map[d]] for d in sorted(day_map.keys())]
+            if pk not in peaks_by_perf and pk in game_peaks:
+                peaks_by_perf[pk] = game_peaks[pk]
 
     p_raw = profile_raw if isinstance(profile_raw, dict) else {}
     canon_user = str(p_raw.get("username") or username)
@@ -2854,11 +2888,14 @@ def main(argv: list[str] | None = None) -> int:
 
     profile_raw = load_json_optional(profile_path)
     history_raw = load_json_optional(history_path)
-    profile_obj, rating_history = build_profile_and_history(username, profile_raw, history_raw)
-    canon_username = profile_obj["username"]
+    canon_username = str((profile_raw or {}).get("username") or username)
 
     games = load_games(games_path, canon_username, max_games=max(0, int(args.max_games)))
     log(f"[Load] Loaded {len(games)} standard games for {canon_username} from {games_path}")
+    profile_obj, rating_history = build_profile_and_history(
+        username, profile_raw, history_raw, games=games
+    )
+    canon_username = profile_obj["username"]
 
     engine_name = probe_engine_name(sf_path)
     cache_path = data_dir / "sf_pass1_cache.jsonl"
