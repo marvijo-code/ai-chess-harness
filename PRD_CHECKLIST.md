@@ -412,3 +412,7 @@
 - [x] Lichess hardest-100 fixture builder, puzzle gauntlet, fail-fast live suite and the from-nothing tool climb (PRD 232).
 - [x] Offline gauntlet, suite and climb tests green (Validation 132).
 - [ ] Live GLM 5.3 Flash baseline and tool climb on OpenRouter, spend reported (Validation 132).
+- [x] Build `tools/lichess_learning_analyze.py` 2-pass Stockfish 19 career analyzer and align all JSON schemas (`res`, `gmRoadmap`, `clockBuckets`, `flaggingStats`, `sessionCurve`, `tiltByStreak`, `rematchStats`, `drills` MultiPV `pvSan`/phase/theme, `oppBrackets`, `motifs`, `endgames`), lowercase filenames, and portable Stockfish path detection (PRD 233).
+- [x] Build `tools/lichess_learning_export.py` deterministic self-contained zero-CDN Lichess Learning SPA with global slice filter, 7 workspaces, URL-synced pagination defaulting to 10/page (`10, 25, 50, 100`), live any-user Lichess API mode, and defense-in-depth escaping (PRD 233).
+- [x] Integrate `#lichessLearningLink` into `tools/llm_tournament_viewer.py` `#hdrLinks` (hosted `/ai-chess/learning/`, local `/learning`, hidden in `body.stream`) and serve `/learning`, `/learning/`, and `.json`-restricted `/learning/data/<file>` in `Handler.do_GET` (PRD 233).
+- [x] Validate `python -m py_compile`, 5-game end-to-end analyzer-to-UI schema verification, deterministic HTML export, `node --check` on extracted JS for both pages, `FILE-INDEX.md --check`, and zero em/en-dash check (Validation 133).
