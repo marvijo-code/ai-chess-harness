@@ -1388,28 +1388,32 @@ APP_JS = r"""
       : ["id","ts","perf","color","res","term","myR","oppR","opp","eco","opening","plies","acc","acpl","bl","mi","in","maxAdv","minAdv","evalM12"];
     const idx = {};
     cols.forEach((c, i) => { idx[c] = i; });
-    return gamesData.rows.map(r => ({
-      id: r[idx.id],
-      ts: r[idx.ts],
-      perf: String(r[idx.perf] || "").toLowerCase(),
-      color: String(r[idx.color] || "").toLowerCase(),
-      res: String(r[idx.res] || "").toLowerCase(),
-      term: String(r[idx.term] || "").toLowerCase(),
-      myR: r[idx.myR],
-      oppR: r[idx.oppR],
-      opp: r[idx.opp] || "Unknown",
-      eco: r[idx.eco] || "",
-      opening: r[idx.opening] || "Unknown",
-      plies: r[idx.plies] || 0,
-      acc: r[idx.acc],
-      acpl: r[idx.acpl],
-      bl: r[idx.bl] || 0,
-      mi: r[idx.mi] || 0,
-      inacc: r[idx["in"]] || 0,
-      maxAdv: r[idx.maxAdv],
-      minAdv: r[idx.minAdv],
-      evalM12: r[idx.evalM12]
-    }));
+    return gamesData.rows.map(r => {
+      const rawRes = String(r[idx.res] || "").toLowerCase();
+      const normRes = (rawRes === "w" || rawRes === "win") ? "win" : (rawRes === "l" || rawRes === "loss") ? "loss" : "draw";
+      return {
+        id: r[idx.id],
+        ts: r[idx.ts],
+        perf: String(r[idx.perf] || "").toLowerCase(),
+        color: String(r[idx.color] || "").toLowerCase(),
+        res: normRes,
+        term: String(r[idx.term] || "").toLowerCase(),
+        myR: r[idx.myR],
+        oppR: r[idx.oppR],
+        opp: r[idx.opp] || "Unknown",
+        eco: r[idx.eco] || "",
+        opening: r[idx.opening] || "Unknown",
+        plies: r[idx.plies] || 0,
+        acc: r[idx.acc],
+        acpl: r[idx.acpl],
+        bl: r[idx.bl] || 0,
+        mi: r[idx.mi] || 0,
+        inacc: r[idx["in"]] || 0,
+        maxAdv: r[idx.maxAdv],
+        minAdv: r[idx.minAdv],
+        evalM12: r[idx.evalM12]
+      };
+    });
   }
 
   // =========================================================================
@@ -1649,7 +1653,7 @@ APP_JS = r"""
       let maxAdv = null, minAdv = null, evalM12 = null;
       let lastEvalForMe = null;
       let opBlunder = false;
-      const phaseMoves = { opening: [], early_mg: [], late_mg: [], endgame: [] };
+      const phaseMoves = { opening: [], early_mid: [], late_mid: [], endgame: [] };
       const clockEntries = [];
       const motifsHit = [];
       let endgameType = null;
@@ -1713,7 +1717,7 @@ APP_JS = r"""
           else if (isIn) inacc++;
           if (isBl && moveNum <= 12) opBlunder = true;
 
-          const pKey = moveNum <= 12 ? "opening" : moveNum <= 25 ? "early_mg" : moveNum <= 40 ? "late_mg" : "endgame";
+          const pKey = moveNum <= 12 ? "opening" : moveNum <= 25 ? "early_mid" : moveNum <= 40 ? "late_mid" : "endgame";
           phaseMoves[pKey].push({ cpLoss, wpDrop, isBl, isMi, isIn });
 
           const clkCs = clocks[ply];
@@ -1727,7 +1731,7 @@ APP_JS = r"""
           if (isBl && fenBefore && an.best && drills.length < 180) {
             let theme = "missed_tactic", themeLabel = "Missed Tactic";
             if (evalAfterMate != null && ((isWhite && evalAfterMate < 0) || (!isWhite && evalAfterMate > 0))) {
-              theme = "walked_into_mate"; themeLabel = "Walked Into Mate";
+              theme = "allowed_mate"; themeLabel = "Allowed Mate";
             } else if (moveNum <= 12) {
               theme = "opening_trap"; themeLabel = "Opening Trap";
             } else if (moveNum >= 41) {
@@ -1754,7 +1758,7 @@ APP_JS = r"""
               eco: (g.opening && g.opening.eco) || "",
               ply: ply + 1,
               moveNumber: moveNum,
-              phase: pKey === "opening" ? "Opening" : pKey === "early_mg" ? "Early Middlegame" : pKey === "late_mg" ? "Late Middlegame" : "Endgame",
+              phase: pKey,
               fen: fenBefore,
               prevUci,
               playedUci: curUci,
@@ -1995,8 +1999,8 @@ APP_JS = r"""
     const treeW = {}, treeB = {};
     const phaseAgg = {
       opening: { key: "opening", label: "Opening (1-12)", moves: 0, cp: 0, wp: 0, bl: 0, mi: 0, inacc: 0 },
-      early_mg: { key: "early_mg", label: "Early Middlegame (13-25)", moves: 0, cp: 0, wp: 0, bl: 0, mi: 0, inacc: 0 },
-      late_mg: { key: "late_mg", label: "Late Middlegame (26-40)", moves: 0, cp: 0, wp: 0, bl: 0, mi: 0, inacc: 0 },
+      early_mid: { key: "early_mid", label: "Early Middlegame (13-25)", moves: 0, cp: 0, wp: 0, bl: 0, mi: 0, inacc: 0 },
+      late_mid: { key: "late_mid", label: "Late Middlegame (26-40)", moves: 0, cp: 0, wp: 0, bl: 0, mi: 0, inacc: 0 },
       endgame: { key: "endgame", label: "Endgame (41+)", moves: 0, cp: 0, wp: 0, bl: 0, mi: 0, inacc: 0 }
     };
     const motifCounts = {};
@@ -2235,7 +2239,7 @@ APP_JS = r"""
       hung_piece: "Hung Piece",
       missed_tactic: "Missed Tactic",
       missed_mate: "Missed Mate",
-      walked_into_mate: "Walked Into Mate",
+      allowed_mate: "Allowed Mate",
       king_safety: "King Safety",
       endgame_throw: "Endgame Throw",
       opening_trap: "Opening Trap"
@@ -2547,7 +2551,8 @@ APP_JS = r"""
       time_trouble: "clock",
       opening_leaks: "openings",
       endgame_leaks: "phases",
-      tilt_fatigue: "clock"
+      tilt_fatigue: "clock",
+      tilt_sessions: "clock"
     };
     const leakRowsHtml = leaks.length ? leaks.map(lk => {
       const wPct = Math.max(2, Math.round(((Number(lk.estimatedEloCost) || 0) / maxLeakElo) * 100));
@@ -2731,7 +2736,7 @@ APP_JS = r"""
       ["Blitz", "Rapid", "Bullet"].forEach(k => {
         if (!state.ratingSeries[k]) return;
         const pt = nearest(rh[k], t);
-        if (pt) lines.push("<div><strong>" + k + ":</strong> " + pt[1] + ' <span class="muted">(' + pt[0] + ")</span></div>");
+        if (pt) lines.push("<div><strong>" + esc(k) + ":</strong> " + esc(pt[1]) + ' <span class="muted">(' + esc(pt[0]) + ")</span></div>");
       });
       if (!lines.length) { tip.hidden = true; return; }
       tip.innerHTML = lines.join("");
@@ -2750,19 +2755,50 @@ APP_JS = r"""
   // =========================================================================
   // Workspace 2: Interactive Blunder Trainer
   // =========================================================================
+  function normalizePhaseKey(raw) {
+    const v = String(raw || "").toLowerCase().trim();
+    if (v === "early middlegame" || v === "early_mg") return "early_mid";
+    if (v === "late middlegame" || v === "late_mg") return "late_mid";
+    return v;
+  }
+
+  function normalizePvMoves(pvSan, fallbackMove) {
+    if (Array.isArray(pvSan) && pvSan.length) return pvSan;
+    if (typeof pvSan === "string" && pvSan.trim()) {
+      const toks = pvSan.trim().split(/\s+/).filter(tok => !/^\d+\.+$/.test(tok));
+      if (toks.length) return toks;
+    }
+    return fallbackMove ? [fallbackMove] : [];
+  }
+
   function filteredDrills() {
     const all = (state.analysis && Array.isArray(state.analysis.drills)) ? state.analysis.drills : [];
     const prog = getDrillProgress();
     const f = state.drillFilters;
+    let anchorMs = Date.now();
+    if (state.gamesObjects.length) {
+      let maxTs = 0;
+      for (let i = 0; i < state.gamesObjects.length; i++) {
+        const ts = state.gamesObjects[i].ts;
+        const ms = typeof ts === "number" ? (ts > 1e12 ? ts : ts * 1000) : Date.parse(ts);
+        if (isFinite(ms) && ms > maxTs) maxTs = ms;
+      }
+      if (maxTs > 0) anchorMs = maxTs;
+    }
     return all.filter(d => {
       if (state.slice === "blitz" || state.slice === "bullet" || state.slice === "rapid") {
         if (String(d.perf || "").toLowerCase() !== state.slice) return false;
       } else if (state.slice === "white" || state.slice === "black") {
         if (String(d.color || "").toLowerCase() !== state.slice) return false;
+      } else if (state.slice === "recent_12m" || state.slice === "recent_90d") {
+        const dMs = Date.parse(d.date || "");
+        const days = state.slice === "recent_12m" ? 365 : 90;
+        if (isFinite(dMs) && anchorMs - dMs > days * 86400 * 1000) return false;
       }
-      if (f.theme !== "all" && String(d.theme || "").toLowerCase() !== f.theme) return false;
+      const dTheme = String(d.theme || "").toLowerCase() === "walked_into_mate" ? "allowed_mate" : String(d.theme || "").toLowerCase();
+      if (f.theme !== "all" && dTheme !== f.theme) return false;
       if (f.color !== "both" && String(d.color || "").toLowerCase() !== f.color) return false;
-      if (f.phase !== "all" && String(d.phase || "").toLowerCase() !== f.phase) return false;
+      if (f.phase !== "all" && normalizePhaseKey(d.phase) !== f.phase) return false;
       const p = prog[d.id];
       const st = !p ? "unsolved" : (p.status === "solved" ? "solved" : "review");
       if (f.status !== "all" && st !== f.status) return false;
@@ -2819,7 +2855,7 @@ APP_JS = r"""
     const lines = Array.isArray(drill.topLines) ? drill.topLines : [];
     const line = lines[lineIdx];
     if (!line) return null;
-    const moves = Array.isArray(line.pvSan) ? line.pvSan : [];
+    const moves = normalizePvMoves(line.pvSan, line.san || line.uci);
     let st = ChessCore.parseFen(drill.fen);
     let lastFrom = -1, lastTo = -1;
     const maxStep = Math.min(stepIdx, moves.length - 1);
@@ -2849,12 +2885,18 @@ APP_JS = r"""
       ["hung_piece", "Hung Piece"],
       ["missed_tactic", "Missed Tactic"],
       ["missed_mate", "Missed Mate"],
-      ["walked_into_mate", "Walked Into Mate"],
+      ["allowed_mate", "Allowed Mate"],
       ["opening_trap", "Opening Trap"],
       ["endgame_throw", "Endgame Throw"],
       ["king_safety", "King Safety"]
     ];
-    const phaseOptions = ["all", "Opening", "Early Middlegame", "Late Middlegame", "Endgame"];
+    const phaseOptions = [
+      ["all", "All Phases"],
+      ["opening", "Opening"],
+      ["early_mid", "Early Middlegame"],
+      ["late_mid", "Late Middlegame"],
+      ["endgame", "Endgame"]
+    ];
 
     const filterBar = '<div class="panel" style="padding:10px 14px;">' +
       '<div class="filter-bar" style="margin-bottom:0;">' +
@@ -2865,7 +2907,7 @@ APP_JS = r"""
           [["both", "Both Colors"], ["white", "As White"], ["black", "As Black"]].map(o => '<option value="' + o[0] + '"' + (state.drillFilters.color === o[0] ? " selected" : "") + ">" + o[1] + "</option>").join("") +
         "</select>" +
         '<select class="select" id="drillPhaseSel" aria-label="Filter by game phase">' +
-          phaseOptions.map(p => '<option value="' + p.toLowerCase() + '"' + (state.drillFilters.phase === p.toLowerCase() ? " selected" : "") + ">" + (p === "all" ? "All Phases" : p) + "</option>").join("") +
+          phaseOptions.map(p => '<option value="' + p[0] + '"' + (state.drillFilters.phase === p[0] ? " selected" : "") + ">" + p[1] + "</option>").join("") +
         "</select>" +
         '<select class="select" id="drillStatusSel" aria-label="Filter by mastery status">' +
           [["all", "All Status"], ["unsolved", "Unsolved"], ["review", "Needs Review"], ["solved", "Solved"]].map(o => '<option value="' + o[0] + '"' + (state.drillFilters.status === o[0] ? " selected" : "") + ">" + o[1] + "</option>").join("") +
@@ -2982,7 +3024,7 @@ APP_JS = r"""
         pvNav +
         '<div style="border:1px solid var(--line);border-radius:6px;">' +
         (topLines.length ? topLines.map((tl, li) => {
-          const pv = Array.isArray(tl.pvSan) && tl.pvSan.length ? tl.pvSan : [tl.san || tl.uci];
+          const pv = normalizePvMoves(tl.pvSan, tl.san || tl.uci);
           return '<div class="pv-line">' +
             '<span class="pv-score">#' + (li + 1) + " " + esc(fmtEvalCp(tl.cp, tl.mate)) + "</span>" +
             pv.map((mvSan, si) => {
@@ -3480,7 +3522,13 @@ APP_JS = r"""
       if (f.res !== "all" && g.res !== f.res) return false;
       if (f.perf !== "all" && g.perf !== f.perf) return false;
       if (f.color !== "all" && g.color !== f.color) return false;
-      if (f.term !== "all" && g.term !== f.term) return false;
+      if (f.term !== "all") {
+        if (f.term === "timeout") {
+          if (g.term !== "timeout" && g.term !== "outoftime") return false;
+        } else if (g.term !== f.term) {
+          return false;
+        }
+      }
       if (q) {
         const hay = (g.opp + " " + g.opening + " " + g.eco + " " + g.id).toLowerCase();
         if (!hay.includes(q)) return false;
@@ -3824,7 +3872,8 @@ APP_JS = r"""
       const active = filteredDrills().find(d => d.id === state.activeDrillId);
       if (active) {
         const line = (active.topLines || [])[state.drillPvView.lineIdx];
-        const maxIdx = line && Array.isArray(line.pvSan) ? line.pvSan.length - 1 : 0;
+        const pvMoves = line ? normalizePvMoves(line.pvSan, line.san || line.uci) : [];
+        const maxIdx = pvMoves.length ? pvMoves.length - 1 : 0;
         if (state.drillPvView.stepIdx < maxIdx) {
           state.drillPvView = buildPvPosition(active, state.drillPvView.lineIdx, state.drillPvView.stepIdx + 1);
           renderMainOnly();
@@ -4004,7 +4053,7 @@ def build_page(
         },
         separators=(",", ":"),
         sort_keys=True,
-    )
+    ).replace("</", "<\\/")
     title = f"Lichess Learning - {default_user}"
     return (
         "<!DOCTYPE html>\n"

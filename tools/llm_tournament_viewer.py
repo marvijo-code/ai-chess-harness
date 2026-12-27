@@ -5669,7 +5669,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
         elif url.path.startswith("/learning/data/"):
             name = unquote(url.path[len("/learning/data/"):])
-            if not SAFE_LEARNING_FILE.match(name) or ".." in name:
+            if not SAFE_LEARNING_FILE.match(name) or ".." in name or not name.lower().endswith(".json"):
                 self._send(404, b"not found", "text/plain")
                 return
             learning_root = LEARNING_DIR.resolve()
@@ -5677,8 +5677,7 @@ class Handler(BaseHTTPRequestHandler):
             if target.parent != learning_root or not target.is_file():
                 self._send(404, b"not found", "text/plain")
                 return
-            ctype = "application/json; charset=utf-8" if target.suffix.lower() == ".json" else "application/octet-stream"
-            self._send(200, target.read_bytes(), ctype)
+            self._send(200, target.read_bytes(), "application/json; charset=utf-8")
         elif url.path == "/api/tournament":
             wanted = (parse_qs(url.query).get("id") or [""])[0]
             if wanted and not safe_id(wanted):

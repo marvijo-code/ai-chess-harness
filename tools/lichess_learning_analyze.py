@@ -102,20 +102,19 @@ TERM_LABELS = {
 DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 OPP_BRACKETS = [
-    ("much_lower", "<= -150", -100000, -150),
-    ("lower", "-149 to -50", -149, -50),
-    ("even", "-49 to +49", -49, 49),
-    ("higher", "+50 to +149", 50, 149),
-    ("much_higher", ">= +150", 150, 100000),
+    ("lt_1600", "<1600", 0, 1599),
+    ("1600_1799", "1600-1799", 1600, 1799),
+    ("1800_1999", "1800-1999", 1800, 1999),
+    ("2000_2199", "2000-2199", 2000, 2199),
+    ("2200_plus", "2200+", 2200, 100000),
 ]
 
 SESSION_BUCKETS = [
     ("1", "Game 1", 1, 1),
-    ("2-3", "Games 2-3", 2, 3),
-    ("4-6", "Games 4-6", 4, 6),
-    ("7-10", "Games 7-10", 7, 10),
-    ("11-15", "Games 11-15", 11, 15),
-    ("16+", "Games 16+", 16, 100000),
+    ("2-3", "2-3", 2, 3),
+    ("4-6", "4-6", 4, 6),
+    ("7-10", "7-10", 7, 10),
+    ("11+", "11+", 11, 100000),
 ]
 
 PERF_HISTORY_MAP = {
@@ -242,19 +241,25 @@ def detect_stockfish_path(explicit: str | None) -> Path:
             return p
         raise FileNotFoundError(f"Stockfish binary not found at: {explicit}")
 
+    env_sf = os.environ.get("STOCKFISH_PATH")
+    if env_sf:
+        p_env = Path(env_sf)
+        if p_env.is_file():
+            return p_env
+
     repo_root = Path(__file__).resolve().parents[1]
     candidates: list[Path] = []
     if sys.platform == "win32":
         candidates.extend([
-            Path("out/sf19/stockfish/stockfish-windows-x86-64-universal.exe"),
             repo_root / "out/sf19/stockfish/stockfish-windows-x86-64-universal.exe",
-            Path(r"C:\dev\chess-harness-codex\out\sf19\stockfish\stockfish-windows-x86-64-universal.exe"),
+            Path("out/sf19/stockfish/stockfish-windows-x86-64-universal.exe"),
+            Path.home() / "sf19/stockfish/stockfish-windows-x86-64-universal.exe",
         ])
     else:
         candidates.extend([
-            Path("/home/marvijo/sf19/stockfish/stockfish-linux-x86-64-universal"),
-            Path("out/sf19/stockfish/stockfish-linux-x86-64-universal"),
             repo_root / "out/sf19/stockfish/stockfish-linux-x86-64-universal",
+            Path("out/sf19/stockfish/stockfish-linux-x86-64-universal"),
+            Path.home() / "sf19/stockfish/stockfish-linux-x86-64-universal",
         ])
 
     for cand in candidates:
@@ -266,7 +271,7 @@ def detect_stockfish_path(explicit: str | None) -> Path:
         return Path(which_sf)
 
     raise FileNotFoundError(
-        "Could not auto-detect Stockfish 19 binary. Pass --stockfish <path>."
+        "Could not auto-detect Stockfish 19 binary. Pass --stockfish <path> or set STOCKFISH_PATH."
     )
 
 
@@ -726,6 +731,17 @@ def format_pv_san(board: chess.Board, pv: list[chess.Move], max_plies: int = 8) 
     return " ".join(parts)
 
 
+def pv_to_san_list(board: chess.Board, pv: list[chess.Move], max_plies: int = 8) -> list[str]:
+    sim = board.copy(stack=False)
+    out: list[str] = []
+    for mv in pv[:max_plies]:
+        if mv not in sim.legal_moves:
+            break
+        out.append(sim.san(mv))
+        sim.push(mv)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Pass 1: Per-Game Analysis (Worker Function)
 # ---------------------------------------------------------------------------
@@ -1155,6 +1171,7 @@ def _analyze_drill_core(
         return None
 
     top_lines: list[dict[str, Any]] = []
+    best_pv_str = ""
     for info in infos:
         pv = info.get("pv") or []
         if not pv:
@@ -1163,12 +1180,14 @@ def _analyze_drill_core(
         if mv0 not in board.legal_moves:
             continue
         cp_val, mate_val = pov_score_to_cp_and_mate(info["score"], user_color)
+        if not top_lines:
+            best_pv_str = format_pv_san(board, pv, max_plies=8)
         top_lines.append({
             "uci": mv0.uci(),
             "san": board.san(mv0),
             "cp": cp_val,
             "mate": mate_val,
-            "pvSan": format_pv_san(board, pv, max_plies=8),
+            "pvSan": pv_to_san_list(board, pv, max_plies=8),
         })
 
     if not top_lines:
@@ -1240,7 +1259,7 @@ def _analyze_drill_core(
         mate_before=mate_before,
         mate_after=mate_after,
         win_drop=win_drop,
-        best_pv_san=best_line["pvSan"],
+        best_pv_san=best_pv_str,
         refutation_pv_san=refutation_pv_san,
     )
 
@@ -1360,6 +1379,7 @@ def normalize_game_record(raw: dict[str, Any], user_lower: str) -> dict[str, Any
     created_at = int(raw.get("createdAt") or 0)
     clock_meta = raw.get("clock") or {}
     clock_initial = clock_meta.get("initial")
+    clock_increment = clock_meta.get("increment")
 
     perf = str(raw.get("perf") or raw.get("speed") or "other").lower()
     rating_diff = me_info.get("ratingDiff")
@@ -1389,6 +1409,7 @@ def normalize_game_record(raw: dict[str, Any], user_lower: str) -> dict[str, Any
         "initialFen": raw.get("initialFen"),
         "clocks": raw.get("clocks"),
         "clockInitial": float(clock_initial) if clock_initial is not None else None,
+        "clockIncrement": float(clock_increment) if clock_increment is not None else 0.0,
         "analysis": raw.get("analysis"),
     }
 
@@ -1964,7 +1985,9 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
             "flaggingStats": {
                 "totalOutOfTime": 0,
                 "flaggedByOpp": 0,
+                "flaggedTotal": 0,
                 "oppFlaggedByMe": 0,
+                "oppFlaggedTotal": 0,
                 "flagLossPctOfGames": 0.0,
                 "flagLossPctOfLosses": 0.0,
                 "flaggedWhileWinning": 0,
@@ -1975,6 +1998,9 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
             "tiltByStreak": [],
             "sessionCurve": [],
             "rematchStats": {
+                "freshGames": 0,
+                "freshWinPct": 0.0,
+                "rematchGames": 0,
                 "totalRematches": 0,
                 "rematchWins": 0,
                 "rematchDraws": 0,
@@ -2078,15 +2104,38 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
 
     # Clock buckets
     clk_acc: dict[str, list[float]] = {b: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] for b in CLOCK_BUCKET_ORDER}
+    think_sum: dict[str, float] = {b: 0.0 for b in CLOCK_BUCKET_ORDER}
+    think_cnt: dict[str, int] = {b: 0 for b in CLOCK_BUCKET_ORDER}
     for g in chrono:
         for bk, arr in (g.get("clocks") or {}).items():
             if bk in clk_acc:
                 for i in range(6):
                     clk_acc[bk][i] += float(arr[i])
+        raw_clocks = g.get("rawClocks")
+        if raw_clocks and isinstance(raw_clocks, list):
+            clk_init = g.get("clockInitial")
+            clk_inc = float(g.get("clockIncrement") or 0.0)
+            start_ply = 0 if g.get("color") == "white" else 1
+            for ply in range(start_ply, len(raw_clocks), 2):
+                clk_after = raw_clocks[ply] / 100.0
+                if ply >= 2 and (ply - 2) < len(raw_clocks):
+                    clk_before = raw_clocks[ply - 2] / 100.0
+                    think_sec = max(0.0, clk_before + clk_inc - clk_after)
+                elif ply < 2 and clk_init is not None:
+                    clk_before = float(clk_init)
+                    think_sec = max(0.0, clk_before - clk_after)
+                else:
+                    continue
+                cb = clock_to_bucket(clk_before)
+                if cb in think_sum:
+                    think_sum[cb] += think_sec
+                    think_cnt[cb] += 1
     total_clk_moves = sum(v[0] for v in clk_acc.values())
     clock_buckets_out: list[dict[str, Any]] = []
     for bk in CLOCK_BUCKET_ORDER:
         mv_cnt, a_sum, cp_sum, bl_c, mi_c, in_c = clk_acc[bk]
+        bl_p100 = round(100.0 * bl_c / mv_cnt, 2) if mv_cnt > 0 else 0.0
+        avg_think = round(think_sum[bk] / think_cnt[bk], 1) if think_cnt[bk] > 0 else None
         clock_buckets_out.append({
             "bucket": bk,
             "moves": int(mv_cnt),
@@ -2096,7 +2145,9 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
             "blunders": int(bl_c),
             "mistakes": int(mi_c),
             "inaccuracies": int(in_c),
-            "blundersPer100": round(100.0 * bl_c / mv_cnt, 2) if mv_cnt > 0 else 0.0,
+            "blundersPer100": bl_p100,
+            "blunderPct": bl_p100,
+            "avgThinkSec": avg_think,
         })
 
     # Motifs
@@ -2112,11 +2163,13 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
     motifs_out: list[dict[str, Any]] = []
     for mk, label in MOTIF_META:
         cnt, cp_sum, wd_sum, g_cnt = motif_acc[mk]
+        pct_bl = round(100.0 * cnt / total_motif_bl, 1) if total_motif_bl > 0 else 0.0
         motifs_out.append({
             "key": mk,
             "label": label,
             "count": int(cnt),
-            "pctOfBlunders": round(100.0 * cnt / total_motif_bl, 1) if total_motif_bl > 0 else 0.0,
+            "pctOfBlunders": pct_bl,
+            "pct": pct_bl,
             "games": int(g_cnt),
             "pctOfGames": round(100.0 * g_cnt / n, 1),
             "avgCpLoss": round(cp_sum / cnt, 1) if cnt > 0 else 0.0,
@@ -2140,16 +2193,18 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
         ed = sum(1 for x in items if x["res"] == "D")
         el = ecnt - ew - ed
         entry_evals = [x["endgameEntryEval"] for x in items if x.get("endgameEntryEval") is not None]
-        win_ent = [x for x in items if (x.get("endgameEntryEval") or 0) >= 150]
+        win_ent = [x for x in items if (x.get("endgameEntryEval") or 0) >= 200]
         win_conv = sum(1 for x in win_ent if x["res"] == "W")
-        eq_ent = [x for x in items if -150 < (x.get("endgameEntryEval") or 0) < 150]
+        eq_ent = [x for x in items if -200 < (x.get("endgameEntryEval") or 0) < 200]
         eq_score = (
             100.0 * (sum(1 for x in eq_ent if x["res"] == "W") + 0.5 * sum(1 for x in eq_ent if x["res"] == "D")) / len(eq_ent)
             if eq_ent else None
         )
-        los_ent = [x for x in items if (x.get("endgameEntryEval") or 0) <= -150]
+        los_ent = [x for x in items if (x.get("endgameEntryEval") or 0) <= -200]
         los_saved = sum(1 for x in los_ent if x["res"] != "L")
         eg_accs = [x["acc"] for x in items if x.get("acc") is not None]
+        win_conv_pct = round(100.0 * win_conv / len(win_ent), 1) if win_ent else None
+        los_saved_pct = round(100.0 * los_saved / len(los_ent), 1) if los_ent else None
         endgames_out.append({
             "type": et,
             "games": ecnt,
@@ -2161,11 +2216,13 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
             "avgEntryEval": round(sum(entry_evals) / len(entry_evals), 1) if entry_evals else None,
             "winningEntered": len(win_ent),
             "winningConverted": win_conv,
-            "winningConversionPct": round(100.0 * win_conv / len(win_ent), 1) if win_ent else None,
+            "winningConversionPct": win_conv_pct,
+            "conversionWhenAheadPct": win_conv_pct,
             "equalEntered": len(eq_ent),
             "equalScorePct": round(eq_score, 1) if eq_score is not None else None,
             "losingEntered": len(los_ent),
-            "losingSavedPct": round(100.0 * los_saved / len(los_ent), 1) if los_ent else None,
+            "losingSavedPct": los_saved_pct,
+            "saveWhenBehindPct": los_saved_pct,
             "accuracy": round(sum(eg_accs) / len(eg_accs), 2) if eg_accs else None,
             "blundersPerGame": round(sum(int(x.get("bl") or 0) for x in items) / ecnt, 2),
         })
@@ -2175,13 +2232,15 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
     oot_games = [g for g in chrono if g["term"] in ("outoftime", "timeout")]
     flagged_by_opp = [g for g in oot_games if g["res"] == "L"]
     opp_flagged_by_me = [g for g in oot_games if g["res"] == "W"]
-    flagged_win = sum(1 for g in flagged_by_opp if (g.get("lastEval") or 0) >= 150)
-    flagged_eq = sum(1 for g in flagged_by_opp if -150 < (g.get("lastEval") or 0) < 150)
-    flagged_los = sum(1 for g in flagged_by_opp if (g.get("lastEval") or 0) <= -150)
+    flagged_win = sum(1 for g in flagged_by_opp if (g.get("lastEval") or 0) >= 200)
+    flagged_eq = sum(1 for g in flagged_by_opp if -200 < (g.get("lastEval") or 0) < 200)
+    flagged_los = sum(1 for g in flagged_by_opp if (g.get("lastEval") or 0) <= -200)
     flagging_stats = {
         "totalOutOfTime": len(oot_games),
         "flaggedByOpp": len(flagged_by_opp),
+        "flaggedTotal": len(flagged_by_opp),
         "oppFlaggedByMe": len(opp_flagged_by_me),
+        "oppFlaggedTotal": len(opp_flagged_by_me),
         "flagLossPctOfGames": round(100.0 * len(flagged_by_opp) / n, 1),
         "flagLossPctOfLosses": round(100.0 * len(flagged_by_opp) / losses, 1) if losses > 0 else 0.0,
         "flaggedWhileWinning": flagged_win,
@@ -2258,6 +2317,7 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
                 "accuracy": None,
                 "acpl": None,
                 "blundersPerGame": 0.0,
+                "blundersPer100": 0.0,
                 "netElo": 0,
             }
         w_c = sum(1 for x in items if x["res"] == "W")
@@ -2265,6 +2325,8 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
         l_c = cnt - w_c - d_c
         a_list = [x["acc"] for x in items if x.get("acc") is not None]
         cp_list = [x["acpl"] for x in items if x.get("acpl") is not None]
+        bl_total = sum(int(x.get("bl") or 0) for x in items)
+        ev_moves = sum(int(x.get("eval_moves") or 0) for x in items)
         return {
             "games": cnt,
             "wins": w_c,
@@ -2274,7 +2336,8 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
             "scorePct": round(100.0 * (w_c + 0.5 * d_c) / cnt, 1),
             "accuracy": round(sum(a_list) / len(a_list), 2) if a_list else None,
             "acpl": round(sum(cp_list) / len(cp_list), 1) if cp_list else None,
-            "blundersPerGame": round(sum(int(x.get("bl") or 0) for x in items) / cnt, 2),
+            "blundersPerGame": round(bl_total / cnt, 2),
+            "blundersPer100": round(100.0 * bl_total / ev_moves, 2) if ev_moves > 0 else 0.0,
             "netElo": sum(int(x.get("ratingDiff") or 0) for x in items),
         }
 
@@ -2290,7 +2353,7 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
     ]
 
     session_curve = [
-        {"bucket": bkey, "label": blabel, **_summarize_bucket_games(session_groups[bkey])}
+        {"bucket": bkey, "label": blabel, "gameNum": blabel, **_summarize_bucket_games(session_groups[bkey])}
         for bkey, blabel, _, _ in SESSION_BUCKETS
     ]
 
@@ -2299,6 +2362,9 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
     rm_win_s = _summarize_bucket_games(rematch_after_win)
     non_rm_s = _summarize_bucket_games(non_rematch)
     rematch_stats = {
+        "freshGames": non_rm_s["games"],
+        "freshWinPct": non_rm_s["winPct"],
+        "rematchGames": rm_all_s["games"],
         "totalRematches": rm_all_s["games"],
         "rematchWins": rm_all_s["wins"],
         "rematchDraws": rm_all_s["draws"],
@@ -2356,14 +2422,14 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
             "blundersPerGame": s["blundersPerGame"],
         })
 
-    # Opponent rating brackets
+    # Opponent rating brackets (absolute opponent Elo)
     bracket_map: dict[str, list[dict[str, Any]]] = {k: [] for k, _, _, _ in OPP_BRACKETS}
     for g in chrono:
-        if g["myR"] is None or g["oppR"] is None:
+        opp_r = g.get("oppR")
+        if opp_r is None:
             continue
-        diff = g["oppR"] - g["myR"]
         for bk, _, lo, hi in OPP_BRACKETS:
-            if lo <= diff <= hi:
+            if lo <= opp_r <= hi:
                 bracket_map[bk].append(g)
                 break
     opp_brackets: list[dict[str, Any]] = []
@@ -2371,15 +2437,20 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
         items = bracket_map[bk]
         s = _summarize_bucket_games(items)
         if items:
-            exp_s = 100.0 * sum(expected_score(x["myR"], x["oppR"]) for x in items) / len(items)
+            rated_pairs = [x for x in items if x.get("myR") is not None and x.get("oppR") is not None]
+            exp_s = (
+                100.0 * sum(expected_score(x["myR"], x["oppR"]) for x in rated_pairs) / len(rated_pairs)
+                if rated_pairs else 0.0
+            )
             avg_o = round(sum(x["oppR"] for x in items) / len(items), 1)
-            overperf = round(s["scorePct"] - exp_s, 1)
+            overperf = round(s["scorePct"] - exp_s, 1) if rated_pairs else 0.0
         else:
             exp_s = 0.0
             avg_o = 0.0
             overperf = 0.0
         opp_brackets.append({
             "key": bk,
+            "bracket": blabel,
             "label": blabel,
             "games": s["games"],
             "wins": s["wins"],
@@ -2427,7 +2498,7 @@ def aggregate_slice(games: list[dict[str, Any]]) -> dict[str, Any]:
             [
                 g for g in chrono
                 if (g.get("endgameType") not in (None, "None"))
-                and (g.get("endgameBlunder") or ((g.get("endgameEntryEval") or 0) >= 150 and g["res"] != "W"))
+                and (g.get("endgameBlunder") or ((g.get("endgameEntryEval") or 0) >= 200 and g["res"] != "W"))
             ],
             None,
         ),
@@ -2555,15 +2626,6 @@ def build_gm_roadmap(
     ref = recent_slice if (recent_slice.get("games") or 0) >= 80 else all_slice
 
     leaks = ref.get("eloLeaks") or []
-    top_leaks_ranked = [
-        {
-            "key": l["key"],
-            "label": l["label"],
-            "estimatedEloCost": l["estimatedEloCost"],
-            "pctOfGames": l["pctOfGames"],
-        }
-        for l in leaks[:5]
-    ]
 
     # Extract actual worst openings, phase, endgame, tilt, clock stats
     w_ops = [o for o in (all_slice.get("openingsWhite") or []) if o["games"] >= 8] or (all_slice.get("openingsWhite") or [])
@@ -2593,18 +2655,93 @@ def build_gm_roadmap(
 
     worst_w_text = ", ".join(f"{o['name']} ({o['scorePct']}% in {o['games']}g)" for o in worst_w) or "none flagged yet"
     worst_b_text = ", ".join(f"{o['name']} ({o['scorePct']}% in {o['games']}g)" for o in worst_b) or "none flagged yet"
+
+    bl_pg = ref.get("blundersPerGame") or 0.0
+    bl_p100 = ref.get("blundersPer100") or 0.0
+    acc_val = ref.get("accuracy")
+    acpl_val = ref.get("acpl")
+    acc_str = f"{acc_val:.1f}%" if acc_val is not None else "n/a"
+    acpl_str = f"{acpl_val:.1f} cp" if acpl_val is not None else "n/a"
+    flagged_win_cnt = int(flag_stats.get("flaggedWhileWinning") or 0)
+
+    def _leak_meta(lkey: str, lrow: dict[str, Any]) -> tuple[str, str, str]:
+        if lkey == "opening_leaks":
+            return (
+                f"{lrow['pctOfGames']}% of games",
+                "< 12% of games",
+                f"Repair worst lines - White: {worst_w_text}; Black: {worst_b_text}.",
+            )
+        if lkey == "tactical_blindspots":
+            now_txt = (
+                f"{bl_p100:.2f}/100 ({top_motif['label']} {top_motif['pctOfBlunders']}%)"
+                if top_motif else f"{bl_p100:.2f} blunders/100"
+            )
+            return (
+                now_txt,
+                "< 3.5 blunders/100",
+                "Run a 3-second checks/captures/threats scan before every move and drill personal Pass-2 blunders.",
+            )
+        if lkey == "winning_throws":
+            return (
+                f"{lrow['games']} thrown wins ({lrow['pctOfGames']}%)",
+                ">= 90% conversion from +3.0",
+                "Slow down once ahead +3.0, trade pieces cleanly, and neutralize counterplay before pushing.",
+            )
+        if lkey == "time_trouble":
+            return (
+                f"{low_clk.get('blundersPer100', 0.0)}/100 under 5s, {flagged_win_cnt} flagged winning",
+                "< 15/100 under 5s, 0 flagged winning",
+                "Shift volume to 10+5 or 15+10 Rapid, keep >= 20s in critical positions, and simplify when ahead.",
+            )
+        if lkey == "endgame_leaks":
+            now_txt = (
+                f"{worst_eg['type']} {worst_eg['scorePct']}% score"
+                if worst_eg else f"{lrow['pctOfGames']}% of games"
+            )
+            act_txt = (
+                f"Drill {worst_eg['type']} conversion and king activity against Stockfish."
+                if worst_eg else "Study theoretical Rook, Pawn, and Minor-Piece endgames."
+            )
+            return (now_txt, ">= 80% ahead conversion", act_txt)
+        if lkey == "tilt_sessions":
+            now_txt = (
+                f"{t0.get('scorePct', 0.0)}% fresh vs {t3.get('scorePct', 0.0)}% after 3+ losses"
+                if t3.get("games") else f"{lrow['games']} games in streak/long sessions"
+            )
+            return (
+                now_txt,
+                "Hard stop after 2 losses",
+                "Stop rated sessions immediately after 2 consecutive losses and cap blocks at 6 games.",
+            )
+        return (
+            f"{lrow['pctOfGames']}% of games",
+            "Cut by 50%",
+            "Review worst-scoring games weekly and eliminate repeat error patterns.",
+        )
+
+    top_leaks_ranked = []
+    for l in leaks[:5]:
+        m_now, m_target, m_action = _leak_meta(l["key"], l)
+        top_leaks_ranked.append({
+            "key": l["key"],
+            "label": l["label"],
+            "gamesAffected": l["games"],
+            "estimatedEloGain": l["estimatedEloCost"],
+            "estimatedEloCost": l["estimatedEloCost"],
+            "pctOfGames": l["pctOfGames"],
+            "metricNow": m_now,
+            "metricTarget": m_target,
+            "action": m_action,
+        })
+
     top_leak_label = top_leaks_ranked[0]["label"] if top_leaks_ranked else "Tactical Consistency"
-    top_leak_elo = top_leaks_ranked[0]["estimatedEloCost"] if top_leaks_ranked else 0
+    top_leak_elo = top_leaks_ranked[0]["estimatedEloGain"] if top_leaks_ranked else 0
 
     diagnosis_headline = (
         f"Primary {primary_perf.title()} {primary_rating} (est. FIDE ~{fide_est}): "
         f"biggest Elo drain is {top_leak_label} (~{top_leak_elo} Elo recoverable)"
         + (f", led by {top_motif['label']} ({top_motif['pctOfBlunders']}% of blunders)." if top_motif else ".")
     )
-
-    bl_pg = ref.get("blundersPerGame") or 0.0
-    acc_val = ref.get("accuracy")
-    acc_str = f"{acc_val:.1f}%" if acc_val is not None else "n/a"
 
     stage1_findings = [
         f"Current baseline: {acc_str} accuracy and {bl_pg:.2f} blunders/game across {ref.get('games', 0)} games.",
@@ -2613,7 +2750,7 @@ def build_gm_roadmap(
             if top_motif else "Build blunder-check habit on every move."
         ),
         f"Time-pressure blunder rate: {low_clk.get('blundersPer100', 0.0)}/100 under 5s and {mid_clk.get('blundersPer100', 0.0)}/100 in 5-15s vs {hi_clk.get('blundersPer100', 0.0)}/100 over 120s.",
-        f"Flagged while winning: {flag_stats.get('flaggedWhileWinning', 0)} games ({flag_stats.get('flaggedWhileWinningPct', 0.0)}% of all time losses).",
+        f"Flagged while winning: {flagged_win_cnt} games ({flag_stats.get('flaggedWhileWinningPct', 0.0)}% of all time losses).",
     ]
     if t3.get("games", 0) > 0:
         stage1_findings.append(
@@ -2633,6 +2770,67 @@ def build_gm_roadmap(
         ),
     ]
 
+    rep_actions_stage1: list[dict[str, str]] = []
+    if worst_w:
+        o = worst_w[0]
+        m12 = f"{o['avgEvalM12']:+.0f} cp" if o.get("avgEvalM12") is not None else "n/a"
+        rep_actions_stage1.append({
+            "color": "white",
+            "opening": o["name"],
+            "issue": f"{o['scorePct']}% score in {o['games']}g (move-12 avg {m12})",
+            "fix": f"Audit early tactical blunders in {o['name']} and lock in a clean move-10 setup.",
+        })
+    if worst_b:
+        o = worst_b[0]
+        m12 = f"{o['avgEvalM12']:+.0f} cp" if o.get("avgEvalM12") is not None else "n/a"
+        rep_actions_stage1.append({
+            "color": "black",
+            "opening": o["name"],
+            "issue": f"{o['scorePct']}% score in {o['games']}g (move-12 avg {m12})",
+            "fix": f"Eliminate move 1-12 tactical traps against {o['name']} with safe king development.",
+        })
+    if not rep_actions_stage1:
+        rep_actions_stage1.append({
+            "color": "white",
+            "opening": "Core Repertoire",
+            "issue": "Baseline sample still building",
+            "fix": "Focus on classical center control and rapid castling before side attacks.",
+        })
+
+    rep_actions_stage2: list[dict[str, str]] = []
+    for o in worst_w[:2]:
+        m12 = f"{o['avgEvalM12']:+.0f} cp" if o.get("avgEvalM12") is not None else "n/a"
+        rep_actions_stage2.append({
+            "color": "white",
+            "opening": o["name"],
+            "issue": f"{o['scorePct']}% score in {o['games']}g (m12 avg {m12}, net {o['netElo']:+d} Elo)",
+            "fix": f"Repair key move 6-12 sidelines in {o['name']} or switch to a higher-scoring White system.",
+        })
+    for o in worst_b[:2]:
+        m12 = f"{o['avgEvalM12']:+.0f} cp" if o.get("avgEvalM12") is not None else "n/a"
+        rep_actions_stage2.append({
+            "color": "black",
+            "opening": o["name"],
+            "issue": f"{o['scorePct']}% score in {o['games']}g (m12 avg {m12}, net {o['netElo']:+d} Elo)",
+            "fix": f"Prepare concrete equalizing plans against {o['name']} through move 12.",
+        })
+    if not rep_actions_stage2:
+        rep_actions_stage2.append({
+            "color": "black",
+            "opening": "Main Defenses",
+            "issue": "Consolidate move-12 evaluation",
+            "fix": "Review top 5 Black defenses and verify move-12 eval >= -0.3.",
+        })
+
+    worst_eg_label = (
+        f"{worst_eg['type']} ({worst_eg['scorePct']}% score)"
+        if worst_eg else "Endgame technique"
+    )
+    worst_eg_conv = (
+        f"{worst_eg['conversionWhenAheadPct']}%"
+        if (worst_eg and worst_eg.get("conversionWhenAheadPct") is not None) else "n/a"
+    )
+
     stages = [
         {
             "stage": 1,
@@ -2641,7 +2839,28 @@ def build_gm_roadmap(
             "toRating": 2050,
             "targetTitle": "2050 Lichess (~1800 FIDE)",
             "estimatedMonths": "3-6 months",
+            "timelineMonths": "3-6 months",
+            "weeklyHours": "6-8 hrs/wk",
             "focusSummary": f"Cut {top_leak_label} (~{top_leak_elo} Elo), eliminate one-move tactical drops, and enforce a strict 2-loss tilt stop rule.",
+            "focusSplit": [
+                {"area": "Tactics & Blunder Check", "pct": 40},
+                {"area": "Rapid Games & Review", "pct": 35},
+                {"area": "Opening Survival", "pct": 15},
+                {"area": "Basic Endgames", "pct": 10},
+            ],
+            "kpiGates": [
+                {"metric": "Blunders / 100 moves", "current": f"{bl_p100:.2f}", "target": "< 3.5"},
+                {"metric": "Mean Accuracy", "current": acc_str, "target": ">= 82.0%"},
+                {"metric": "Average CPL", "current": acpl_str, "target": "< 45 cp"},
+                {"metric": "Flagged While Winning", "current": str(flagged_win_cnt), "target": "0"},
+            ],
+            "repertoireActions": rep_actions_stage1,
+            "dailyHabits": [
+                "Run a mandatory 3-second blunder check (checks, captures, threats) before every move.",
+                "Complete 15 min of personal Pass-2 drills in spaced repetition until 90%+ recall.",
+                "Stop rated sessions automatically after 2 consecutive losses to remove tilt Elo burn.",
+                "Play 10+5 or 15+10 Rapid instead of low-increment bullet/blitz tilt marathons.",
+            ],
             "dataFindings": stage1_findings,
             "actionPlan": [
                 "Run a mandatory 3-second blunder check (checks, captures, threats) before every move.",
@@ -2666,7 +2885,27 @@ def build_gm_roadmap(
             "toRating": 2200,
             "targetTitle": "2200 Lichess (~2000 FIDE / CM Track)",
             "estimatedMonths": "6-12 months",
+            "timelineMonths": "6-12 months",
+            "weeklyHours": "8-12 hrs/wk",
             "focusSummary": "Plug the highest-bleeding White and Black openings and convert +3.0 winning positions cleanly.",
+            "focusSplit": [
+                {"area": "Opening Leak Repair", "pct": 30},
+                {"area": "Endgame Conversion", "pct": 30},
+                {"area": "Calculation & Middlegame", "pct": 25},
+                {"area": "Slow Games & Annotation", "pct": 15},
+            ],
+            "kpiGates": [
+                {"metric": "Weakest Endgame Score", "current": worst_eg_label, "target": ">= 55%"},
+                {"metric": "Endgame Ahead Conversion", "current": worst_eg_conv, "target": ">= 85%"},
+                {"metric": "Mean Accuracy", "current": acc_str, "target": ">= 85.0%"},
+                {"metric": "Blunders / 100 moves", "current": f"{bl_p100:.2f}", "target": "< 2.5"},
+            ],
+            "repertoireActions": rep_actions_stage2,
+            "dailyHabits": [
+                "Review 2 leaking opening lines for 20 min with concrete move-12 plans.",
+                "Spar 2 winning (+2.5 to +3.0) or equal endgame positions vs Stockfish without time trouble.",
+                "Annotate every Rapid/Classical loss without engine first, then compare with Stockfish.",
+            ],
             "dataFindings": stage2_findings,
             "actionPlan": [
                 f"Repair or replace leaking White lines: {worst_w_text}.",
@@ -2695,7 +2934,39 @@ def build_gm_roadmap(
             "toRating": 2300,
             "targetTitle": "2300 FIDE (FM Title)",
             "estimatedMonths": "12-24 months",
+            "timelineMonths": "12-24 months",
+            "weeklyHours": "12-15 hrs/wk",
             "focusSummary": "Transition from online speed chess to 90+30 classical OTB calculation, prophylaxis, and deep positional planning.",
+            "focusSplit": [
+                {"area": "Deep Calculation (4-6 ply)", "pct": 35},
+                {"area": "Classical OTB & Review", "pct": 30},
+                {"area": "Pawn Structure Mastery", "pct": 20},
+                {"area": "Theoretical Endgames", "pct": 15},
+            ],
+            "kpiGates": [
+                {"metric": "Estimated FIDE Rating", "current": f"~{fide_est}", "target": "2300 FIDE (FM)"},
+                {"metric": "Average CPL", "current": acpl_str, "target": "< 30 cp"},
+                {"metric": "Blunders / 100 moves", "current": f"{bl_p100:.2f}", "target": "< 1.8"},
+            ],
+            "repertoireActions": [
+                {
+                    "color": "white",
+                    "opening": "Narrow Tournament White Repertoire",
+                    "issue": "Move-15 middlegame plans under classical 90+30 scrutiny",
+                    "fix": "Pair every White opening with 10 annotated model GM games in the exact pawn structure.",
+                },
+                {
+                    "color": "black",
+                    "opening": "Solid Classical Black Defenses",
+                    "issue": "Rapid-to-Blitz gap and OTB preparation depth",
+                    "fix": "Build two reliable Black weapons against 1.e4 and 1.d4 with clear counterplay plans.",
+                },
+            ],
+            "dailyHabits": [
+                "Solve 4-6 hard calculation studies per day strictly without moving pieces.",
+                "Study one annotated GM classical game in your core pawn structures.",
+                "Play 40-60 FIDE-rated 90+30 games per year and log every critical decision.",
+            ],
             "dataFindings": [
                 f"Estimated current FIDE equivalent: ~{fide_est} (gap to FM 2300: {max(0, 2300 - fide_est)} FIDE Elo).",
                 f"Rapid-to-Blitz gap: {rapid_blitz_gap:+d} points (classical OTB rewards deep calculation over intuition alone).",
@@ -2723,7 +2994,38 @@ def build_gm_roadmap(
             "toRating": 2400,
             "targetTitle": "2400 FIDE (IM Title + 3 IM Norms)",
             "estimatedMonths": "18-36 months",
+            "timelineMonths": "18-36 months",
+            "weeklyHours": "15-20 hrs/wk",
             "focusSummary": "Develop dynamic imbalance handling, deep opponent preparation, and 2450+ norm-event stamina.",
+            "focusSplit": [
+                {"area": "Calculation & Endgames", "pct": 40},
+                {"area": "Opening Prep & Model Games", "pct": 35},
+                {"area": "OTB Norm Review & Coaching", "pct": 25},
+            ],
+            "kpiGates": [
+                {"metric": "Estimated FIDE Rating", "current": f"~{fide_est}", "target": "2400 FIDE (IM)"},
+                {"metric": "IM Norm Performances", "current": "0 / 3", "target": "3 norms (2450+ TPR)"},
+                {"metric": "Mean Accuracy", "current": acc_str, "target": ">= 88.5%"},
+            ],
+            "repertoireActions": [
+                {
+                    "color": "white",
+                    "opening": "Dual-Track White Weapons",
+                    "issue": "Predictability in round-robin and Swiss norm events",
+                    "fix": "Maintain both a sharp critical line and a low-risk positional squeeze against main defenses.",
+                },
+                {
+                    "color": "black",
+                    "opening": "Must-Win & Must-Hold Black Lines",
+                    "issue": "Adapting risk profile to tournament standings",
+                    "fix": "Pair an ultra-solid drawing weapon with an unbalanced fighting defense.",
+                },
+            ],
+            "dailyHabits": [
+                "Run 60 min of deep calculation and Dvoretsky-level endgame drills daily.",
+                "Audit recurring strategic blindspots weekly with an IM/GM coach.",
+                "Train 5-hour physical and mental endurance to stay sharp through moves 35-40.",
+            ],
             "dataFindings": [
                 f"Required FIDE gain from current estimate (~{fide_est}): {max(0, 2400 - fide_est)} Elo plus 3 nine-round IM norms (2450+ TPR).",
             ],
@@ -2749,7 +3051,38 @@ def build_gm_roadmap(
             "toRating": 2500,
             "targetTitle": "2500+ FIDE (GM Title + 3 GM Norms)",
             "estimatedMonths": "24-48 months",
+            "timelineMonths": "24-48 months",
+            "weeklyHours": "20-30 hrs/wk",
             "focusSummary": "Achieve 2600+ tournament peak performances, cutting-edge opening preparation, and ruthless endgame precision.",
+            "focusSplit": [
+                {"area": "GM Opening Prep & Novelties", "pct": 35},
+                {"area": "Elite Calculation & Endgames", "pct": 35},
+                {"area": "Norm Events & Conditioning", "pct": 30},
+            ],
+            "kpiGates": [
+                {"metric": "Estimated FIDE Rating", "current": f"~{fide_est}", "target": "2500+ FIDE (GM)"},
+                {"metric": "GM Norm Performances", "current": "0 / 3", "target": "3 norms (2600+ TPR)"},
+                {"metric": "Average CPL", "current": acpl_str, "target": "< 20 cp"},
+            ],
+            "repertoireActions": [
+                {
+                    "color": "white",
+                    "opening": "Engine-Backed White Novelties",
+                    "issue": "Creating practical problems against 2500+ preparation",
+                    "fix": "Build cloud-Stockfish fresh ideas in asymmetric middlegames with a dedicated second.",
+                },
+                {
+                    "color": "black",
+                    "opening": "GM-Grade Black Counterplay",
+                    "issue": "Neutralizing elite White prep without passive endgames",
+                    "fix": "Maintain dynamic counter-punching systems backed by deep move-20 analysis.",
+                },
+            ],
+            "dailyHabits": [
+                "Dedicated 2-hour opening novelty lab with Stockfish and database cross-checks.",
+                "Daily endgame grinding and high-intensity visualization against 2500+ sparring partners.",
+                "Consistent aerobic conditioning and sleep protocol across 9-round GM norm events.",
+            ],
             "dataFindings": [
                 f"Required FIDE gain from current estimate (~{fide_est}): {max(0, 2500 - fide_est)} Elo plus 3 GM norms (2600+ TPR across >= 27 games).",
             ],
@@ -2917,6 +3250,7 @@ def main(argv: list[str] | None = None) -> int:
             continue
         merged_games.append({
             **g,
+            "rawClocks": g.get("clocks"),
             "plies": p1["plies"],
             "eval_moves": p1["eval_moves"],
             "acc": p1["acc"],
@@ -3000,13 +3334,14 @@ def main(argv: list[str] | None = None) -> int:
         "myR", "oppR", "opp", "eco", "opening", "plies",
         "acc", "acpl", "bl", "mi", "in", "maxAdv", "minAdv", "evalM12",
     ]
+    res_map = {"W": "win", "D": "draw", "L": "loss"}
     games_rows = [
         [
             g["id"],
             g["ts"],
             g["perf"],
             g["color"],
-            g["res"],
+            res_map.get(g["res"], g["res"]),
             g["term"],
             g["myR"],
             g["oppR"],
@@ -3031,8 +3366,9 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    analysis_out = out_dir / f"{username}-analysis.json"
-    games_out = out_dir / f"{username}-games.json"
+    user_file_stem = username.lower()
+    analysis_out = out_dir / f"{user_file_stem}-analysis.json"
+    games_out = out_dir / f"{user_file_stem}-games.json"
     atomic_write_json(analysis_out, analysis_payload, compact=False)
     atomic_write_json(games_out, games_payload, compact=True)
 

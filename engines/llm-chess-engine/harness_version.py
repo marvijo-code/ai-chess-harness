@@ -13,8 +13,8 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-HARNESS_VERSION = 10
-SOURCES_SHA256 = "e55d37534080bcba04b27a41a737c1eff70e64cfd7da63dbcd40c6c3100916e0"
+HARNESS_VERSION = 9
+SOURCES_SHA256 = "a41063519a82576052357496829b4fb1a9f14389f1e70a571447b8e75eb2f79b"
 
 ROOT = Path(__file__).resolve().parents[2]
 # Everything that decides how a game is played: the engine, the runner, its settings and its launcher.
