@@ -41,6 +41,8 @@ import aichess_logos  # noqa: E402
 import disk_guard  # noqa: E402
 TOOLS_DIR = Path(__file__).resolve().parent
 LIVE_DIR = ROOT / "out" / "live"
+LEARNING_DIR = ROOT / "out" / "lichess-learning"
+SAFE_LEARNING_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 VIEWER_VERSION = str(int(Path(__file__).stat().st_mtime))
 
 PAGE = r"""<!doctype html>
@@ -801,6 +803,7 @@ a.chip, button.chip { text-decoration: none; font: inherit; font-size: 12.5px; c
 body.no-think .thinking { display: none; }
 body.archive .pbar .think:empty { display: none; }   /* a finished game has no thinking timer: the name gets that room */
 body.stream .hdr-links, body.stream .extras, body.stream .archive-bar { display: none !important; }
+body.stream #lichessLearningLink { display: none !important; }
 @media (max-width: 520px) {
   .extras { padding: 0 16px 16px; } .hdr-links { margin-left: 0; } .chip.tsel select { max-width: 200px; } .lm-body { padding-left: 8px; }
 }
@@ -887,6 +890,7 @@ body.stream .hdr-links, body.stream .extras, body.stream .archive-bar { display:
     <a class="chip yt" id="liveLink" href="#" target="_blank" rel="noopener" hidden title="Open the YouTube livestream of this tournament" aria-label="Watch the livestream"><svg viewBox="0 0 24 17" aria-hidden="true"><path fill="#f00" d="M23.5 2.65A3.02 3.02 0 0 0 21.38.5C19.5 0 12 0 12 0S4.5 0 2.62.5A3.02 3.02 0 0 0 .5 2.65C0 4.53 0 8.46 0 8.46s0 3.93.5 5.81a3.02 3.02 0 0 0 2.12 2.14c1.88.5 9.38.5 9.38.5s7.5 0 9.38-.5a3.02 3.02 0 0 0 2.12-2.14c.5-1.88.5-5.81.5-5.81s0-3.93-.5-5.81z"/><path fill="#fff" d="M9.55 12.03V4.89l6.27 3.57z"/></svg><span><span class="wide">Watch the </span>livestream</span></a>
     <label class="chip tsel" id="tourPick" hidden title="Watch an earlier tournament: every game can be replayed move by move"><span>Tournament</span><select id="tourSelect" aria-label="Choose a tournament to watch"></select></label>
     <button type="button" class="chip learn" id="learntBtn" hidden title="Each AI keeps a memory file between games: open it here">What each AI has learnt</button>
+    <a class="chip learn-hub" id="lichessLearningLink" href="/ai-chess/learning/" title="Full-career Lichess game analyzer, blunder trainer, and Road to GM">Lichess Learning</a>
   </div>
   <div class="chips" id="chips"></div>
 </header>
@@ -918,6 +922,8 @@ if (STREAM) document.body.classList.add("stream");
 const AUTO_HOSTED = /^\/ai-chess(?:\/|$)/.test(location.pathname || "");
 const API_BASE = window.AICHESS_API_BASE || (AUTO_HOSTED ? "/api/aichess" : "");
 const HOSTED = !!(window.AICHESS_HOSTED || AUTO_HOSTED);
+const _lichessLearningLink = document.getElementById("lichessLearningLink");
+if (_lichessLearningLink) _lichessLearningLink.href = HOSTED ? "/ai-chess/learning/" : "/learning";
 {
   const banner = document.createElement("div");
   banner.id = "hostedBanner";
@@ -5657,6 +5663,22 @@ class Handler(BaseHTTPRequestHandler):
         if url.path in {"/", "/index.html"}:
             page = PAGE.replace("<script>", "<script>window.AICHESS_STREAM = true;</script>\n<script>", 1) if self.stream_layout else PAGE
             self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+        elif url.path in {"/learning", "/learning/"}:
+            import lichess_learning_export  # noqa: E402
+            page = lichess_learning_export.build_page(tourney_href="/", data_base="/learning/data")
+            self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
+        elif url.path.startswith("/learning/data/"):
+            name = unquote(url.path[len("/learning/data/"):])
+            if not SAFE_LEARNING_FILE.match(name) or ".." in name:
+                self._send(404, b"not found", "text/plain")
+                return
+            learning_root = LEARNING_DIR.resolve()
+            target = (learning_root / name).resolve()
+            if target.parent != learning_root or not target.is_file():
+                self._send(404, b"not found", "text/plain")
+                return
+            ctype = "application/json; charset=utf-8" if target.suffix.lower() == ".json" else "application/octet-stream"
+            self._send(200, target.read_bytes(), ctype)
         elif url.path == "/api/tournament":
             wanted = (parse_qs(url.query).get("id") or [""])[0]
             if wanted and not safe_id(wanted):
