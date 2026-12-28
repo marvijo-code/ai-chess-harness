@@ -1,7 +1,8 @@
 """Export the self-contained Lichess Learning interactive web application.
 
     python tools/lichess_learning_export.py --out out/lichess-learning/index.html \\
-        [--default-user marvijochess] [--data-base .] [--tourney-href /ai-chess/]
+        [--default-user marvijochess] [--data-base .] [--tourney-href /ai-chess/] \\
+        [--api-base ""]
 
 Generates a single zero-CDN, zero-external-dependency HTML file that loads
 <data-base>/<user>-analysis.json and <data-base>/<user>-games.json by default,
@@ -20,6 +21,7 @@ from pathlib import Path
 DEFAULT_USER = "marvijochess"
 DEFAULT_DATA_BASE = "."
 DEFAULT_TOURNEY_HREF = "/ai-chess/"
+DEFAULT_API_BASE = ""
 
 CSS = r"""
 :root {
@@ -111,6 +113,32 @@ button { cursor: pointer; }
   background: var(--bg);
 }
 .source-tag.live-api { color: var(--warn); border-color: rgba(245, 185, 66, 0.45); }
+.sync-chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.sync-chip[hidden] { display: none; }
+.db-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(52, 199, 123, 0.45);
+  background: rgba(52, 199, 123, 0.12);
+  color: var(--ok);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sync-msg { font-size: 11.5px; }
 .btn {
   display: inline-flex;
   align-items: center;
@@ -237,9 +265,9 @@ button { cursor: pointer; }
 .main-wrap {
   max-width: 1380px;
   margin: 0 auto;
-  padding: 16px;
+  padding: 12px 16px;
 }
-.stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
 .panel {
   background: var(--panel);
@@ -431,10 +459,10 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
 }
 .board-stage {
   display: grid;
-  grid-template-columns: 24px minmax(0, 480px);
+  grid-template-columns: 24px minmax(0, 444px);
   gap: 8px;
   align-items: stretch;
-  max-width: 512px;
+  max-width: 476px;
 }
 .eval-bar {
   position: relative;
@@ -511,13 +539,13 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 12px;
-  padding: 8px 10px;
+  gap: 4px 10px;
+  padding: 6px 10px;
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 6px;
-  margin-bottom: 10px;
-  font-size: 13px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
 }
 .feedback-box {
   padding: 10px 12px;
@@ -574,17 +602,17 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
 
 /* ---- Next Elo Jump focus bar & Coach feedback ---- */
 .jump-bar {
-  padding: 8px 12px;
+  padding: 6px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 .jump-top {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 10px;
+  gap: 4px 8px;
 }
 .jump-identity {
   display: flex;
@@ -686,6 +714,149 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
 }
 .focus-pill .pill-elo { color: var(--warn); font-family: var(--mono); font-weight: 600; margin-left: 3px; }
 .focus-pill .pill-cnt { color: var(--muted); font-family: var(--mono); margin-left: 4px; }
+
+/* ---- Current Elo vs Expected New Elo Projection Card ---- */
+.elo-proj-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  align-items: center;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  min-width: 0;
+}
+.elo-proj-card.no-spark { grid-template-columns: auto minmax(0, 1fr); }
+.elo-kpis {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.elo-kpi-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding-right: 9px;
+  border-right: 1px solid var(--line);
+  min-width: 0;
+}
+.elo-kpi-box:last-child { border-right: 0; padding-right: 0; }
+.elo-kpi-lbl { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.elo-kpi-val {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.15;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.elo-gain-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(52, 199, 123, 0.5);
+  background: rgba(52, 199, 123, 0.14);
+  color: var(--ok);
+  white-space: nowrap;
+}
+.elo-gain-pill.flat {
+  border-color: var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+.elo-gauge-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.elo-dual-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.elo-bar-row {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr) 40px;
+  gap: 6px;
+  align-items: center;
+  font-size: 10.5px;
+  line-height: 1.2;
+}
+.elo-bar-track {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.elo-bar-fill {
+  height: 100%;
+  border-radius: 2px;
+  transition: width 180ms ease;
+}
+.elo-bar-fill.cur { background: #6b7688; }
+.elo-bar-fill.exp { background: var(--ok); }
+.elo-leak-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.elo-leak-pill {
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11px;
+  font-family: var(--mono);
+  white-space: nowrap;
+  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+.elo-leak-pill:hover { border-color: var(--accent); color: var(--text); }
+.elo-leak-pill.active {
+  border-color: var(--accent);
+  background: rgba(91, 157, 255, 0.16);
+  color: var(--text);
+  font-weight: 600;
+}
+.elo-leak-pill .lk-earn { color: var(--ok); font-weight: 700; }
+.elo-spark-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 152px;
+}
+.elo-spark-title { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.elo-spark-svg { width: 168px; height: 42px; display: block; }
+.elo-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 10px 14px;
+}
+.elo-delta-callout {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(52, 199, 123, 0.45);
+  background: rgba(52, 199, 123, 0.12);
+  color: var(--ok);
+  font-size: 12px;
+  font-weight: 600;
+}
 .coach-card {
   padding: 12px 14px;
   border: 1px solid var(--line);
@@ -847,6 +1018,8 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   .trainer-layout { grid-template-columns: minmax(0, 1fr); }
   .grid-2 { grid-template-columns: minmax(0, 1fr); }
   .stage-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .elo-proj-card, .elo-proj-card.no-spark { grid-template-columns: minmax(0, 1fr); }
+  .elo-spark-wrap { align-items: flex-start; }
 }
 @media (max-width: 720px) {
   .topbar { padding: 8px 12px; }
@@ -864,6 +1037,10 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   .jump-right { margin-left: 0; width: 100%; justify-content: space-between; }
   .jump-session { white-space: normal; }
   .jump-kpi { white-space: normal; }
+  .elo-kpis { gap: 6px 10px; }
+  .elo-kpi-box { border-right: 0; padding-right: 4px; }
+  .elo-bar-row { grid-template-columns: 62px minmax(0, 1fr) 38px; }
+  .elo-spark-svg { width: 100%; max-width: 220px; }
 }
 """
 
@@ -945,7 +1122,26 @@ APP_JS = r"""
   const CFG = window.LICHESS_LEARNING_CONFIG || {
     defaultUser: "marvijochess",
     dataBase: ".",
-    tourneyHref: "/ai-chess/"
+    tourneyHref: "/ai-chess/",
+    apiBase: ""
+  };
+  const API_BASE = String(CFG.apiBase || "").trim().replace(/\/+$/, "");
+  const AUTO_SYNC_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+
+  const TRAINABLE_LEAK_KEYS = [
+    "winning_throws",
+    "tactical_blindspots",
+    "time_trouble",
+    "endgame_leaks",
+    "opening_leaks"
+  ];
+
+  const LEAK_ELO_PILL_LABELS = {
+    winning_throws: "Winning",
+    tactical_blindspots: "Tactics",
+    time_trouble: "Time",
+    endgame_leaks: "Endgame",
+    opening_leaks: "Opening"
   };
 
   const SLICE_DEFS = [
@@ -1565,29 +1761,53 @@ APP_JS = r"""
         };
       }
 
-      // 2. Strong alternative (within 40 cp of best, unless best is forced mate and this is not)
+      // 2. Strong alternative (within 40 cp of best, or within 1 move of fastest forced mate)
       const bestCp = bestLine && bestLine.cp != null ? Number(bestLine.cp) : (drill && drill.evalBeforeCp != null ? Number(drill.evalBeforeCp) : null);
       const bestMate = bestLine && bestLine.mate != null ? Number(bestLine.mate) : null;
       const matchTop = topLines.find(tl => String(tl.uci || "").toLowerCase() === uci);
-      if (matchTop && bestCp != null && matchTop.cp != null) {
-        const missedForcedMate = bestMate != null && bestMate > 0 && !(matchTop.mate != null && Number(matchTop.mate) > 0);
-        if (!missedForcedMate && Math.abs(bestCp - Number(matchTop.cp)) <= 40) {
-          return {
-            verdict: "strong",
-            cls: "ok",
-            uci,
-            san,
-            title: "Strong Move! " + san,
-            detail: san + " stays within 40 cp of Stockfish 19's #1 choice (" + bestSan + ").",
-            whyBestWins,
-            whyBlunderFails,
-            whyYouMissed,
-            habitCue,
-            refutationPvSan: refPvSan,
-            refutationFirstUci: refFirstUci,
-            arrowUci: bestUci,
-            arrowColor: "#34c77b"
-          };
+      if (matchTop) {
+        const mMateTop = matchTop.mate != null ? Number(matchTop.mate) : null;
+        const mCpTop = matchTop.cp != null ? Number(matchTop.cp) : null;
+        if (bestMate != null && bestMate > 0) {
+          if (mMateTop != null && mMateTop > 0 && mMateTop <= bestMate + 1) {
+            return {
+              verdict: "strong",
+              cls: "ok",
+              uci,
+              san,
+              title: "Strong Move! " + san,
+              detail: mMateTop === bestMate
+                ? (san + " also forces checkmate in " + mMateTop + " alongside " + bestSan + ".")
+                : (san + " forces checkmate in " + mMateTop + " (+M" + mMateTop + " vs +M" + bestMate + " with " + bestSan + ")."),
+              whyBestWins,
+              whyBlunderFails,
+              whyYouMissed,
+              habitCue,
+              refutationPvSan: refPvSan,
+              refutationFirstUci: refFirstUci,
+              arrowUci: bestUci,
+              arrowColor: "#34c77b"
+            };
+          }
+        } else if (bestCp != null && mCpTop != null && !(mMateTop != null && mMateTop < 0)) {
+          if (Math.abs(bestCp - mCpTop) <= 40) {
+            return {
+              verdict: "strong",
+              cls: "ok",
+              uci,
+              san,
+              title: "Strong Move! " + san,
+              detail: san + " stays within 40 cp of Stockfish 19's #1 choice (" + bestSan + ").",
+              whyBestWins,
+              whyBlunderFails,
+              whyYouMissed,
+              habitCue,
+              refutationPvSan: refPvSan,
+              refutationFirstUci: refFirstUci,
+              arrowUci: bestUci,
+              arrowColor: "#34c77b"
+            };
+          }
         }
       }
 
@@ -1627,8 +1847,18 @@ APP_JS = r"""
         const mCp = matchTop.cp != null ? Number(matchTop.cp) : null;
         const mLabel = mMate != null && mMate !== 0 ? ((mMate > 0 ? "+M" : "-M") + Math.abs(mMate)) : (mCp != null ? ((mCp > 0 ? "+" : "") + (mCp / 100).toFixed(2)) : "");
         const cpDrop = (bestCp != null && mCp != null) ? Math.max(0, Math.round(bestCp - mCp)) : 0;
+        const walksIntoMate = mMate != null && mMate < 0;
+        const isSlowerMate = bestMate != null && bestMate > 0 && mMate != null && mMate > bestMate;
         let lossTxt = "";
-        if (bestMate != null && bestMate > 0 && !(mMate != null && mMate > 0)) {
+        if (bestMate != null && bestMate > 0 && walksIntoMate) {
+          lossTxt = "gives up a forced mate in " + bestMate + " and walks into forced mate in " + Math.abs(mMate) + " (" + bLabel + " -> " + mLabel + ")";
+        } else if (mCp == null && walksIntoMate) {
+          lossTxt = "walks into forced mate in " + Math.abs(mMate) + (bLabel ? " (" + bLabel + " -> " + mLabel + ")" : "");
+        } else if (walksIntoMate) {
+          lossTxt = "walks into forced mate in " + Math.abs(mMate) + (bLabel ? " (" + bLabel + " -> " + mLabel + ")" : "");
+        } else if (isSlowerMate) {
+          lossTxt = "is a slower mate (+M" + mMate + " vs +M" + bestMate + ")";
+        } else if (bestMate != null && bestMate > 0 && !(mMate != null && mMate > 0)) {
           lossTxt = "gives up a forced mate in " + bestMate + " (" + bLabel + " -> " + mLabel + ")";
         } else {
           lossTxt = "loses " + cpDrop + " cp (" + bLabel + " -> " + mLabel + ")";
@@ -1636,10 +1866,10 @@ APP_JS = r"""
         const replyPart = oppReplySan ? (" and allows " + oppReplySan + " (line: " + mvPv.slice(0, 5).join(" ") + ").") : ".";
         return {
           verdict: "suboptimal",
-          cls: (cpDrop >= 300 || (bestMate != null && bestMate > 0)) ? "bad" : "warn",
+          cls: (walksIntoMate || cpDrop >= 300 || (bestMate != null && bestMate > 0 && !isSlowerMate)) ? "bad" : "warn",
           uci,
           san,
-          title: "Why " + san + " Missed the Best Move",
+          title: isSlowerMate ? ("Slower mate (+M" + mMate + " vs +M" + bestMate + "): " + san) : ("Why " + san + " Missed the Best Move"),
           whyMoveFails: san + " " + lossTxt + replyPart,
           whyBestWins,
           whyYouMissed,
@@ -1708,18 +1938,20 @@ APP_JS = r"""
         const cmv = bestCap.mv;
         const cSan = moveToSan(stAfter, cmv);
         const movedName = pieceName(stBefore.board[mv.from]);
+        const landedName = mv.promo ? ("promoted " + pieceName(mv.promo)) : movedName;
         const vSq = idxToSq(cmv.to);
         const vName = cmv.epCapture ? "pawn" : pieceName(stAfter.board[cmv.to]);
         const pawnsTxt = (bestCap.gain / 100).toFixed(1).replace(/\.0$/, "");
+        const pawnsUnit = pawnsTxt === "1" ? "pawn" : "pawns";
         let reason = "";
         if (cmv.to === mv.to) {
-          reason = san + " puts your " + movedName + " on " + vSq + " where " + oppSide + " captures " + cSan + " (winning ~" + pawnsTxt + " pawns of material).";
+          reason = san + " puts your " + landedName + " on " + vSq + " where " + oppSide + " captures " + cSan + " (winning ~" + pawnsTxt + " " + pawnsUnit + " of material).";
         } else if (doesPieceAttackSq(stBefore.board, mv.from, cmv.to)) {
-          reason = san + " moves your " + movedName + " away from defending your " + vName + " on " + vSq + ", allowing " + oppSide + " to play " + cSan + " (winning ~" + pawnsTxt + " pawns).";
+          reason = san + " moves your " + movedName + " away from defending your " + vName + " on " + vSq + ", allowing " + oppSide + " to play " + cSan + " (winning ~" + pawnsTxt + " " + pawnsUnit + ").";
         } else if (isSquareAttacked(stBefore.board, cmv.to, oppColor)) {
-          reason = san + " leaves your " + vName + " on " + vSq + " hanging to " + cSan + " (losing ~" + pawnsTxt + " pawns).";
+          reason = san + " leaves your " + vName + " on " + vSq + " hanging to " + cSan + " (losing ~" + pawnsTxt + " " + pawnsUnit + ").";
         } else {
-          reason = san + " opens the line against your " + vName + " on " + vSq + ", letting " + oppSide + " capture " + cSan + " (winning ~" + pawnsTxt + " pawns).";
+          reason = san + " opens the line against your " + vName + " on " + vSq + ", letting " + oppSide + " capture " + cSan + " (winning ~" + pawnsTxt + " " + pawnsUnit + ").";
         }
         return {
           verdict: "suboptimal",
@@ -1864,6 +2096,174 @@ APP_JS = r"""
       " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
   }
 
+  function parseTimeMs(val) {
+    if (val == null || val === "") return 0;
+    if (typeof val === "number") return isFinite(val) ? (val > 1e12 ? val : val * 1000) : 0;
+    const ms = Date.parse(String(val));
+    return isFinite(ms) ? ms : 0;
+  }
+
+  function fmtRelativeTime(ts) {
+    const ms = parseTimeMs(ts);
+    if (!ms) return "never";
+    const diffSec = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (diffSec < 60) return "just now";
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return diffMin + "m ago";
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return diffHr + "h ago";
+    return Math.floor(diffHr / 24) + "d ago";
+  }
+
+  function resolvePlayedMate(drill) {
+    if (!drill) return null;
+    if (drill.mateAfter != null && Number(drill.mateAfter) !== 0) return Number(drill.mateAfter);
+    const note = String(drill.coachingNote || "");
+    const m = /->\s*([+-])M(\d+)/.exec(note);
+    if (m) {
+      const n = parseInt(m[2], 10);
+      if (isFinite(n) && n > 0) return m[1] === "-" ? -n : n;
+    }
+    return null;
+  }
+
+  function computeExpectedElo(analysis, drillProgress, liveProfile) {
+    const roadmap = (analysis && analysis.gmRoadmap) || {};
+    const stage0 = Array.isArray(roadmap.stages) && roadmap.stages.length ? roadmap.stages[0] : null;
+    const profBlitz = analysis && analysis.profile && analysis.profile.perfs && analysis.profile.perfs.blitz
+      ? Number(analysis.profile.perfs.blitz.rating) : 0;
+    const liveBlitz = liveProfile && Number(liveProfile.blitzRating) > 0 ? Number(liveProfile.blitzRating) : 0;
+    const stageFrom = stage0 && Number(stage0.fromRating) > 0 ? Number(stage0.fromRating) : 0;
+    const currentElo = Math.round(liveBlitz || profBlitz || stageFrom || 1500);
+    const stageTo = stage0 && Number(stage0.toRating) > 0 ? Number(stage0.toRating) : (currentElo + 200);
+    const targetElo = Math.max(currentElo, Math.round(stageTo));
+
+    const allDrills = (analysis && Array.isArray(analysis.drills)) ? analysis.drills : [];
+    const allLeaks = (analysis && analysis.slices && analysis.slices.all && Array.isArray(analysis.slices.all.eloLeaks))
+      ? analysis.slices.all.eloLeaks : [];
+    const leakByKey = {};
+    allLeaks.forEach(lk => { if (lk && lk.key) leakByKey[lk.key] = lk; });
+
+    const prog = drillProgress || {};
+    const buckets = TRAINABLE_LEAK_KEYS.map(k => {
+      const lk = leakByKey[k] || {};
+      const cost = Math.max(0, Number(lk.estimatedEloCost) || 0);
+      const bucketDrills = allDrills.filter(d => drillJumpLeaks(d).includes(k));
+      let weightedSum = 0;
+      let solvedInBucket = 0;
+      let masteredInBucket = 0;
+      for (let i = 0; i < bucketDrills.length; i++) {
+        const p = prog[bucketDrills[i].id];
+        if (p && p.status === "solved") {
+          solvedInBucket += 1;
+          const stNum = Number(p.streak) || 0;
+          if (stNum >= 2) {
+            weightedSum += 1.0;
+            masteredInBucket += 1;
+          } else {
+            weightedSum += 0.75;
+          }
+        }
+      }
+      const earnedRaw = bucketDrills.length ? (cost * (weightedSum / bucketDrills.length)) : 0;
+      return {
+        key: k,
+        label: LEAK_ELO_PILL_LABELS[k] || lk.label || k,
+        fullLabel: lk.label || LEAK_ELO_PILL_LABELS[k] || k,
+        cost,
+        earnedRaw,
+        earned: earnedRaw,
+        maxScaled: cost,
+        drillsTotal: bucketDrills.length,
+        solvedCount: solvedInBucket,
+        masteredCount: masteredInBucket,
+        masteryPct: bucketDrills.length ? Math.round((weightedSum / bucketDrills.length) * 100) : 0
+      };
+    });
+
+    const totalPool = buckets.reduce((acc, b) => acc + b.cost, 0);
+    const rawGain = buckets.reduce((acc, b) => acc + b.earnedRaw, 0);
+    const maxGain = Math.max(0, targetElo - currentElo);
+    const scale = (totalPool > maxGain && totalPool > 0) ? (maxGain / totalPool) : 1;
+    buckets.forEach(b => {
+      b.earned = b.earnedRaw * scale;
+      b.maxScaled = b.cost * scale;
+    });
+
+    const gainedExact = Math.max(0, Math.min(maxGain, rawGain * scale));
+    const gainedElo = Math.round(gainedExact);
+    const expectedExact = currentElo + gainedExact;
+    const expectedElo = Math.round(expectedExact);
+    const progressPct = maxGain > 0 ? Math.max(0, Math.min(100, (gainedExact / maxGain) * 100)) : 0;
+
+    let solvedCount = 0;
+    for (let i = 0; i < allDrills.length; i++) {
+      const p = prog[allDrills[i].id];
+      if (p && p.status === "solved") solvedCount += 1;
+    }
+
+    return {
+      currentElo,
+      targetElo,
+      maxGain,
+      totalPool,
+      rawGain,
+      gainedExact,
+      gainedElo,
+      expectedExact,
+      expectedElo,
+      progressPct,
+      solvedCount,
+      totalDrills: allDrills.length,
+      buckets
+    };
+  }
+
+  window.__computeExpectedElo = computeExpectedElo;
+
+  function renderExpectedEloSparkline(snapshots, currentElo, targetElo) {
+    if (!Array.isArray(snapshots) || snapshots.length < 2) return "";
+    const pts = snapshots.slice(-30);
+    const W = 168, H = 42, padL = 4, padR = 4, padT = 5, padB = 5;
+    const vals = pts.map(s => Number(s.expectedExact != null ? s.expectedExact : s.expectedElo) || currentElo);
+    const baseVals = pts.map(s => Number(s.currentElo) || currentElo);
+    let minV = Math.min(currentElo, ...vals, ...baseVals);
+    let maxV = Math.max(currentElo + 5, ...vals, ...baseVals);
+    if (maxV - minV < 10) maxV = minV + 10;
+    const span = maxV - minV;
+    const xOf = i => padL + (i / Math.max(1, pts.length - 1)) * (W - padL - padR);
+    const yOf = v => padT + (1 - (v - minV) / span) * (H - padT - padB);
+
+    const baseY = yOf(currentElo);
+    const linePts = vals.map((v, i) => xOf(i).toFixed(1) + "," + yOf(v).toFixed(1)).join(" ");
+    const lastX = xOf(vals.length - 1);
+    const lastY = yOf(vals[vals.length - 1]);
+    return '<div class="elo-spark-wrap" title="Training Elo trajectory (dashed: current Lichess Elo, green: expected new Elo)">' +
+      '<span class="elo-spark-title">Training Elo Trajectory (' + pts.length + " pts)</span>" +
+      '<svg class="elo-spark-svg" id="eloSparklineSvg" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Training Elo trajectory sparkline">' +
+        '<line x1="' + padL + '" y1="' + baseY.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + baseY.toFixed(1) + '" stroke="#6b7688" stroke-width="1.2" stroke-dasharray="3,2"/>' +
+        '<polyline fill="none" stroke="#34c77b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="' + linePts + '"/>' +
+        '<circle cx="' + lastX.toFixed(1) + '" cy="' + lastY.toFixed(1) + '" r="3" fill="#34c77b" stroke="#0e1013" stroke-width="1"/>' +
+      "</svg></div>";
+  }
+
+  function renderExpectedEloSummaryStrip(proj) {
+    if (!proj) return "";
+    const gainTxt = proj.gainedExact >= 0.05 ? ("+" + fmtNum(proj.gainedExact, 1) + " Elo") : "+0 Elo";
+    return '<section class="panel elo-summary-strip">' +
+      '<div class="elo-kpis">' +
+        '<div class="elo-kpi-box"><span class="elo-kpi-lbl">Current Lichess Elo</span><span class="elo-kpi-val">' + fmtInt(proj.currentElo) + "</span></div>" +
+        '<div class="elo-kpi-box"><span class="elo-kpi-lbl">Expected New Elo (training)</span><span class="elo-kpi-val ok">' + fmtInt(proj.expectedElo) +
+          ' <span class="elo-gain-pill' + (proj.gainedExact < 0.05 ? " flat" : "") + '">' + esc(gainTxt) + "</span></span></div>" +
+        '<div class="elo-kpi-box"><span class="elo-kpi-lbl">Next Jump Target</span><span class="elo-kpi-val">' + fmtInt(proj.targetElo) + "</span></div>" +
+      "</div>" +
+      '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
+        '<span class="muted mono" style="font-size:12px;">' + fmtInt(proj.solvedCount) + "/" + fmtInt(proj.totalDrills) + " drills solved (" + fmtPct(proj.progressPct, 0) + " of jump)</span>" +
+        '<button type="button" class="btn sm primary" data-jump-tab="trainer">Train Next Elo Jump -></button>' +
+      "</div>" +
+    "</section>";
+  }
+
   function cpToWinPct(cp) {
     const c = Math.max(-1200, Math.min(1200, Number(cp) || 0));
     return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * c)) - 1);
@@ -1960,7 +2360,15 @@ APP_JS = r"""
     // All games
     gameFilters: { search: "", res: "all", perf: "all", color: "all", term: "all", sort: "newest" },
     gamesPage: initQ.tab === "games" ? initQ.page : 1,
-    gamesPageSize: initQ.tab === "games" ? initQ.pageSize : 10
+    gamesPageSize: initQ.tab === "games" ? initQ.pageSize : 10,
+    // Backend DB & polite periodic Lichess sync
+    liveProfile: null,
+    dbSynced: false,
+    syncInFlight: false,
+    syncStatusMsg: "",
+    syncStatusTone: "",
+    lastSyncedAt: null,
+    syncCooldownUntilMs: 0
   };
 
   let activeAbort = null;
@@ -2000,8 +2408,84 @@ APP_JS = r"""
   function habitStoreKey() {
     return "lichessLearningHabits:" + (state.user || "default").toLowerCase();
   }
+  function snapshotStoreKey() {
+    return "lichessLearningEloSnapshots:" + (state.user || "default").toLowerCase();
+  }
+  function syncMetaStoreKey() {
+    return "lichessLearningSyncMeta:" + (state.user || "default").toLowerCase();
+  }
   function getDrillProgress() { return readStorage(drillStoreKey(), {}); }
   function saveDrillProgress(map) { writeStorage(drillStoreKey(), map); }
+  function getEloSnapshots() {
+    const raw = readStorage(snapshotStoreKey(), []);
+    return Array.isArray(raw) ? raw : [];
+  }
+  function saveEloSnapshots(arr) {
+    const clean = Array.isArray(arr) ? arr.slice(-120) : [];
+    writeStorage(snapshotStoreKey(), clean);
+  }
+  function recordEloSnapshot(proj, force) {
+    if (!proj) return;
+    const list = getEloSnapshots();
+    const now = Date.now();
+    const expExact = Math.round(proj.expectedExact * 10) / 10;
+    const gainExact = Math.round(proj.gainedExact * 10) / 10;
+    const last = list.length ? list[list.length - 1] : null;
+    if (!force && last &&
+        Number(last.expectedExact) === expExact &&
+        Number(last.currentElo) === proj.currentElo &&
+        Number(last.solvedCount) === proj.solvedCount &&
+        (now - parseTimeMs(last.ts)) < 5 * 60 * 1000) {
+      return;
+    }
+    list.push({
+      ts: now,
+      currentElo: proj.currentElo,
+      expectedElo: proj.expectedElo,
+      expectedExact: expExact,
+      eloGain: gainExact,
+      solvedCount: proj.solvedCount
+    });
+    saveEloSnapshots(list);
+  }
+  function mergeEloSnapshots(localArr, remoteArr) {
+    const all = [].concat(Array.isArray(localArr) ? localArr : [], Array.isArray(remoteArr) ? remoteArr : []);
+    const seen = new Map();
+    for (let i = 0; i < all.length; i++) {
+      const s = all[i];
+      if (!s) continue;
+      const tsMs = parseTimeMs(s.ts || s.createdAt || s.recordedAt);
+      if (!tsMs) continue;
+      const key = Math.floor(tsMs / 1000) + ":" + Math.round(Number(s.expectedElo) || 0) + ":" + (Number(s.solvedCount) || 0);
+      if (!seen.has(key)) {
+        seen.set(key, {
+          ts: tsMs,
+          currentElo: Number(s.currentElo) || 0,
+          expectedElo: Number(s.expectedElo) || 0,
+          expectedExact: s.expectedExact != null ? Number(s.expectedExact) : (Number(s.expectedElo) || 0),
+          eloGain: s.eloGain != null ? Number(s.eloGain) : 0,
+          solvedCount: Number(s.solvedCount) || 0
+        });
+      }
+    }
+    return Array.from(seen.values()).sort((a, b) => a.ts - b.ts).slice(-120);
+  }
+  function getSyncMeta() { return readStorage(syncMetaStoreKey(), {}); }
+  function saveSyncMeta(meta) { writeStorage(syncMetaStoreKey(), meta || {}); }
+  function hydrateLocalSyncMeta() {
+    const m = getSyncMeta();
+    state.liveProfile = m && m.liveProfile ? m.liveProfile : null;
+    state.lastSyncedAt = (m && m.lastSyncedAt) || null;
+    state.syncCooldownUntilMs = (m && Number(m.cooldownUntilMs)) || 0;
+  }
+  function seedInitialEloSnapshot() {
+    if (!state.analysis) return;
+    const list = getEloSnapshots();
+    if (!list.length) {
+      const proj = computeExpectedElo(state.analysis, getDrillProgress(), state.liveProfile);
+      recordEloSnapshot(proj, true);
+    }
+  }
   function getSessionStats() {
     const raw = readStorage(sessionStoreKey(), null);
     return {
@@ -2038,6 +2522,215 @@ APP_JS = r"""
     }
     map[drillId] = cur;
     saveDrillProgress(map);
+    return cur;
+  }
+
+  // =========================================================================
+  // Backend DB Sync & Polite Periodic Lichess Sync (only when API_BASE set)
+  // =========================================================================
+  async function fetchWithTimeout(url, opts, timeoutMs) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs || 8000);
+    try {
+      const merged = Object.assign({}, opts || {}, { signal: ctrl.signal });
+      return await fetch(url, merged);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function mergeDrillProgressMaps(localMap, remoteRaw) {
+    const merged = Object.assign({}, localMap || {});
+    const entries = [];
+    if (Array.isArray(remoteRaw)) {
+      remoteRaw.forEach(item => { if (item && item.drillId) entries.push([item.drillId, item]); });
+    } else if (remoteRaw && typeof remoteRaw === "object") {
+      Object.keys(remoteRaw).forEach(k => { if (remoteRaw[k]) entries.push([k, remoteRaw[k]]); });
+    }
+    for (let i = 0; i < entries.length; i++) {
+      const id = entries[i][0];
+      const rem = entries[i][1];
+      const loc = merged[id];
+      const remTs = parseTimeMs(rem.lastAttemptAt);
+      const locTs = loc ? parseTimeMs(loc.lastAttemptAt) : 0;
+      if (!loc || remTs >= locTs) {
+        merged[id] = {
+          status: rem.status || (loc && loc.status) || "review",
+          attempts: Number(rem.attempts) || (loc && loc.attempts) || 1,
+          streak: Number(rem.streak) || 0,
+          lastAttemptAt: remTs || locTs || Date.now(),
+          nextReviewAt: parseTimeMs(rem.nextReviewAt) || (loc && loc.nextReviewAt) || Date.now()
+        };
+      }
+    }
+    return merged;
+  }
+
+  async function loadBackendState(username) {
+    if (!API_BASE || !username) return;
+    const reqUser = username;
+    try {
+      const url = API_BASE + "/state?user=" + encodeURIComponent(reqUser);
+      const res = await fetchWithTimeout(url, { method: "GET", headers: { Accept: "application/json" } }, 8000);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data || state.user.toLowerCase() !== reqUser.toLowerCase()) return;
+
+      if (data.drillProgress) {
+        const merged = mergeDrillProgressMaps(getDrillProgress(), data.drillProgress);
+        saveDrillProgress(merged);
+      }
+      if (Array.isArray(data.eloSnapshots) && data.eloSnapshots.length) {
+        saveEloSnapshots(mergeEloSnapshots(getEloSnapshots(), data.eloSnapshots));
+      }
+      const meta = getSyncMeta();
+      if (data.profile && typeof data.profile === "object") {
+        state.liveProfile = Object.assign({}, state.liveProfile || {}, data.profile);
+        meta.liveProfile = state.liveProfile;
+      }
+      const syncedTs = data.lastSyncedAt || (data.profile && data.profile.lastSyncedAt) || null;
+      if (syncedTs) {
+        state.lastSyncedAt = syncedTs;
+        meta.lastSyncedAt = syncedTs;
+      }
+      if (data.nextAllowedAt || data.cooldownUntilMs) {
+        const cd = parseTimeMs(data.nextAllowedAt || data.cooldownUntilMs);
+        if (cd > state.syncCooldownUntilMs) {
+          state.syncCooldownUntilMs = cd;
+          meta.cooldownUntilMs = cd;
+        }
+      }
+      saveSyncMeta(meta);
+      state.dbSynced = true;
+      seedInitialEloSnapshot();
+      renderAll();
+      maybeTriggerAutoSync();
+    } catch (e) {
+      // Offline or backend unavailable: gracefully keep localStorage state
+    }
+  }
+
+  function postDrillAttemptToBackend(drill, mv, diag, curProg, proj) {
+    if (!API_BASE || !drill || !mv || !diag) return;
+    const payload = {
+      user: state.user,
+      drillId: drill.id,
+      playedUci: mv.uci,
+      playedSan: diag.san,
+      verdict: diag.verdict,
+      missReason: (diag.verdict === "gm" || diag.verdict === "strong") ? "" : (diag.whyMoveFails || ""),
+      status: curProg ? curProg.status : "review",
+      attempts: curProg ? curProg.attempts : 1,
+      streak: curProg ? curProg.streak : 0,
+      nextReviewAt: curProg ? curProg.nextReviewAt : Date.now(),
+      currentElo: proj ? proj.currentElo : 0,
+      expectedElo: proj ? proj.expectedElo : 0,
+      eloGain: proj ? Math.round(proj.gainedExact * 10) / 10 : 0,
+      solvedCount: proj ? proj.solvedCount : 0,
+      totalDrills: proj ? proj.totalDrills : 0,
+      leakBreakdown: proj ? proj.buckets.map(b => ({
+        key: b.key,
+        earned: Math.round(b.earned * 10) / 10,
+        cost: b.cost,
+        solved: b.solvedCount,
+        total: b.drillsTotal
+      })) : []
+    };
+    fetchWithTimeout(API_BASE + "/attempt", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(payload)
+    }, 8000).then(res => {
+      if (res && res.ok && !state.dbSynced) {
+        state.dbSynced = true;
+        renderChrome();
+      }
+    }).catch(() => { /* silent offline fallback */ });
+  }
+
+  function maybeTriggerAutoSync() {
+    if (!API_BASE || state.syncInFlight || document.hidden) return;
+    const now = Date.now();
+    const meta = getSyncMeta();
+    const cd = Math.max(Number(meta.cooldownUntilMs) || 0, state.syncCooldownUntilMs || 0);
+    if (cd > now) return;
+    const lastCheck = Math.max(
+      parseTimeMs(meta.lastAutoSyncAt),
+      parseTimeMs(meta.lastSyncedAt),
+      parseTimeMs(state.lastSyncedAt)
+    );
+    if (lastCheck > 0 && (now - lastCheck) < AUTO_SYNC_COOLDOWN_MS) return;
+    triggerLichessSync(true);
+  }
+
+  async function triggerLichessSync(isAuto) {
+    if (!API_BASE || state.syncInFlight) return;
+    const reqUser = state.user;
+    state.syncInFlight = true;
+    if (!isAuto) {
+      state.syncStatusMsg = "Checking Lichess...";
+      state.syncStatusTone = "muted";
+      renderChrome();
+    }
+    try {
+      const res = await fetchWithTimeout(API_BASE + "/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ user: reqUser, auto: !!isAuto, source: isAuto ? "auto" : "manual" })
+      }, 15000);
+      let data = null;
+      try { data = await res.json(); } catch (e) { data = null; }
+      if (state.user.toLowerCase() !== reqUser.toLowerCase()) return;
+
+      const meta = getSyncMeta();
+      if (data && data.skipped && data.reason === "cooldown") {
+        const nextMs = parseTimeMs(data.nextAllowedAt || data.cooldownUntilMs) || (Date.now() + 10 * 60 * 1000);
+        state.syncCooldownUntilMs = nextMs;
+        meta.cooldownUntilMs = nextMs;
+        if (isAuto) meta.lastAutoSyncAt = Date.now();
+        saveSyncMeta(meta);
+        if (!isAuto) {
+          const mins = Math.max(1, Math.ceil((nextMs - Date.now()) / 60000));
+          state.syncStatusMsg = "Already synced recently - next check in " + mins + "m";
+          state.syncStatusTone = "muted";
+        }
+      } else if (res.ok) {
+        const syncedAt = (data && data.lastSyncedAt) || new Date().toISOString();
+        state.lastSyncedAt = syncedAt;
+        meta.lastSyncedAt = syncedAt;
+        if (isAuto) meta.lastAutoSyncAt = Date.now();
+        if (data && data.profile && typeof data.profile === "object") {
+          state.liveProfile = Object.assign({}, state.liveProfile || {}, data.profile);
+          meta.liveProfile = state.liveProfile;
+        }
+        if (data && data.nextAllowedAt) {
+          const nextMs = parseTimeMs(data.nextAllowedAt);
+          if (nextMs) {
+            state.syncCooldownUntilMs = nextMs;
+            meta.cooldownUntilMs = nextMs;
+          }
+        }
+        saveSyncMeta(meta);
+        state.dbSynced = true;
+        if (!isAuto) {
+          const added = data && Number(data.newGames) > 0 ? Number(data.newGames) : 0;
+          state.syncStatusMsg = added > 0 ? ("Synced " + added + " new game" + (added === 1 ? "" : "s")) : "Up to date with Lichess";
+          state.syncStatusTone = "ok";
+        }
+        renderAll();
+      } else if (!isAuto) {
+        state.syncStatusMsg = "Sync unavailable right now";
+        state.syncStatusTone = "warn";
+      }
+    } catch (e) {
+      if (!isAuto) {
+        state.syncStatusMsg = "Sync unavailable right now";
+        state.syncStatusTone = "warn";
+      }
+    } finally {
+      state.syncInFlight = false;
+      renderChrome();
+    }
   }
 
   // =========================================================================
@@ -2122,10 +2815,15 @@ APP_JS = r"""
       state.drillRevealed = false;
       state.drillPvView = null;
       state.treePath = [];
+      state.dbSynced = false;
+      state.syncStatusMsg = "";
+      hydrateLocalSyncMeta();
+      seedInitialEloSnapshot();
       state.loading = false;
       state.initialized = true;
       state.progressPct = 100;
       renderAll();
+      if (API_BASE) loadBackendState(state.user);
     } catch (err) {
       if (err && err.name === "AbortError") return;
       state.loading = false;
@@ -2238,11 +2936,16 @@ APP_JS = r"""
       state.drillRevealed = false;
       state.drillPvView = null;
       state.treePath = [];
+      state.dbSynced = false;
+      state.syncStatusMsg = "";
+      hydrateLocalSyncMeta();
+      seedInitialEloSnapshot();
       state.loading = false;
       state.initialized = true;
       state.progressPct = 100;
       syncUrl();
       renderAll();
+      if (API_BASE) loadBackendState(state.user);
     } catch (err) {
       if (err && err.name === "AbortError") return;
       state.loading = false;
@@ -3201,10 +3904,12 @@ APP_JS = r"""
     const bPeak = peakFromHistory(rh.Blitz);
     const rPeak = peakFromHistory(rh.Rapid);
     const buPeak = peakFromHistory(rh.Bullet);
-    const blitzR = (perfs.blitz && perfs.blitz.rating) || 0;
+    const blitzR = (state.liveProfile && Number(state.liveProfile.blitzRating) > 0 ? Number(state.liveProfile.blitzRating) : 0) || (perfs.blitz && perfs.blitz.rating) || 0;
     const rapidR = (perfs.rapid && perfs.rapid.rating) || 0;
     const bulletR = (perfs.bullet && perfs.bullet.rating) || 0;
     const gap = rapidR && blitzR ? rapidR - blitzR : (a.gmRoadmap && a.gmRoadmap.currentSnapshot ? a.gmRoadmap.currentSnapshot.rapidBlitzGap : null);
+    const eloProj = computeExpectedElo(a, getDrillProgress(), state.liveProfile);
+    const eloStrip = renderExpectedEloSummaryStrip(eloProj);
 
     // 1. Compact Stat Strip
     const statStrip = '<div class="stat-strip" id="overviewStatStrip">' +
@@ -3271,7 +3976,7 @@ APP_JS = r"""
       ).join("") : '<tr><td colspan="5" class="muted">No opponent bracket records in this slice.</td></tr>') +
       "</tbody></table></div></section>";
 
-    return '<div class="stack">' + statStrip + leakPanel + rhPanel + '<div class="grid-2">' + termTable + bracketTable + "</div></div>";
+    return '<div class="stack">' + statStrip + eloStrip + leakPanel + rhPanel + '<div class="grid-2">' + termTable + bracketTable + "</div></div>";
   }
 
   function renderRatingTrajectoryPanel(rh, yearly) {
@@ -3482,11 +4187,7 @@ APP_JS = r"""
     return p.status === "solved" ? 2 : 0;
   }
 
-  function filteredDrills(overrideFocus) {
-    const all = (state.analysis && Array.isArray(state.analysis.drills)) ? state.analysis.drills : [];
-    const prog = getDrillProgress();
-    const f = state.drillFilters;
-    const focusKey = overrideFocus != null ? overrideFocus : state.drillFocus;
+  function getDrillAnchorMs() {
     let anchorMs = Date.now();
     if (state.gamesObjects.length) {
       let maxTs = 0;
@@ -3497,18 +4198,35 @@ APP_JS = r"""
       }
       if (maxTs > 0) anchorMs = maxTs;
     }
+    return anchorMs;
+  }
+
+  function matchesActiveSlice(d, anchorMs) {
+    if (!d) return false;
+    if (state.slice === "blitz" || state.slice === "bullet" || state.slice === "rapid") {
+      return String(d.perf || "").toLowerCase() === state.slice;
+    }
+    if (state.slice === "white" || state.slice === "black") {
+      return String(d.color || "").toLowerCase() === state.slice;
+    }
+    if (state.slice === "recent_12m" || state.slice === "recent_90d") {
+      const dMs = Date.parse(d.date || "");
+      const days = state.slice === "recent_12m" ? 365 : 90;
+      if (isFinite(dMs) && anchorMs - dMs > days * 86400 * 1000) return false;
+    }
+    return true;
+  }
+
+  function filteredDrills(overrideFocus) {
+    const all = (state.analysis && Array.isArray(state.analysis.drills)) ? state.analysis.drills : [];
+    const prog = getDrillProgress();
+    const f = state.drillFilters;
+    const focusKey = overrideFocus != null ? overrideFocus : state.drillFocus;
+    const anchorMs = getDrillAnchorMs();
     const base = [];
     for (let idx = 0; idx < all.length; idx++) {
       const d = all[idx];
-      if (state.slice === "blitz" || state.slice === "bullet" || state.slice === "rapid") {
-        if (String(d.perf || "").toLowerCase() !== state.slice) continue;
-      } else if (state.slice === "white" || state.slice === "black") {
-        if (String(d.color || "").toLowerCase() !== state.slice) continue;
-      } else if (state.slice === "recent_12m" || state.slice === "recent_90d") {
-        const dMs = Date.parse(d.date || "");
-        const days = state.slice === "recent_12m" ? 365 : 90;
-        if (isFinite(dMs) && anchorMs - dMs > days * 86400 * 1000) continue;
-      }
+      if (!matchesActiveSlice(d, anchorMs)) continue;
       if (!matchesDrillFocus(d, focusKey)) continue;
       const dTheme = String(d.theme || "").toLowerCase() === "walked_into_mate" ? "allowed_mate" : String(d.theme || "").toLowerCase();
       if (f.theme !== "all" && dTheme !== f.theme) continue;
@@ -3547,15 +4265,26 @@ APP_JS = r"""
 
   function evaluateDrillMove(drill, mv, st) {
     const diag = ChessCore.diagnoseUserMove(st, mv, drill);
+    const oldProj = computeExpectedElo(state.analysis, getDrillProgress(), state.liveProfile);
     if (diag.verdict === "gm" || diag.verdict === "strong") {
-      recordDrillResult(drill.id, true);
+      const curProg = recordDrillResult(drill.id, true);
       recordSessionEvent(diag.verdict);
+      const newProj = computeExpectedElo(state.analysis, getDrillProgress(), state.liveProfile);
+      diag.eloDeltaExact = Math.round((newProj.expectedExact - oldProj.expectedExact) * 10) / 10;
+      diag.newExpectedElo = newProj.expectedElo;
+      recordEloSnapshot(newProj, false);
+      postDrillAttemptToBackend(drill, mv, diag, curProg, newProj);
       state.drillAttempt = diag;
       state.drillRevealed = true;
       return;
     }
-    recordDrillResult(drill.id, false);
+    const curProg = recordDrillResult(drill.id, false);
     recordSessionEvent(diag.verdict);
+    const newProj = computeExpectedElo(state.analysis, getDrillProgress(), state.liveProfile);
+    diag.eloDeltaExact = Math.round((newProj.expectedExact - oldProj.expectedExact) * 10) / 10;
+    diag.newExpectedElo = newProj.expectedElo;
+    recordEloSnapshot(newProj, false);
+    postDrillAttemptToBackend(drill, mv, diag, curProg, newProj);
     state.drillMissCount += 1;
     state.drillAttempt = diag;
     if (state.drillMissCount >= 2) {
@@ -3643,16 +4372,53 @@ APP_JS = r"""
     const toR = stage1 && stage1.toRating ? String(Math.round(Number(stage1.toRating))) : "-";
     const stageTitle = (stage1 && stage1.title) || "Blunder Elimination & Practical Discipline";
 
-    // Count drills per focus pill (respecting global slice)
-    const sliceDrills = allDrills.filter(d => {
-      if (state.slice === "blitz" || state.slice === "bullet" || state.slice === "rapid") {
-        return String(d.perf || "").toLowerCase() === state.slice;
-      }
-      if (state.slice === "white" || state.slice === "black") {
-        return String(d.color || "").toLowerCase() === state.slice;
-      }
-      return true;
-    });
+    // Live Expected New Elo vs Current Elo projection
+    const eloProj = computeExpectedElo(state.analysis, prog, state.liveProfile);
+    const snapshots = getEloSnapshots();
+    const sparkHtml = renderExpectedEloSparkline(snapshots, eloProj.currentElo, eloProj.targetElo);
+    const gainRounded = eloProj.gainedElo;
+    const gainPillTxt = eloProj.gainedExact >= 0.05
+      ? ("+" + (gainRounded >= 1 ? fmtInt(gainRounded) : fmtNum(eloProj.gainedExact, 1)) + " Elo")
+      : "+0 Elo";
+    const baseRatio = eloProj.targetElo > 0 ? Math.max(55, Math.min(96, (eloProj.currentElo / eloProj.targetElo) * 100)) : 80;
+    const expRatio = eloProj.targetElo > 0 ? Math.max(baseRatio, Math.min(100, (eloProj.expectedExact / eloProj.targetElo) * 100)) : baseRatio;
+
+    const leakEloPillsHtml = eloProj.buckets.map(b => {
+      const isAct = state.drillFocus === b.key;
+      const earnStr = b.earned >= 0.05 ? ("+" + fmtNum(b.earned, b.earned < 10 ? 1 : 0)) : "+0";
+      return '<button type="button" class="elo-leak-pill' + (isAct ? " active" : "") + '" data-leak-elo-filter="' + esc(b.key) + '" title="Filter queue by ' + esc(b.fullLabel) + " (" + b.solvedCount + "/" + b.drillsTotal + ' solved)">' +
+        esc(b.label) + ' <span class="lk-earn">' + esc(earnStr) + "</span>/+" + fmtInt(b.cost) + "</button>";
+    }).join("");
+
+    const expectedEloCard = '<div class="elo-proj-card' + (sparkHtml ? "" : " no-spark") + '" id="expectedEloCard">' +
+      '<div class="elo-kpis">' +
+        '<div class="elo-kpi-box">' +
+          '<span class="elo-kpi-lbl">Current Lichess Elo</span>' +
+          '<span class="elo-kpi-val" id="currentEloVal">' + fmtInt(eloProj.currentElo) + "</span>" +
+        "</div>" +
+        '<div class="elo-kpi-box">' +
+          '<span class="elo-kpi-lbl">Expected New Elo (training)</span>' +
+          '<span class="elo-kpi-val ok" id="expectedEloVal">' + fmtInt(eloProj.expectedElo) +
+            ' <span class="elo-gain-pill' + (eloProj.gainedExact < 0.05 ? " flat" : "") + '" id="expectedEloGainPill">' + esc(gainPillTxt) + "</span></span>" +
+        "</div>" +
+        '<div class="elo-kpi-box">' +
+          '<span class="elo-kpi-lbl">Next Jump Target</span>' +
+          '<span class="elo-kpi-val" id="targetEloVal">' + fmtInt(eloProj.targetElo) + "</span>" +
+        "</div>" +
+      "</div>" +
+      '<div class="elo-gauge-wrap">' +
+        '<div class="elo-dual-bars">' +
+          '<div class="elo-bar-row"><span class="muted">Current Elo</span><div class="elo-bar-track"><div class="elo-bar-fill cur" style="width:' + baseRatio.toFixed(1) + '%"></div></div><span class="r mono muted">' + fmtInt(eloProj.currentElo) + "</span></div>" +
+          '<div class="elo-bar-row"><span class="ok">Expected</span><div class="elo-bar-track"><div class="elo-bar-fill exp" style="width:' + expRatio.toFixed(1) + '%"></div></div><span class="r mono ok">' + fmtInt(eloProj.expectedElo) + "</span></div>" +
+        "</div>" +
+        '<div class="elo-leak-pills" id="leakEloPills" aria-label="Expected Elo breakdown by leak">' + leakEloPillsHtml + "</div>" +
+      "</div>" +
+      sparkHtml +
+    "</div>";
+
+    // Count drills per focus pill (using shared matchesActiveSlice helper)
+    const anchorMs = getDrillAnchorMs();
+    const sliceDrills = allDrills.filter(d => matchesActiveSlice(d, anchorMs));
 
     const focusPillsHtml = FOCUS_DEFS.map(fd => {
       const cnt = sliceDrills.filter(d => matchesDrillFocus(d, fd.key)).length;
@@ -3682,6 +4448,7 @@ APP_JS = r"""
           '<button type="button" class="btn sm" data-jump-tab="roadmap">Full Road to GM -></button>' +
         "</div>" +
       "</div>" +
+      expectedEloCard +
       '<div class="focus-pills" id="focusPills" aria-label="Next Elo Jump drill focus">' + focusPillsHtml + "</div>" +
     "</section>";
 
@@ -3813,7 +4580,7 @@ APP_JS = r"""
       '<button type="button" class="btn sm" id="hintDrillBtn"' + (state.drillRevealed ? " disabled" : "") + ">Hint (Piece)</button>" +
       '<button type="button" class="btn sm" id="revealDrillBtn"' + (state.drillRevealed ? " disabled" : "") + ">Show Best Move & Why</button>" +
       '<button type="button" class="btn sm" id="retryDrillBtn">Reset Position</button>' +
-      (state.drillPvView ? '<button type="button" class="btn sm primary" id="exitPvBtn">Back to Drill Position</button>' : "") +
+      (state.drillPvView ? '<button type="button" class="btn sm primary exit-pv-btn" data-action="exit-pv">Back to Drill Position</button>' : "") +
       "</div>";
 
     const refSeq = getRefutationSequence(active);
@@ -3828,7 +4595,7 @@ APP_JS = r"""
         ? '<span style="margin-left:auto;display:inline-flex;gap:4px;">' +
             '<button type="button" class="btn sm" id="pvPrevBtn">&lt; Prev</button>' +
             '<button type="button" class="btn sm" id="pvNextBtn">Next &gt;</button>' +
-            '<button type="button" class="btn sm" id="exitPvBtn">Back to Drill Position</button>' +
+            '<button type="button" class="btn sm exit-pv-btn" data-action="exit-pv">Back to Drill Position</button>' +
           "</span>"
         : "") +
       "</div>" : "";
@@ -3837,11 +4604,15 @@ APP_JS = r"""
     const att = state.drillAttempt;
     if (att) {
       if (att.verdict === "gm" || att.verdict === "strong") {
+        const eloUnlockHtml = (att.eloDeltaExact != null && att.eloDeltaExact > 0)
+          ? '<div><span class="elo-delta-callout" id="solvedEloDelta">(+' + esc(fmtNum(att.eloDeltaExact, 1)) + " Expected Elo unlocked - no new Lichess games needed)</span></div>"
+          : "";
         feedbackHtml = '<div class="coach-card ok" id="coachFeedbackCard">' +
           '<div class="coach-head">' +
             '<span class="coach-title ok">' + esc(att.title) + "</span>" +
             '<button type="button" class="btn sm primary" id="coachNextBtn">Next Jump Drill -></button>' +
           "</div>" +
+          eloUnlockHtml +
           (att.detail ? '<div class="coach-row">' + esc(att.detail) + "</div>" : "") +
           '<div class="coach-row"><span class="coach-lbl ok">Why ' + esc(active.bestSan) + " wins:</span>" + esc(att.whyBestWins) + "</div>" +
           '<div class="coach-row"><span class="coach-lbl bad">Why your game move (' + esc(active.playedSan) + ") lost:</span>" + esc(att.whyBlunderFails) + "</div>" +
@@ -3898,16 +4669,17 @@ APP_JS = r"""
         '<button type="button" class="btn sm" id="pvPrevBtn">&lt; Prev</button>' +
         '<button type="button" class="btn sm" id="pvNextBtn">Next &gt;</button>' +
         '<span class="muted mono">Line #' + (state.drillPvView.lineIdx + 1) + ", ply " + (state.drillPvView.stepIdx + 1) + "</span>" +
-        '<button type="button" class="btn sm" id="exitPvBtn">Back to Drill Position</button>' +
+        '<button type="button" class="btn sm exit-pv-btn" data-action="exit-pv">Back to Drill Position</button>' +
         "</div>" : "";
       const showCompareText = !(att && (att.verdict === "gm" || att.verdict === "strong"));
       const bestWhyTxt = active.whyBestWins || (att && att.whyBestWins) || active.coachingNote || "";
       const blunderWhyTxt = active.whyBlunderFails || (att && att.whyBlunderFails) || "";
+      const playedMate = resolvePlayedMate(active);
 
       solutionHtml = '<div class="panel" id="bestMovePanel" style="margin-top:10px;background:var(--bg);">' +
         '<div style="display:flex;flex-wrap:wrap;gap:10px 18px;margin-bottom:8px;font-size:13px;">' +
-          '<span>Played: <strong class="bad mono">' + esc(active.playedSan) + "</strong> (" + fmtEvalCp(active.evalAfterCp) + ")</span>" +
-          '<span>Best: <strong class="ok mono">' + esc(active.bestSan) + "</strong> (" + fmtEvalCp(active.evalBeforeCp, bestLine0 ? bestLine0.mate : null) + ")</span>" +
+          '<span>Played: <strong class="bad mono">' + esc(active.playedSan) + "</strong> (" + esc(fmtEvalCp(active.evalAfterCp, playedMate)) + ")</span>" +
+          '<span>Best: <strong class="ok mono">' + esc(active.bestSan) + "</strong> (" + esc(fmtEvalCp(active.evalBeforeCp, bestLine0 ? bestLine0.mate : null)) + ")</span>" +
           '<span>Drop: <strong class="warn mono">-' + fmtInt(active.cpLoss) + " cp / -" + fmtNum(active.winPctDrop, 1) + "% win</strong></span>" +
         "</div>" +
         (showCompareText && bestWhyTxt ? '<div class="coach-row" style="margin-bottom:6px;"><span class="coach-lbl ok">Why ' + esc(active.bestSan) + " wins:</span>" + esc(bestWhyTxt) + "</div>" : "") +
@@ -4317,6 +5089,8 @@ APP_JS = r"""
     const snap = rm.currentSnapshot || {};
     const stages = Array.isArray(rm.stages) ? rm.stages : [];
     if (state.roadmapStage >= stages.length) state.roadmapStage = 0;
+    const eloProj = computeExpectedElo(state.analysis, getDrillProgress(), state.liveProfile);
+    const eloStrip = renderExpectedEloSummaryStrip(eloProj);
 
     const diagPanel = '<section class="panel">' +
       '<div class="panel-head"><h2>Executive Diagnosis</h2><span class="panel-sub">Estimated FIDE classical equivalent: <strong class="mono">' + fmtInt(snap.estimatedFideEquivalent) + "</strong></span></div>" +
@@ -4336,7 +5110,7 @@ APP_JS = r"""
       ).join("") : '<tr><td colspan="6" class="muted">No ranked leaks present.</td></tr>') +
       "</tbody></table></div></section>";
 
-    if (!stages.length) return '<div class="stack">' + diagPanel + "</div>";
+    if (!stages.length) return '<div class="stack">' + eloStrip + diagPanel + "</div>";
 
     const st = stages[state.roadmapStage];
     const splitColors = ["#5b9dff", "#34c77b", "#f5b942", "#c084fc", "#ff5d5d"];
@@ -4395,7 +5169,7 @@ APP_JS = r"""
         splitHtml + kpiHtml + repHtml + habitsHtml +
       "</div></section>";
 
-    return '<div class="stack">' + diagPanel + stagePanel + "</div>";
+    return '<div class="stack">' + eloStrip + diagPanel + stagePanel + "</div>";
   }
 
   // =========================================================================
@@ -4544,6 +5318,24 @@ APP_JS = r"""
     const isDefaultStatic = state.mode === "static" && uname.toLowerCase() === (CFG.defaultUser || "marvijochess").toLowerCase();
     resetBtn.hidden = isDefaultStatic;
 
+    const syncChip = document.getElementById("syncStatusChip");
+    if (syncChip) {
+      if (API_BASE) {
+        syncChip.hidden = false;
+        const dbBadgeHtml = state.dbSynced ? '<span class="db-badge" id="dbSyncedBadge">DB synced</span>' : "";
+        const syncLbl = state.lastSyncedAt ? ("Synced " + fmtRelativeTime(state.lastSyncedAt)) : "Lichess sync";
+        const msgCls = state.syncStatusTone === "ok" ? "ok" : (state.syncStatusTone === "warn" ? "warn" : "muted");
+        const msgHtml = state.syncStatusMsg ? '<span class="sync-msg ' + msgCls + '" id="syncFeedbackMsg">' + esc(state.syncStatusMsg) + "</span>" : "";
+        syncChip.innerHTML = dbBadgeHtml +
+          '<span id="syncRelativeTime">' + esc(syncLbl) + "</span>" +
+          '<button type="button" class="btn sm" id="syncLichessBtn"' + (state.syncInFlight ? " disabled" : "") + ">" + (state.syncInFlight ? "Checking..." : "Check Lichess") + "</button>" +
+          msgHtml;
+      } else {
+        syncChip.hidden = true;
+        syncChip.innerHTML = "";
+      }
+    }
+
     // Slice bar
     const sliceBar = document.getElementById("sliceBar");
     const slices = (a && a.slices) || {};
@@ -4626,6 +5418,13 @@ APP_JS = r"""
     loadStaticUser(CFG.defaultUser || "marvijochess");
   });
 
+  document.getElementById("topbar").addEventListener("click", ev => {
+    const syncBtn = ev.target.closest("#syncLichessBtn");
+    if (syncBtn && !syncBtn.disabled) {
+      triggerLichessSync(false);
+    }
+  });
+
   document.getElementById("sliceBar").addEventListener("click", ev => {
     const btn = ev.target.closest("[data-slice]");
     if (!btn) return;
@@ -4698,6 +5497,15 @@ APP_JS = r"""
     }
 
     // Trainer controls
+    const leakEloBtn = t.closest("[data-leak-elo-filter]");
+    if (leakEloBtn) {
+      state.drillFocus = leakEloBtn.dataset.leakEloFilter;
+      state.drillPage = 1;
+      state.activeDrillId = null;
+      syncUrl();
+      renderMainOnly();
+      return;
+    }
     const focusBtn = t.closest("[data-focus]");
     if (focusBtn) {
       state.drillFocus = focusBtn.dataset.focus;
@@ -4745,7 +5553,7 @@ APP_JS = r"""
       renderMainOnly();
       return;
     }
-    if (t.closest("#exitPvBtn")) { state.drillPvView = null; renderMainOnly(); return; }
+    if (t.closest('[data-action="exit-pv"]')) { state.drillPvView = null; renderMainOnly(); return; }
     if (t.closest("#nextUnsolvedBtn") || t.closest("#coachNextBtn")) {
       const list = filteredDrills();
       const prog = getDrillProgress();
@@ -4763,6 +5571,8 @@ APP_JS = r"""
       if (confirm("Reset all saved blunder drill progress for " + state.user + "?")) {
         saveDrillProgress({});
         saveSessionStats({ solved: 0, missedBest: 0, repeatedBlunders: 0 });
+        saveEloSnapshots([]);
+        seedInitialEloSnapshot();
         renderMainOnly();
       }
       return;
@@ -4983,12 +5793,14 @@ def build_page(
     default_user: str = DEFAULT_USER,
     data_base: str = DEFAULT_DATA_BASE,
     tourney_href: str = DEFAULT_TOURNEY_HREF,
+    api_base: str = DEFAULT_API_BASE,
 ) -> str:
     """Return the deterministic, self-contained HTML string for Lichess Learning."""
     config_json = json.dumps(
         {
-            "defaultUser": default_user.strip() or DEFAULT_USER,
+            "apiBase": api_base.strip().rstrip("/"),
             "dataBase": data_base.rstrip("/") or ".",
+            "defaultUser": default_user.strip() or DEFAULT_USER,
             "tourneyHref": tourney_href.strip() or DEFAULT_TOURNEY_HREF,
         },
         separators=(",", ":"),
@@ -5017,6 +5829,7 @@ def build_page(
         '      <a class="handle-badge" id="profileLink" href="#" target="_blank" rel="noopener"><span id="playerBadge"></span></a>\n'
         '      <span class="source-tag" id="sourceTag">Stockfish 19 Career Report</span>\n'
         f'      <a class="btn sm" id="tourneyLink" href="{html.escape(tourney_href)}">Live Tournament</a>\n'
+        '      <span class="sync-chip" id="syncStatusChip" hidden></span>\n'
         "    </div>\n"
         '    <form class="user-form" id="userForm" autocomplete="off">\n'
         '      <label class="sr-only" for="userInput">Lichess username</label>\n'
@@ -5057,12 +5870,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--default-user", default=DEFAULT_USER, help="Default pre-analyzed Lichess username")
     parser.add_argument("--data-base", default=DEFAULT_DATA_BASE, help="Base URL/path for <user>-analysis.json and <user>-games.json")
     parser.add_argument("--tourney-href", default=DEFAULT_TOURNEY_HREF, help="Href for the Live Tournament back-link")
+    parser.add_argument("--api-base", default=DEFAULT_API_BASE, help="Optional backend API base URL (e.g. /api/lichess-learning); empty disables backend calls")
     args = parser.parse_args(argv)
 
     page = build_page(
         default_user=args.default_user,
         data_base=args.data_base,
         tourney_href=args.tourney_href,
+        api_base=args.api_base,
     )
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
