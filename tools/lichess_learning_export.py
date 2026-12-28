@@ -1852,8 +1852,6 @@ APP_JS = r"""
         let lossTxt = "";
         if (bestMate != null && bestMate > 0 && walksIntoMate) {
           lossTxt = "gives up a forced mate in " + bestMate + " and walks into forced mate in " + Math.abs(mMate) + " (" + bLabel + " -> " + mLabel + ")";
-        } else if (mCp == null && walksIntoMate) {
-          lossTxt = "walks into forced mate in " + Math.abs(mMate) + (bLabel ? " (" + bLabel + " -> " + mLabel + ")" : "");
         } else if (walksIntoMate) {
           lossTxt = "walks into forced mate in " + Math.abs(mMate) + (bLabel ? " (" + bLabel + " -> " + mLabel + ")" : "");
         } else if (isSlowerMate) {
@@ -2588,23 +2586,32 @@ APP_JS = r"""
         state.liveProfile = Object.assign({}, state.liveProfile || {}, data.profile);
         meta.liveProfile = state.liveProfile;
       }
-      const syncedTs = data.lastSyncedAt || (data.profile && data.profile.lastSyncedAt) || null;
+      const syncedTs = (data.profile && data.profile.lastSyncedAt) || data.lastSyncedAt || null;
       if (syncedTs) {
         state.lastSyncedAt = syncedTs;
         meta.lastSyncedAt = syncedTs;
       }
-      if (data.nextAllowedAt || data.cooldownUntilMs) {
-        const cd = parseTimeMs(data.nextAllowedAt || data.cooldownUntilMs);
-        if (cd > state.syncCooldownUntilMs) {
-          state.syncCooldownUntilMs = cd;
-          meta.cooldownUntilMs = cd;
-        }
+      const serverCooldown = Math.max(
+        parseTimeMs(data.nextAllowedAt),
+        parseTimeMs(data.cooldownUntilMs),
+        parseTimeMs(data.profile && data.profile.cooldownUntilMs),
+        parseTimeMs(data.profile && data.profile.nextAllowedAutoMs)
+      );
+      if (serverCooldown > Date.now()) {
+        state.syncCooldownUntilMs = serverCooldown;
+        meta.cooldownUntilMs = serverCooldown;
       }
       saveSyncMeta(meta);
-      state.dbSynced = true;
+      if (data.dbEnabled === false) {
+        state.dbSynced = false;
+      } else if (data.ok !== false && data.dbEnabled !== false) {
+        state.dbSynced = true;
+      }
       seedInitialEloSnapshot();
       renderAll();
-      maybeTriggerAutoSync();
+      if (data.dbEnabled !== false) {
+        maybeTriggerAutoSync();
+      }
     } catch (e) {
       // Offline or backend unavailable: gracefully keep localStorage state
     }
@@ -2640,8 +2647,16 @@ APP_JS = r"""
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify(payload)
-    }, 8000).then(res => {
-      if (res && res.ok && !state.dbSynced) {
+    }, 8000).then(async res => {
+      if (!res || !res.ok) return;
+      let data = null;
+      try { data = await res.json(); } catch (e) { data = null; }
+      if (data && data.dbEnabled === false) {
+        if (state.dbSynced) {
+          state.dbSynced = false;
+          renderChrome();
+        }
+      } else if (data && data.ok !== false && data.dbEnabled !== false && !state.dbSynced) {
         state.dbSynced = true;
         renderChrome();
       }
@@ -2683,48 +2698,75 @@ APP_JS = r"""
       if (state.user.toLowerCase() !== reqUser.toLowerCase()) return;
 
       const meta = getSyncMeta();
-      if (data && data.skipped && data.reason === "cooldown") {
-        const nextMs = parseTimeMs(data.nextAllowedAt || data.cooldownUntilMs) || (Date.now() + 10 * 60 * 1000);
-        state.syncCooldownUntilMs = nextMs;
-        meta.cooldownUntilMs = nextMs;
-        if (isAuto) meta.lastAutoSyncAt = Date.now();
-        saveSyncMeta(meta);
+      const nowMs = Date.now();
+      if (data && data.dbEnabled === false) {
+        state.dbSynced = false;
         if (!isAuto) {
-          const mins = Math.max(1, Math.ceil((nextMs - Date.now()) / 60000));
-          state.syncStatusMsg = "Already synced recently - next check in " + mins + "m";
+          state.syncStatusMsg = "Local mode (DB sync unavailable)";
           state.syncStatusTone = "muted";
         }
-      } else if (res.ok) {
-        const syncedAt = (data && data.lastSyncedAt) || new Date().toISOString();
+      } else if (data && data.skipped) {
+        const rawNext = parseTimeMs(data.nextAllowedAt != null ? data.nextAllowedAt : data.cooldownUntilMs);
+        if (rawNext > nowMs) {
+          state.syncCooldownUntilMs = rawNext;
+          meta.cooldownUntilMs = rawNext;
+        }
+        if (data.profile && typeof data.profile === "object") {
+          state.liveProfile = Object.assign({}, state.liveProfile || {}, data.profile);
+          meta.liveProfile = state.liveProfile;
+          if (data.profile.lastSyncedAt) {
+            state.lastSyncedAt = data.profile.lastSyncedAt;
+            meta.lastSyncedAt = data.profile.lastSyncedAt;
+          }
+        }
+        if (isAuto) meta.lastAutoSyncAt = nowMs;
+        saveSyncMeta(meta);
+        state.dbSynced = data.dbEnabled !== false;
+        if (!isAuto) {
+          const isRateLimit = data.reason === "rate_limited" || data.reason === "rate_limit_backoff";
+          const mins = rawNext > nowMs ? Math.max(1, Math.ceil((rawNext - nowMs) / 60000)) : null;
+          if (isRateLimit) {
+            state.syncStatusMsg = mins != null
+              ? ("Lichess rate limit active - next check in " + mins + "m")
+              : "Lichess rate limit active - retry shortly";
+            state.syncStatusTone = "warn";
+          } else {
+            state.syncStatusMsg = mins != null
+              ? ("Already synced recently - next check in " + mins + "m")
+              : "Already synced recently";
+            state.syncStatusTone = "muted";
+          }
+        }
+        if (data.profile && typeof data.profile === "object") renderAll();
+      } else if (!res.ok || !data || !data.ok) {
+        if (!isAuto) {
+          state.syncStatusMsg = "Lichess sync temporarily unavailable - retry later";
+          state.syncStatusTone = "warn";
+        }
+      } else {
+        state.dbSynced = true;
+        const syncedAt = (data.profile && data.profile.lastSyncedAt) || data.lastSyncedAt || new Date().toISOString();
         state.lastSyncedAt = syncedAt;
-        meta.lastSyncedAt = syncedAt;
-        if (isAuto) meta.lastAutoSyncAt = Date.now();
-        if (data && data.profile && typeof data.profile === "object") {
+        meta.lastSyncedAt = nowMs;
+        meta.cooldownUntilMs = 0;
+        state.syncCooldownUntilMs = 0;
+        if (isAuto) meta.lastAutoSyncAt = nowMs;
+        if (data.profile && typeof data.profile === "object") {
           state.liveProfile = Object.assign({}, state.liveProfile || {}, data.profile);
           meta.liveProfile = state.liveProfile;
         }
-        if (data && data.nextAllowedAt) {
-          const nextMs = parseTimeMs(data.nextAllowedAt);
-          if (nextMs) {
-            state.syncCooldownUntilMs = nextMs;
-            meta.cooldownUntilMs = nextMs;
-          }
-        }
         saveSyncMeta(meta);
-        state.dbSynced = true;
         if (!isAuto) {
-          const added = data && Number(data.newGames) > 0 ? Number(data.newGames) : 0;
+          const newGames = Number(data.newGamesCount != null ? data.newGamesCount : (data.newGames || 0));
+          const added = isFinite(newGames) && newGames > 0 ? newGames : 0;
           state.syncStatusMsg = added > 0 ? ("Synced " + added + " new game" + (added === 1 ? "" : "s")) : "Up to date with Lichess";
           state.syncStatusTone = "ok";
         }
         renderAll();
-      } else if (!isAuto) {
-        state.syncStatusMsg = "Sync unavailable right now";
-        state.syncStatusTone = "warn";
       }
     } catch (e) {
       if (!isAuto) {
-        state.syncStatusMsg = "Sync unavailable right now";
+        state.syncStatusMsg = "Lichess sync temporarily unavailable - retry later";
         state.syncStatusTone = "warn";
       }
     } finally {
