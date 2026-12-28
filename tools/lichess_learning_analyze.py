@@ -15,6 +15,7 @@ import math
 import multiprocessing as mp
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,15 @@ PIECE_CP = {
     chess.ROOK: 500,
     chess.QUEEN: 900,
     chess.KING: 20000,
+}
+
+PIECE_NAMES = {
+    chess.PAWN: "pawn",
+    chess.KNIGHT: "knight",
+    chess.BISHOP: "bishop",
+    chess.ROOK: "rook",
+    chess.QUEEN: "queen",
+    chess.KING: "king",
 }
 
 NON_PAWN_POINTS = {
@@ -1145,6 +1155,634 @@ def build_coaching_note(
     return f"{lead} {best_part}. {habit}"
 
 
+def _parse_refutation_tokens_from_note(note: str) -> list[str]:
+    """Extract raw SAN tokens following 'allowing ' in coachingNote."""
+    if not note:
+        return []
+    m = re.search(r"\ballowing\s+(.+)", note)
+    if not m:
+        return []
+    tail = m.group(1)
+    for stopper in (". Best was ", ". Habit:", ". Best "):
+        idx = tail.find(stopper)
+        if idx >= 0:
+            tail = tail[:idx]
+            break
+    tail = tail.strip().rstrip(".")
+    out: list[str] = []
+    for tok in tail.split():
+        cleaned = tok.strip(",;")
+        if not cleaned or re.match(r"^\d+\.+$", cleaned):
+            continue
+        cleaned = re.sub(r"^\d+\.+", "", cleaned)
+        if cleaned:
+            out.append(cleaned)
+    return out
+
+
+def _validate_san_sequence(
+    start_board: chess.Board,
+    tokens: list[str],
+    max_plies: int = 8,
+) -> tuple[list[str], list[chess.Move]]:
+    """Validate and canonicalize SAN/UCI move tokens on a copy of start_board."""
+    sim = start_board.copy(stack=False)
+    san_list: list[str] = []
+    mv_list: list[chess.Move] = []
+    for raw_tok in tokens[:max_plies]:
+        tok = str(raw_tok or "").strip().rstrip("!?")
+        if not tok:
+            break
+        mv: chess.Move | None = None
+        try:
+            mv = sim.parse_san(tok)
+        except Exception:
+            try:
+                cand = chess.Move.from_uci(tok)
+                if cand in sim.legal_moves:
+                    mv = cand
+            except Exception:
+                mv = None
+        if mv is None or mv not in sim.legal_moves:
+            break
+        san_list.append(sim.san(mv))
+        mv_list.append(mv)
+        sim.push(mv)
+    return san_list, mv_list
+
+
+def _material_cp(board: chess.Board, color: chess.Color) -> int:
+    total = 0
+    for pt in (chess.PAWN, chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN):
+        total += len(board.pieces(pt, color)) * PIECE_CP[pt]
+    return total
+
+
+def _piece_name_at(board: chess.Board, sq: int) -> str:
+    p = board.piece_at(sq)
+    if p is None:
+        return "piece"
+    return PIECE_NAMES.get(p.piece_type, "piece")
+
+
+def _extract_eval_swing(drill: dict[str, Any]) -> tuple[str, str, int | None, int | None]:
+    """Resolve formatted before/after eval labels and mate counts from drill fields + coachingNote."""
+    top_lines = drill.get("topLines") or []
+    mate_before: int | None = None
+    if top_lines and isinstance(top_lines[0], dict) and top_lines[0].get("mate") is not None:
+        mate_before = int(top_lines[0]["mate"])
+    mate_after: int | None = None
+
+    ev_b = int(drill.get("evalBeforeCp") or 0)
+    ev_a = int(drill.get("evalAfterCp") or 0)
+    ev_b_str = format_cp(ev_b, mate_before)
+    ev_a_str = format_cp(ev_a, mate_after)
+
+    note = str(drill.get("coachingNote") or "")
+    m = re.search(r"\(([+-]?(?:M\d+|\d+\.\d+))\s*->\s*([+-]?(?:M\d+|\d+\.\d+))", note)
+    if m:
+        ev_b_str, ev_a_str = m.group(1), m.group(2)
+        mb = re.match(r"^([+-])M(\d+)$", ev_b_str)
+        if mb:
+            mate_before = int(mb.group(2)) * (1 if mb.group(1) == "+" else -1)
+        ma = re.match(r"^([+-])M(\d+)$", ev_a_str)
+        if ma:
+            mate_after = int(ma.group(2)) * (1 if ma.group(1) == "+" else -1)
+    return ev_b_str, ev_a_str, mate_before, mate_after
+
+
+def _detect_fork_targets(
+    board_after_ref: chess.Board,
+    ref_mv: chess.Move,
+    target_color: chess.Color,
+) -> list[str]:
+    """Return high-value or undefended target pieces attacked from ref_mv.to_square."""
+    mover = board_after_ref.piece_at(ref_mv.to_square)
+    if mover is None:
+        return []
+    mover_val = PIECE_CP.get(mover.piece_type, 100)
+    opp_color = not target_color
+    targets: list[tuple[int, str]] = []
+    for sq in board_after_ref.attacks(ref_mv.to_square):
+        p = board_after_ref.piece_at(sq)
+        if p is None or p.color != target_color:
+            continue
+        sq_name = chess.square_name(sq)
+        if p.piece_type == chess.KING:
+            targets.append((20000, f"king on {sq_name}"))
+            continue
+        p_val = PIECE_CP.get(p.piece_type, 100)
+        defended = bool(board_after_ref.attackers(target_color, sq))
+        if p_val > mover_val or (not defended and p_val >= 300) or (
+            p_val >= 300 and len(board_after_ref.attackers(opp_color, sq)) > len(board_after_ref.attackers(target_color, sq))
+        ):
+            targets.append((p_val, f"{PIECE_NAMES[p.piece_type]} on {sq_name}"))
+    targets.sort(key=lambda x: x[0], reverse=True)
+    return [label for _, label in targets]
+
+
+def _probe_fallback_refutation(board_after: chess.Board) -> tuple[list[str], list[chess.Move]]:
+    """Fast deterministic 1-ply fallback refutation if no Stockfish PV is available."""
+    if board_after.is_game_over():
+        return [], []
+    best_cap: tuple[int, chess.Move | None] = (0, None)
+    best_fork: tuple[int, chess.Move | None] = (0, None)
+    target_color = not board_after.turn
+    for mv in board_after.legal_moves:
+        sim = board_after.copy(stack=False)
+        sim.push(mv)
+        if sim.is_checkmate():
+            return [board_after.san(mv)], [mv]
+        if board_after.is_capture(mv):
+            gain = static_exchange_gain(board_after, mv)
+            if gain > best_cap[0]:
+                best_cap = (gain, mv)
+        if sim.is_check():
+            ft = _detect_fork_targets(sim, mv, target_color)
+            if len(ft) >= 2 and len(ft) > best_fork[0]:
+                best_fork = (len(ft), mv)
+    if best_cap[1] is not None and best_cap[0] >= 100:
+        return [board_after.san(best_cap[1])], [best_cap[1]]
+    if best_fork[1] is not None:
+        return [board_after.san(best_fork[1])], [best_fork[1]]
+    return [], []
+
+
+def _format_clock_short(clock_sec: float) -> str:
+    sec_int = max(0, int(round(clock_sec)))
+    mins, secs = divmod(sec_int, 60)
+    return f"{mins}m {secs:02d}s"
+
+
+def _compute_jump_leaks(drill: dict[str, Any]) -> list[str]:
+    """Map a drill to Stage-1/career Elo-leak buckets (guaranteed non-empty)."""
+    leaks: list[str] = []
+    ev_before = int(drill.get("evalBeforeCp") or 0)
+    win_drop = float(drill.get("winPctDrop") or 0.0)
+    theme = str(drill.get("theme") or "").lower()
+    phase = str(drill.get("phase") or "").lower()
+    clock_sec = drill.get("clockSec")
+
+    if ev_before >= 200 and win_drop >= 25.0:
+        leaks.append("winning_throws")
+    if theme in ("missed_tactic", "hung_piece", "missed_mate", "allowed_mate"):
+        leaks.append("tactical_blindspots")
+    if clock_sec is not None and float(clock_sec) < 30.0:
+        leaks.append("time_trouble")
+    if phase == "endgame" or theme == "endgame_throw":
+        leaks.append("endgame_leaks")
+    if phase == "opening" or theme == "opening_trap":
+        leaks.append("opening_leaks")
+    if not leaks:
+        leaks.append("tactical_blindspots")
+    return leaks
+
+
+def enrich_drill_diagnostics(
+    drill: dict[str, Any],
+    elo_leaks: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Attach board-verified post-move coaching diagnostics and jumpLeaks to a drill dict."""
+    fen = str(drill.get("fen") or "")
+    played_uci = str(drill.get("playedUci") or "")
+    best_uci = str(drill.get("bestUci") or "")
+    played_san = str(drill.get("playedSan") or played_uci)
+    best_san = str(drill.get("bestSan") or best_uci)
+    theme = str(drill.get("theme") or "missed_tactic").lower()
+    phase = str(drill.get("phase") or "").lower()
+    ev_before = int(drill.get("evalBeforeCp") or 0)
+    ev_after = int(drill.get("evalAfterCp") or 0)
+    win_drop = float(drill.get("winPctDrop") or 0.0)
+    clock_raw = drill.get("clockSec")
+    clock_sec = float(clock_raw) if clock_raw is not None else None
+
+    ev_b_str, ev_a_str, mate_before, mate_after = _extract_eval_swing(drill)
+    swing_txt = f"{ev_b_str} -> {ev_a_str}, -{win_drop:.1f}% win chance"
+
+    board = chess.Board(fen)
+    user_color = board.turn
+    opp_color = not user_color
+    opp_side = "Black" if user_color == chess.WHITE else "White"
+
+    played_mv: chess.Move | None = None
+    try:
+        cand_pm = chess.Move.from_uci(played_uci)
+        if cand_pm in board.legal_moves:
+            played_mv = cand_pm
+            played_san = board.san(played_mv)
+    except Exception:
+        played_mv = None
+
+    best_mv: chess.Move | None = None
+    try:
+        cand_bm = chess.Move.from_uci(best_uci)
+        if cand_bm in board.legal_moves:
+            best_mv = cand_bm
+            best_san = board.san(best_mv)
+    except Exception:
+        best_mv = None
+
+    board_after = board.copy(stack=False)
+    moved_piece_name = "piece"
+    played_gives_check = False
+    played_is_capture = False
+    if played_mv is not None:
+        moved_piece_name = _piece_name_at(board, played_mv.from_square)
+        played_gives_check = board.gives_check(played_mv)
+        played_is_capture = board.is_capture(played_mv)
+        board_after.push(played_mv)
+
+    # 1. Validate/canonicalize opponent refutation PV after playedUci
+    raw_ref = drill.get("refutationPvSan")
+    if isinstance(raw_ref, list) and raw_ref:
+        ref_tokens = [str(x) for x in raw_ref]
+    elif isinstance(raw_ref, str) and raw_ref.strip():
+        ref_tokens = [t for t in raw_ref.split() if not re.match(r"^\d+\.+$", t)]
+    else:
+        ref_tokens = _parse_refutation_tokens_from_note(str(drill.get("coachingNote") or ""))
+
+    ref_san, ref_moves = _validate_san_sequence(board_after, ref_tokens, max_plies=6)
+    if not ref_moves:
+        ref_san, ref_moves = _probe_fallback_refutation(board_after)
+    ref_first_uci = ref_moves[0].uci() if ref_moves else ""
+
+    # 2. Validate best line PV
+    top_lines = drill.get("topLines") or []
+    raw_best_pv: list[str] = []
+    if top_lines and isinstance(top_lines[0], dict):
+        pv0 = top_lines[0].get("pvSan")
+        if isinstance(pv0, list) and pv0:
+            raw_best_pv = [str(x) for x in pv0]
+    if not raw_best_pv and best_san:
+        raw_best_pv = [best_san]
+    best_pv_san, best_pv_moves = _validate_san_sequence(board, raw_best_pv, max_plies=8)
+
+    # 3. Board-verified whyBlunderFails
+    ref_mv0 = ref_moves[0] if ref_moves else None
+    ref_san0 = ref_san[0] if ref_san else ""
+    ref_ends_mate = bool(ref_san and ref_san[-1].endswith("#"))
+    ref_captures_moved = bool(
+        played_mv is not None
+        and ref_mv0 is not None
+        and board_after.is_capture(ref_mv0)
+        and ref_mv0.to_square == played_mv.to_square
+    )
+    ref_captures_other = bool(
+        ref_mv0 is not None
+        and board_after.is_capture(ref_mv0)
+        and (played_mv is None or ref_mv0.to_square != played_mv.to_square)
+    )
+    left_piece_undefended = False
+    opened_line_to_piece = False
+
+    # Simulate material delta across refutation PV
+    mat_before_ref = _material_cp(board_after, user_color) - _material_cp(board_after, opp_color)
+    sim_ref = board_after.copy(stack=False)
+    for rmv in ref_moves:
+        sim_ref.push(rmv)
+    mat_after_ref = _material_cp(sim_ref, user_color) - _material_cp(sim_ref, opp_color)
+    mat_loss_ref = mat_before_ref - mat_after_ref
+
+    ref_line_short = " ".join(ref_san[:6])
+    why_blunder = ""
+
+    if ref_mv0 is not None:
+        ref0_gives_check = board_after.gives_check(ref_mv0)
+        sim_after_r0 = board_after.copy(stack=False)
+        sim_after_r0.push(ref_mv0)
+        fork_targets = _detect_fork_targets(sim_after_r0, ref_mv0, user_color)
+
+        if ref_ends_mate or (mate_after is not None and mate_after < 0):
+            mate_n = abs(mate_after) if (mate_after is not None and mate_after < 0) else max(1, (len(ref_san) + 1) // 2)
+            mate_phrase = "checkmate in 1" if mate_n == 1 else f"a forced mate in {mate_n}"
+            victim_piece_m = board_after.piece_at(ref_mv0.to_square) if ref_captures_other else None
+            victim_val_m = PIECE_CP.get(victim_piece_m.piece_type, 0) if victim_piece_m else 0
+            if ref_captures_moved and played_mv is not None and mate_n > 1:
+                msq = chess.square_name(played_mv.to_square)
+                chk = " with check" if ref0_gives_check else ""
+                why_blunder = (
+                    f"{played_san} puts your {moved_piece_name} on {msq} where {opp_side} simply takes {ref_san0}{chk}, "
+                    f"handing over {mate_phrase} ({ref_line_short}) ({swing_txt})."
+                )
+            elif ref_captures_other and victim_val_m >= 300 and mate_n > 1:
+                vsq = chess.square_name(ref_mv0.to_square)
+                vname = _piece_name_at(board_after, ref_mv0.to_square)
+                why_blunder = (
+                    f"{played_san} drops your {vname} on {vsq} to {ref_san0} and walks into {mate_phrase} "
+                    f"({ref_line_short}) ({swing_txt})."
+                )
+            elif mate_before is not None and mate_before > 0:
+                why_blunder = (
+                    f"{played_san} misses your own forced mate and walks into {mate_phrase} "
+                    f"({ref_line_short}) ({swing_txt})."
+                )
+            else:
+                why_blunder = (
+                    f"{played_san} leaves your king exposed to {mate_phrase} "
+                    f"({ref_line_short}) ({swing_txt})."
+                )
+        elif ref_captures_moved and played_mv is not None:
+            msq = chess.square_name(played_mv.to_square)
+            see_g = static_exchange_gain(board_after, ref_mv0)
+            defended = bool(board_after.attackers(user_color, played_mv.to_square))
+            chk = " with check" if ref0_gives_check else ""
+            if not defended:
+                why_blunder = (
+                    f"{played_san} puts your {moved_piece_name} on an undefended square ({msq}), "
+                    f"letting {opp_side} take it for free via {ref_san0}{chk} ({swing_txt})."
+                )
+            elif see_g >= 100:
+                why_blunder = (
+                    f"{played_san} puts your {moved_piece_name} on {msq} into a losing capture - "
+                    f"{opp_side} plays {ref_san0}{chk} winning material ({swing_txt})."
+                )
+            else:
+                why_blunder = (
+                    f"{played_san} invites {ref_san0}{chk} on {msq}, unraveling your position "
+                    f"({ref_line_short}) ({swing_txt})."
+                )
+        elif ref_captures_other:
+            vsq = chess.square_name(ref_mv0.to_square)
+            vpiece = board_after.piece_at(ref_mv0.to_square)
+            vval = PIECE_CP.get(vpiece.piece_type, 100) if vpiece else 100
+            vname = "pawn" if board_after.is_en_passant(ref_mv0) else _piece_name_at(board_after, ref_mv0.to_square)
+            was_defended_by_from = bool(
+                played_mv is not None and ref_mv0.to_square in board.attacks(played_mv.from_square)
+            )
+            was_already_attacked = board.is_attacked_by(opp_color, ref_mv0.to_square)
+            chk = " with check" if ref0_gives_check else ""
+            if was_defended_by_from:
+                if vval >= 300:
+                    left_piece_undefended = True
+                why_blunder = (
+                    f"{played_san} moves your {moved_piece_name} away from guarding your {vname} on {vsq}, "
+                    f"letting {opp_side} capture {ref_san0}{chk} ({swing_txt})."
+                )
+            elif was_already_attacked:
+                why_blunder = (
+                    f"{played_san} ignores the attack on your {vname} on {vsq}, "
+                    f"allowing {opp_side} to play {ref_san0}{chk} ({swing_txt})."
+                )
+            else:
+                if vval >= 300:
+                    opened_line_to_piece = True
+                why_blunder = (
+                    f"{played_san} opens the line against your {vname} on {vsq}, "
+                    f"letting {opp_side} strike via {ref_san0}{chk} ({swing_txt})."
+                )
+        elif len(fork_targets) >= 2:
+            t_txt = " and ".join(fork_targets[:2])
+            why_blunder = (
+                f"{played_san} allows {ref_san0}, forking your {t_txt} "
+                f"({ref_line_short}) ({swing_txt})."
+            )
+        elif ref0_gives_check and mat_loss_ref >= 150:
+            why_blunder = (
+                f"{played_san} allows the forcing check {ref_san0} ({ref_line_short}), "
+                f"costing material ({swing_txt})."
+            )
+        elif ref0_gives_check:
+            why_blunder = (
+                f"{played_san} lets {opp_side} seize the initiative with the check {ref_san0} "
+                f"({ref_line_short}) ({swing_txt})."
+            )
+        elif mat_loss_ref >= 200:
+            why_blunder = (
+                f"{played_san} allows {ref_san0} ({ref_line_short}), losing material along the line "
+                f"({swing_txt})."
+            )
+        elif mate_before is not None and mate_before > 0:
+            why_blunder = (
+                f"{played_san} misses a forced mate in {mate_before} and lets {opp_side} escape with "
+                f"{ref_san0} ({ref_line_short}) ({swing_txt})."
+            )
+        elif ev_before >= 200:
+            why_blunder = (
+                f"{played_san} lets your winning edge slip as {opp_side} counters with {ref_san0} "
+                f"({ref_line_short}) ({swing_txt})."
+            )
+        else:
+            why_blunder = (
+                f"{played_san} hands {opp_side} a strong reply in {ref_san0} "
+                f"({ref_line_short}) ({swing_txt})."
+            )
+    else:
+        why_blunder = f"{played_san} gives away the position ({swing_txt})."
+
+    # 4. Personalized whyYouMissed (spoiler-free: does not name bestSan)
+    wt_cost: int | None = None
+    wt_rank: int | None = None
+    if isinstance(elo_leaks, list):
+        for idx_l, lk in enumerate(elo_leaks, start=1):
+            if isinstance(lk, dict) and lk.get("key") == "winning_throws":
+                wt_cost = int(lk.get("estimatedEloCost") or 0)
+                wt_rank = idx_l
+                break
+
+    clock_sentence = ""
+    if clock_sec is not None:
+        if clock_sec < 5.0:
+            clock_sentence = f"Only {clock_sec:.1f}s left - panic time-scramble move without a blunder check."
+        elif clock_sec < 15.0:
+            clock_sentence = f"Severe time pressure ({clock_sec:.1f}s left) rushed your calculation."
+        elif clock_sec < 30.0:
+            clock_sentence = f"Low clock ({int(round(clock_sec))}s left) cut your blunder scan short."
+        elif clock_sec >= 60.0:
+            clock_sentence = (
+                f"You had plenty of time ({_format_clock_short(clock_sec)} left) - "
+                "this was a scan/complacency miss, not clock panic."
+            )
+        else:
+            clock_sentence = f"With {int(round(clock_sec))}s on the clock, you still had time for a 3-second safety check."
+
+    if ev_before >= 300:
+        if wt_cost and wt_rank == 1:
+            pos_sentence = (
+                f"You were already winning and relaxed instead of finishing with forcing moves - "
+                f"your #1 Elo leak (-{wt_cost} Elo)."
+            )
+        elif wt_cost:
+            pos_sentence = (
+                f"You were already winning and relaxed instead of finishing with forcing moves - "
+                f"a top Elo leak (-{wt_cost} Elo)."
+            )
+        else:
+            pos_sentence = "You were already winning and relaxed instead of finishing with forcing moves."
+    elif ev_before >= 100:
+        pos_sentence = "You had the edge and stopped scanning opponent threats."
+    elif ev_before <= -150:
+        pos_sentence = "Under defensive pressure, you missed the sharpest counter-resource."
+    else:
+        pos_sentence = "In a sharp balanced fight, you skipped the concrete tactical check."
+
+    best_is_forcing = bool(
+        best_mv is not None
+        and (board.gives_check(best_mv) or board.is_capture(best_mv) or (mate_before is not None and mate_before > 0))
+    )
+    played_is_quiet = (not played_gives_check) and (not played_is_capture)
+    contrast_clause = ""
+    if played_gives_check and ref_captures_moved:
+        contrast_clause = "Playing an impulsive check onto a guarded square skipped the basic landing-safety check."
+    elif played_is_quiet and best_is_forcing:
+        if mate_before is not None and mate_before > 0:
+            contrast_clause = "You played a quiet move while a forced checkmate sequence was on the board."
+        else:
+            contrast_clause = "You played a quiet move instead of calculating your forcing checks and captures first."
+    elif mate_after is not None and mate_after < 0:
+        contrast_clause = "You left your king open to a forcing check sequence."
+    elif left_piece_undefended:
+        contrast_clause = "Moving a defender away left another piece hanging."
+    elif opened_line_to_piece:
+        contrast_clause = "Moving that piece uncovered a direct attack on one of your own pieces."
+
+    if clock_sentence and contrast_clause:
+        why_missed = f"{clock_sentence} {pos_sentence} {contrast_clause}"
+    elif clock_sentence:
+        why_missed = f"{clock_sentence} {pos_sentence}"
+    elif contrast_clause:
+        why_missed = f"{pos_sentence} {contrast_clause}"
+    else:
+        why_missed = pos_sentence
+
+    # 5. Board-verified whyBestWins (simulating topLines[0].pvSan)
+    best_ends_mate = bool(best_pv_san and best_pv_san[-1].endswith("#"))
+    best_line_short = " ".join(best_pv_san[:8] if best_ends_mate else best_pv_san[:6])
+    why_best = ""
+
+    if best_mv is not None:
+        best_gives_check = board.gives_check(best_mv)
+        best_is_cap = board.is_capture(best_mv)
+        best_piece_name = _piece_name_at(board, best_mv.from_square)
+        best_from_sq = chess.square_name(best_mv.from_square)
+        best_to_sq = chess.square_name(best_mv.to_square)
+        best_saves_attacked = board.is_attacked_by(opp_color, best_mv.from_square)
+
+        mat_before_best = _material_cp(board, user_color) - _material_cp(board, opp_color)
+        sim_best = board.copy(stack=False)
+        for bmv in best_pv_moves:
+            sim_best.push(bmv)
+        mat_after_best = _material_cp(sim_best, user_color) - _material_cp(sim_best, opp_color)
+        mat_gain_best = mat_after_best - mat_before_best
+
+        if (mate_before is not None and mate_before > 0) or best_ends_mate:
+            mate_n = mate_before if (mate_before is not None and mate_before > 0) else max(1, (len(best_pv_san) + 1) // 2)
+            why_best = (
+                f"{best_san} forces checkmate in {mate_n} ({best_line_short}), "
+                f"leaving {opp_side} with no defense."
+            )
+        elif best_is_cap:
+            vname = "pawn" if board.is_en_passant(best_mv) else _piece_name_at(board, best_mv.to_square)
+            see_b = static_exchange_gain(board, best_mv)
+            chk = " with check" if best_gives_check else ""
+            if see_b >= 100 or mat_gain_best >= 100:
+                why_best = (
+                    f"{best_san} captures the {vname} on {best_to_sq}{chk} cleanly, "
+                    f"keeping {ev_b_str} ({best_line_short})."
+                )
+            else:
+                why_best = (
+                    f"{best_san} removes the key {vname} on {best_to_sq}{chk} and keeps {ev_b_str} "
+                    f"({best_line_short})."
+                )
+        elif theme == "allowed_mate" or (mate_after is not None and mate_after < 0):
+            if best_gives_check:
+                why_best = (
+                    f"{best_san} seizes the tempo with check, shutting down {opp_side}'s mating attack "
+                    f"and holding {ev_b_str} ({best_line_short})."
+                )
+            else:
+                why_best = (
+                    f"{best_san} neutralizes {opp_side}'s mating threat while safeguarding your king "
+                    f"and keeping {ev_b_str} ({best_line_short})."
+                )
+        elif best_saves_attacked and PIECE_CP.get(board.piece_at(best_mv.from_square).piece_type, 0) >= 300:
+            chk = " with check" if best_gives_check else ""
+            why_best = (
+                f"{best_san} rescues your attacked {best_piece_name} from {best_from_sq} to {best_to_sq}{chk}, "
+                f"keeping {ev_b_str} ({best_line_short})."
+            )
+        elif best_gives_check:
+            if mat_gain_best >= 150:
+                why_best = (
+                    f"{best_san} launches a forcing check sequence that wins material "
+                    f"({best_line_short}, {ev_b_str})."
+                )
+            else:
+                why_best = (
+                    f"{best_san} keeps the initiative with a forcing check, restricting {opp_side}'s king "
+                    f"at {ev_b_str} ({best_line_short})."
+                )
+        elif mat_gain_best >= 150:
+            why_best = (
+                f"{best_san} sets up an unstoppable tactical gain ({best_line_short}), "
+                f"reaching {ev_b_str}."
+            )
+        elif phase == "endgame" or theme == "endgame_throw":
+            why_best = (
+                f"{best_san} locks down {opp_side}'s endgame counterplay and converts cleanly "
+                f"at {ev_b_str} ({best_line_short})."
+            )
+        else:
+            why_best = (
+                f"{best_san} defends key squares and keeps control of the position at {ev_b_str} "
+                f"({best_line_short})."
+            )
+    else:
+        why_best = f"{best_san} is Stockfish 19's top continuation ({ev_b_str})."
+
+    # 6. Tailored 1-line habitCue
+    if played_gives_check and ref_captures_moved:
+        habit_cue = "Before playing a check, verify the landing square is safe and scan all forcing checks first."
+    elif clock_sec is not None and clock_sec < 10.0:
+        habit_cue = "Even in time trouble, check if your target square is defended before releasing the piece."
+    elif theme == "missed_mate" or (mate_before is not None and mate_before > 0):
+        habit_cue = "When attacking the enemy king, calculate forcing checks to mate before settling on a quick move."
+    elif theme == "allowed_mate" or (mate_after is not None and mate_after < 0):
+        habit_cue = "Before any move, scan opponent checks and your king's escape squares first."
+    elif left_piece_undefended:
+        habit_cue = "Before moving a piece, check which ally it was defending so you never leave a piece hanging."
+    elif theme == "hung_piece":
+        habit_cue = "Run a 3-second capture scan on your target square and every loose piece before releasing a move."
+    elif ev_before >= 300:
+        habit_cue = "When winning (+3 or more), slow down and convert with forcing moves or clean trades - never relax."
+    elif theme == "endgame_throw" or phase == "endgame":
+        habit_cue = "In the endgame, stop opponent counterplay first and verify checks and pawn races one ply deeper."
+    elif theme == "opening_trap" or phase == "opening":
+        habit_cue = "In sharp opening sidelines, check concrete captures and checks before playing automatic developing moves."
+    elif theme == "king_safety":
+        habit_cue = "Verify back-rank safety and king-ring checks before launching a side attack."
+    else:
+        habit_cue = "Check all forcing checks, captures, and threats for both sides before choosing a quiet move."
+
+    jump_leaks = _compute_jump_leaks(drill)
+
+    drill["refutationPvSan"] = ref_san
+    drill["refutationFirstUci"] = ref_first_uci
+    drill["whyBlunderFails"] = why_blunder
+    drill["whyYouMissed"] = why_missed
+    drill["whyBestWins"] = why_best
+    drill["habitCue"] = habit_cue
+    drill["jumpLeaks"] = jump_leaks
+    return drill
+
+
+def enrich_analysis_file(analysis_path: Path) -> int:
+    """Load an existing analysis JSON, enrich all drills deterministically, and write back atomically."""
+    if not analysis_path.is_file():
+        raise FileNotFoundError(f"Analysis JSON not found: {analysis_path}")
+    t0 = time.monotonic()
+    payload = json.loads(analysis_path.read_text(encoding="utf-8"))
+    drills = payload.get("drills") or []
+    elo_leaks = ((payload.get("slices") or {}).get("all") or {}).get("eloLeaks")
+    for drill in drills:
+        if isinstance(drill, dict):
+            enrich_drill_diagnostics(drill, elo_leaks=elo_leaks)
+    atomic_write_json(analysis_path, payload, compact=False)
+    elapsed = time.monotonic() - t0
+    log(f"[Enrich] Enriched {len(drills)} drills in {analysis_path} in {elapsed:.3f}s.")
+    return 0
+
+
 def _analyze_drill_core(
     cand: dict[str, Any],
     engine: chess.engine.SimpleEngine,
@@ -1204,6 +1842,7 @@ def _analyze_drill_core(
     board_after.push(played_mv)
     term = terminal_eval(board_after, user_color)
     refutation_pv_san = ""
+    refutation_pv_list: list[str] = []
     if term is not None:
         eval_after_cp, mate_after = term
     else:
@@ -1217,6 +1856,7 @@ def _analyze_drill_core(
         ref_pv = info_after.get("pv") or []
         if ref_pv:
             refutation_pv_san = format_pv_san(board_after, ref_pv, max_plies=6)
+            refutation_pv_list = pv_to_san_list(board_after, ref_pv, max_plies=6)
 
     cp_loss = max(0, clamp_cp(eval_before_cp) - clamp_cp(eval_after_cp))
     win_drop = round(max(0.0, win_pct(eval_before_cp) - win_pct(eval_after_cp)), 2)
@@ -1263,7 +1903,7 @@ def _analyze_drill_core(
         refutation_pv_san=refutation_pv_san,
     )
 
-    return {
+    drill_obj = {
         "id": "",  # assigned sequentially after selection
         "gameId": cand["gameId"],
         "url": f"https://lichess.org/{cand['gameId']}#{cand['ply'] + 1}",
@@ -1293,9 +1933,11 @@ def _analyze_drill_core(
         "themeLabel": MOTIF_LABELS.get(theme, theme),
         "severity": severity,
         "coachingNote": note,
+        "refutationPvSan": refutation_pv_list,
         "topLines": top_lines,
         "_priority": cand.get("_priority", win_drop),
     }
+    return enrich_drill_diagnostics(drill_obj)
 
 
 def _pass2_worker_task(cand: dict[str, Any]) -> dict[str, Any] | None:
@@ -3136,7 +3778,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="Resumable 2-pass Stockfish 19 + full-career Lichess analyzer."
     )
-    p.add_argument("--user", required=True, help="Lichess username")
+    p.add_argument("--user", default="", help="Lichess username (required unless --enrich-only is set)")
+    p.add_argument(
+        "--enrich-only",
+        default="",
+        help="Path to an existing <user>-analysis.json to enrich drills in place without Lichess API or Stockfish",
+    )
     p.add_argument(
         "--data-dir",
         default="",
@@ -3204,6 +3851,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.enrich_only:
+        return enrich_analysis_file(Path(args.enrich_only))
+    if not args.user.strip():
+        raise SystemExit("Error: --user is required unless --enrich-only is provided.")
     t_start = time.monotonic()
 
     username = args.user.strip()
@@ -3306,6 +3957,9 @@ def main(argv: list[str] | None = None) -> int:
         "black": [g for g in merged_games if g["color"] == "black"],
     }
     slices = {k: aggregate_slice(v) for k, v in slice_filters.items()}
+    all_elo_leaks = (slices.get("all") or {}).get("eloLeaks")
+    for d in drills:
+        enrich_drill_diagnostics(d, elo_leaks=all_elo_leaks)
     gm_roadmap = build_gm_roadmap(profile_obj, slices)
 
     analysis_payload = {

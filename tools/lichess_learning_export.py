@@ -572,6 +572,185 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
 .drill-item.active { background: rgba(91, 157, 255, 0.14); }
 .status-mark { font-family: var(--mono); font-size: 12px; font-weight: 700; text-align: center; }
 
+/* ---- Next Elo Jump focus bar & Coach feedback ---- */
+.jump-bar {
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.jump-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.jump-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  min-width: 0;
+}
+.jump-range {
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 13px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(91, 157, 255, 0.5);
+  background: rgba(91, 157, 255, 0.12);
+  color: var(--text);
+  white-space: nowrap;
+}
+.jump-stage-title {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+}
+.jump-kpis {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 7px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.jump-kpi {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  white-space: nowrap;
+}
+.jump-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-left: auto;
+  min-width: 0;
+}
+.jump-mastery {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.jump-meter {
+  width: 72px;
+  height: 7px;
+  border-radius: 3px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.jump-meter-fill {
+  height: 100%;
+  background: var(--ok);
+}
+.jump-session {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.focus-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding-bottom: 2px;
+}
+.focus-pill {
+  flex: none;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+.focus-pill:hover { color: var(--text); border-color: #464f60; }
+.focus-pill.active {
+  color: var(--text);
+  border-color: var(--accent);
+  background: rgba(91, 157, 255, 0.16);
+  font-weight: 600;
+}
+.focus-pill .pill-elo { color: var(--warn); font-family: var(--mono); font-weight: 600; margin-left: 3px; }
+.focus-pill .pill-cnt { color: var(--muted); font-family: var(--mono); margin-left: 4px; }
+.coach-card {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  margin-top: 10px;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.coach-card.ok { border-color: rgba(52, 199, 123, 0.6); background: rgba(52, 199, 123, 0.08); }
+.coach-card.bad { border-color: rgba(255, 93, 93, 0.65); background: rgba(255, 93, 93, 0.09); }
+.coach-card.warn { border-color: rgba(245, 185, 66, 0.6); background: rgba(245, 185, 66, 0.08); }
+.coach-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.coach-title { font-weight: 700; font-size: 14px; }
+.coach-row { line-height: 1.45; }
+.coach-lbl { font-weight: 700; color: var(--text); margin-right: 4px; }
+.coach-habit {
+  padding: 6px 9px;
+  border-left: 3px solid var(--accent);
+  background: var(--panel);
+  border-radius: 0 4px 4px 0;
+  font-size: 12.5px;
+}
+.coach-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.ref-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel);
+  font-size: 12.5px;
+}
+.leak-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+.leak-tag {
+  font-size: 10.5px;
+  font-family: var(--mono);
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--panel);
+  white-space: nowrap;
+}
+
 /* ---- Opening tree + mini board ---- */
 .tree-layout {
   display: grid;
@@ -682,6 +861,9 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   .eval-bar { width: 18px; }
   .input.user-in { width: 135px; }
   .stage-tabs { grid-template-columns: minmax(0, 1fr); }
+  .jump-right { margin-left: 0; width: 100%; justify-content: space-between; }
+  .jump-session { white-space: normal; }
+  .jump-kpi { white-space: normal; }
 }
 """
 
@@ -778,14 +960,32 @@ APP_JS = r"""
   ];
 
   const TAB_DEFS = [
+    { key: "trainer", label: "Next Elo Jump" },
     { key: "overview", label: "Overview & Elo Leaks" },
-    { key: "trainer", label: "Blunder Trainer" },
     { key: "openings", label: "Openings & Repertoire" },
     { key: "phases", label: "Phases, Tactics & Endgames" },
     { key: "clock", label: "Clock, Tilt & Psychology" },
     { key: "roadmap", label: "Road to GM" },
     { key: "games", label: "All Games" }
   ];
+
+  const FOCUS_DEFS = [
+    { key: "next_jump", label: "Next Jump Mix", leakKey: null },
+    { key: "winning_throws", label: "Winning Throws", leakKey: "winning_throws" },
+    { key: "tactical_blindspots", label: "Tactical Blindspots", leakKey: "tactical_blindspots" },
+    { key: "time_trouble", label: "Time Trouble", leakKey: "time_trouble" },
+    { key: "endgame_leaks", label: "Endgame Leaks", leakKey: "endgame_leaks" },
+    { key: "opening_leaks", label: "Opening Leaks", leakKey: "opening_leaks" },
+    { key: "all", label: "All Drills", leakKey: null }
+  ];
+
+  const LEAK_SHORT_LABELS = {
+    winning_throws: "Win Throw",
+    tactical_blindspots: "Tactic",
+    time_trouble: "Clock",
+    endgame_leaks: "Endgame",
+    opening_leaks: "Opening"
+  };
 
   const PAGE_SIZES = [10, 25, 50, 100];
   const FILES = "abcdefgh";
@@ -1163,7 +1363,444 @@ APP_JS = r"""
       return "Heavy Piece";
     }
 
-    return { sqToIdx, idxToSq, parseFen, toFen, legalMoves, applyRawMove, applyUci, applySan, moveToSan, classifyEndgame };
+    const PIECE_CP = { p: 100, n: 300, b: 320, r: 500, q: 900, k: 20000 };
+    const PIECE_NAMES = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" };
+
+    function pieceVal(p) {
+      return p ? (PIECE_CP[p.toLowerCase()] || 0) : 0;
+    }
+
+    function pieceName(p) {
+      return p ? (PIECE_NAMES[p.toLowerCase()] || "piece") : "piece";
+    }
+
+    function doesPieceAttackSq(board, fromSq, targetSq) {
+      const p = board[fromSq];
+      if (!p || fromSq === targetSq) return false;
+      const pt = p.toLowerCase();
+      const col = pieceColor(p);
+      const fr = fromSq >> 3, fc = fromSq & 7;
+      const tr = targetSq >> 3, tc = targetSq & 7;
+      const dr = tr - fr, dc = tc - fc;
+      if (pt === "p") {
+        const dir = col === "w" ? -1 : 1;
+        return dr === dir && Math.abs(dc) === 1;
+      }
+      if (pt === "n") {
+        const ar = Math.abs(dr), ac = Math.abs(dc);
+        return (ar === 2 && ac === 1) || (ar === 1 && ac === 2);
+      }
+      if (pt === "k") {
+        return Math.abs(dr) <= 1 && Math.abs(dc) <= 1;
+      }
+      const isDiag = Math.abs(dr) === Math.abs(dc);
+      const isOrth = dr === 0 || dc === 0;
+      if ((pt === "b" && !isDiag) || (pt === "r" && !isOrth) || (pt === "q" && !isDiag && !isOrth)) {
+        return false;
+      }
+      const sr = dr === 0 ? 0 : (dr > 0 ? 1 : -1);
+      const sc = dc === 0 ? 0 : (dc > 0 ? 1 : -1);
+      let r = fr + sr, c = fc + sc;
+      while (r !== tr || c !== tc) {
+        if (board[r * 8 + c]) return false;
+        r += sr; c += sc;
+      }
+      return true;
+    }
+
+    function staticExchangeGain(st, mv) {
+      if (!mv || !mv.capture) return 0;
+      const target = mv.to;
+      let capVal = mv.epCapture ? 100 : pieceVal(st.board[target]);
+      if (!capVal) return 0;
+      const mover = st.board[mv.from];
+      if (!mover) return 0;
+      let occVal = mv.promo ? (PIECE_CP[mv.promo] || 900) : pieceVal(mover);
+      if (mv.promo) capVal += occVal - 100;
+      let sim = applyRawMove(st, mv);
+      const gains = [capVal];
+      for (let ply = 0; ply < 10; ply++) {
+        const moves = legalMoves(sim).filter(m => m.to === target);
+        if (!moves.length) break;
+        moves.sort((a, b) => pieceVal(sim.board[a.from]) - pieceVal(sim.board[b.from]));
+        const best = moves[0];
+        const attVal = best.promo ? (PIECE_CP[best.promo] || 900) : pieceVal(sim.board[best.from]);
+        gains.push(occVal - gains[gains.length - 1]);
+        if (Math.max(-gains[gains.length - 2], gains[gains.length - 1]) < 0) break;
+        occVal = attVal;
+        sim = applyRawMove(sim, best);
+      }
+      for (let i = gains.length - 2; i >= 0; i--) {
+        gains[i] = -Math.max(-gains[i], gains[i + 1]);
+      }
+      return gains[0];
+    }
+
+    function detectForkTargets(stAfterOpp, oppMv, victimColor) {
+      const mover = stAfterOpp.board[oppMv.to];
+      if (!mover) return [];
+      const moverVal = pieceVal(mover);
+      const out = [];
+      for (let sq = 0; sq < 64; sq++) {
+        const p = stAfterOpp.board[sq];
+        if (!p || pieceColor(p) !== victimColor) continue;
+        if (!doesPieceAttackSq(stAfterOpp.board, oppMv.to, sq)) continue;
+        const pv = pieceVal(p);
+        const sqName = idxToSq(sq);
+        if (p.toLowerCase() === "k") {
+          out.push({ val: 20000, label: "king on " + sqName });
+        } else {
+          const defended = isSquareAttacked(stAfterOpp.board, sq, victimColor);
+          if (pv > moverVal || (!defended && pv >= 300)) {
+            out.push({ val: pv, label: pieceName(p) + " on " + sqName });
+          }
+        }
+      }
+      out.sort((a, b) => b.val - a.val);
+      return out.map(x => x.label);
+    }
+
+    function fallbackWhyMissed(drill) {
+      const clk = drill && drill.clockSec != null ? Number(drill.clockSec) : null;
+      const ev = drill && drill.evalBeforeCp != null ? Number(drill.evalBeforeCp) : 0;
+      let clkPart = "";
+      if (clk != null && isFinite(clk)) {
+        if (clk < 5) clkPart = "Only " + clk.toFixed(1) + "s left - panic time-scramble move without a blunder check.";
+        else if (clk < 15) clkPart = "Severe time pressure (" + clk.toFixed(1) + "s left) rushed your calculation.";
+        else if (clk < 30) clkPart = "Low clock (" + Math.round(clk) + "s left) cut your blunder scan short.";
+        else if (clk >= 60) {
+          const s = Math.round(clk), m = Math.floor(s / 60), r = s % 60;
+          clkPart = "You had plenty of time (" + m + "m " + (r < 10 ? "0" : "") + r + "s left) - this was a scan/complacency miss, not clock panic.";
+        } else {
+          clkPart = "With " + Math.round(clk) + "s on the clock, you still had time for a 3-second safety check.";
+        }
+      }
+      let posPart = "In a sharp balanced fight, you skipped the concrete tactical check.";
+      if (ev >= 300) posPart = "You were already winning and relaxed instead of finishing with forcing moves.";
+      else if (ev >= 100) posPart = "You had the edge and stopped scanning opponent threats.";
+      else if (ev <= -150) posPart = "Under defensive pressure, you missed the sharpest counter-resource.";
+      return clkPart ? (clkPart + " " + posPart) : posPart;
+    }
+
+    function fallbackHabitCue(drill) {
+      const th = String((drill && drill.theme) || "").toLowerCase();
+      if (th === "missed_mate") return "When ahead near the enemy king, calculate forcing checks to mate first.";
+      if (th === "allowed_mate") return "Before any move, verify opponent checks and your king's escape squares first.";
+      if (th === "hung_piece") return "Run a 3-second capture scan on your landing square and every loose piece before releasing a move.";
+      if (th === "endgame_throw") return "In the endgame, stop opponent counterplay first and verify checks one move deeper.";
+      if (th === "opening_trap") return "In sharp opening lines, check concrete captures and checks before automatic developing moves.";
+      return "Check all forcing checks, captures, and threats for both sides before settling on a quiet move.";
+    }
+
+    function extractRefutationPv(drill, stAfterPlayed) {
+      if (drill && Array.isArray(drill.refutationPvSan) && drill.refutationPvSan.length) {
+        return drill.refutationPvSan.slice();
+      }
+      const note = String((drill && drill.coachingNote) || "");
+      const m = /\ballowing\s+(.+)/.exec(note);
+      if (m && stAfterPlayed) {
+        let tail = m[1];
+        const cut = tail.indexOf(". Best was ");
+        if (cut >= 0) tail = tail.slice(0, cut);
+        tail = tail.replace(/\.+$/, "").trim();
+        const toks = tail.split(/\s+/).filter(t => t && !/^\d+\.+$/.test(t)).map(t => t.replace(/^\d+\.+/, ""));
+        const out = [];
+        let cur = stAfterPlayed;
+        for (let i = 0; i < Math.min(toks.length, 6); i++) {
+          const ap = applySan(cur, toks[i]);
+          if (!ap) break;
+          out.push(moveToSan(cur, ap.move));
+          cur = ap.state;
+        }
+        if (out.length) return out;
+      }
+      return [];
+    }
+
+    function diagnoseUserMove(stBefore, mv, drill) {
+      const san = moveToSan(stBefore, mv);
+      const uci = String(mv.uci || "").toLowerCase();
+      const topLines = (drill && Array.isArray(drill.topLines)) ? drill.topLines : [];
+      const bestLine = topLines[0] || null;
+      const bestUci = String((drill && drill.bestUci) || (bestLine && bestLine.uci) || "").toLowerCase();
+      const bestSan = (drill && drill.bestSan) || (bestLine && bestLine.san) || bestUci;
+      const playedUci = String((drill && drill.playedUci) || "").toLowerCase();
+      const playedSan = (drill && drill.playedSan) || playedUci;
+      const userColor = stBefore.turn;
+      const oppColor = userColor === "w" ? "b" : "w";
+      const oppSide = oppColor === "w" ? "White" : "Black";
+      const stAfter = applyRawMove(stBefore, mv);
+
+      const whyYouMissed = (drill && drill.whyYouMissed) || fallbackWhyMissed(drill);
+      const habitCue = (drill && drill.habitCue) || fallbackHabitCue(drill);
+      const whyBestWins = (drill && drill.whyBestWins) || (bestSan + " is Stockfish 19's top continuation.");
+
+      const playedApplied = playedUci ? applyUci(stBefore, playedUci) : null;
+      const refPvSan = extractRefutationPv(drill, playedApplied ? playedApplied.state : null);
+      let refFirstUci = String((drill && drill.refutationFirstUci) || "").toLowerCase();
+      if (!refFirstUci && refPvSan.length && playedApplied) {
+        const refAp = applySan(playedApplied.state, refPvSan[0]);
+        if (refAp) refFirstUci = refAp.move.uci.toLowerCase();
+      }
+      const whyBlunderFails = (drill && drill.whyBlunderFails) ||
+        (playedSan + " drops " + Math.round(Number((drill && drill.cpLoss) || 0)) + " cp" +
+          (refPvSan.length ? " and allows " + refPvSan.slice(0, 4).join(" ") : "") + ".");
+
+      // 1. Exact best move
+      if (uci === bestUci) {
+        return {
+          verdict: "gm",
+          cls: "ok",
+          uci,
+          san,
+          title: "GM Move! " + san,
+          whyBestWins,
+          whyBlunderFails,
+          whyYouMissed,
+          habitCue,
+          refutationPvSan: refPvSan,
+          refutationFirstUci: refFirstUci,
+          arrowUci: bestUci,
+          arrowColor: "#34c77b"
+        };
+      }
+
+      // 2. Strong alternative (within 40 cp of best, unless best is forced mate and this is not)
+      const bestCp = bestLine && bestLine.cp != null ? Number(bestLine.cp) : (drill && drill.evalBeforeCp != null ? Number(drill.evalBeforeCp) : null);
+      const bestMate = bestLine && bestLine.mate != null ? Number(bestLine.mate) : null;
+      const matchTop = topLines.find(tl => String(tl.uci || "").toLowerCase() === uci);
+      if (matchTop && bestCp != null && matchTop.cp != null) {
+        const missedForcedMate = bestMate != null && bestMate > 0 && !(matchTop.mate != null && Number(matchTop.mate) > 0);
+        if (!missedForcedMate && Math.abs(bestCp - Number(matchTop.cp)) <= 40) {
+          return {
+            verdict: "strong",
+            cls: "ok",
+            uci,
+            san,
+            title: "Strong Move! " + san,
+            detail: san + " stays within 40 cp of Stockfish 19's #1 choice (" + bestSan + ").",
+            whyBestWins,
+            whyBlunderFails,
+            whyYouMissed,
+            habitCue,
+            refutationPvSan: refPvSan,
+            refutationFirstUci: refFirstUci,
+            arrowUci: bestUci,
+            arrowColor: "#34c77b"
+          };
+        }
+      }
+
+      // 3. Repeated game blunder
+      if (uci === playedUci) {
+        return {
+          verdict: "blunder",
+          cls: "bad",
+          uci,
+          san,
+          title: "Repeated Your Game Blunder: " + playedSan,
+          whyMoveFails: whyBlunderFails,
+          whyBestWins,
+          whyYouMissed,
+          habitCue,
+          refutationPvSan: refPvSan,
+          refutationFirstUci: refFirstUci,
+          arrowUci: refFirstUci,
+          arrowColor: "#ff5d5d"
+        };
+      }
+
+      // 4. Other suboptimal move: check MultiPV match first
+      if (matchTop) {
+        const mvPv = Array.isArray(matchTop.pvSan) ? matchTop.pvSan : [];
+        let oppReplySan = mvPv.length >= 2 ? mvPv[1] : "";
+        let oppReplyUci = "";
+        if (oppReplySan) {
+          const oppAp = applySan(stAfter, oppReplySan);
+          if (oppAp) {
+            oppReplySan = moveToSan(stAfter, oppAp.move);
+            oppReplyUci = oppAp.move.uci.toLowerCase();
+          }
+        }
+        const bLabel = bestMate != null && bestMate !== 0 ? ((bestMate > 0 ? "+M" : "-M") + Math.abs(bestMate)) : (bestCp != null ? ((bestCp > 0 ? "+" : "") + (bestCp / 100).toFixed(2)) : "");
+        const mMate = matchTop.mate != null ? Number(matchTop.mate) : null;
+        const mCp = matchTop.cp != null ? Number(matchTop.cp) : null;
+        const mLabel = mMate != null && mMate !== 0 ? ((mMate > 0 ? "+M" : "-M") + Math.abs(mMate)) : (mCp != null ? ((mCp > 0 ? "+" : "") + (mCp / 100).toFixed(2)) : "");
+        const cpDrop = (bestCp != null && mCp != null) ? Math.max(0, Math.round(bestCp - mCp)) : 0;
+        let lossTxt = "";
+        if (bestMate != null && bestMate > 0 && !(mMate != null && mMate > 0)) {
+          lossTxt = "gives up a forced mate in " + bestMate + " (" + bLabel + " -> " + mLabel + ")";
+        } else {
+          lossTxt = "loses " + cpDrop + " cp (" + bLabel + " -> " + mLabel + ")";
+        }
+        const replyPart = oppReplySan ? (" and allows " + oppReplySan + " (line: " + mvPv.slice(0, 5).join(" ") + ").") : ".";
+        return {
+          verdict: "suboptimal",
+          cls: (cpDrop >= 300 || (bestMate != null && bestMate > 0)) ? "bad" : "warn",
+          uci,
+          san,
+          title: "Why " + san + " Missed the Best Move",
+          whyMoveFails: san + " " + lossTxt + replyPart,
+          whyBestWins,
+          whyYouMissed,
+          habitCue,
+          refutationPvSan: refPvSan,
+          refutationFirstUci: refFirstUci,
+          arrowUci: oppReplyUci,
+          arrowColor: "#ff5d5d"
+        };
+      }
+
+      // 5. Not in topLines: live 2-ply tactical refutation scan on stAfter
+      const oppMoves = legalMoves(stAfter);
+      let mateMove = null;
+      let bestCap = null;
+      let bestCapGain = 0;
+      let bestFork = null;
+      let bestForkTargets = [];
+
+      for (let i = 0; i < oppMoves.length; i++) {
+        const omv = oppMoves[i];
+        const afterOpp = applyRawMove(stAfter, omv);
+        const myK = kingSq(afterOpp.board, userColor);
+        const givesChk = myK >= 0 && isSquareAttacked(afterOpp.board, myK, oppColor);
+        if (givesChk && legalMoves(afterOpp).length === 0) {
+          mateMove = omv;
+          break;
+        }
+        if (omv.capture) {
+          const gain = staticExchangeGain(stAfter, omv);
+          const bonus = (omv.to === mv.to ? 15 : 0);
+          if (gain >= 100 && (gain + bonus) > bestCapGain) {
+            bestCapGain = gain + bonus;
+            bestCap = { mv: omv, gain };
+          }
+        }
+        if (!bestFork) {
+          const ft = detectForkTargets(afterOpp, omv, userColor);
+          if (ft.length >= 2 && (givesChk || !isSquareAttacked(afterOpp.board, omv.to, userColor))) {
+            bestFork = omv;
+            bestForkTargets = ft;
+          }
+        }
+      }
+
+      if (mateMove) {
+        const mSan = moveToSan(stAfter, mateMove);
+        return {
+          verdict: "suboptimal",
+          cls: "bad",
+          uci,
+          san,
+          title: "Why " + san + " Missed the Best Move",
+          whyMoveFails: san + " walks straight into checkmate in 1 via " + mSan + ".",
+          whyBestWins,
+          whyYouMissed,
+          habitCue,
+          refutationPvSan: refPvSan,
+          refutationFirstUci: refFirstUci,
+          arrowUci: mateMove.uci.toLowerCase(),
+          arrowColor: "#ff5d5d"
+        };
+      }
+
+      if (bestCap && bestCap.gain >= 100) {
+        const cmv = bestCap.mv;
+        const cSan = moveToSan(stAfter, cmv);
+        const movedName = pieceName(stBefore.board[mv.from]);
+        const vSq = idxToSq(cmv.to);
+        const vName = cmv.epCapture ? "pawn" : pieceName(stAfter.board[cmv.to]);
+        const pawnsTxt = (bestCap.gain / 100).toFixed(1).replace(/\.0$/, "");
+        let reason = "";
+        if (cmv.to === mv.to) {
+          reason = san + " puts your " + movedName + " on " + vSq + " where " + oppSide + " captures " + cSan + " (winning ~" + pawnsTxt + " pawns of material).";
+        } else if (doesPieceAttackSq(stBefore.board, mv.from, cmv.to)) {
+          reason = san + " moves your " + movedName + " away from defending your " + vName + " on " + vSq + ", allowing " + oppSide + " to play " + cSan + " (winning ~" + pawnsTxt + " pawns).";
+        } else if (isSquareAttacked(stBefore.board, cmv.to, oppColor)) {
+          reason = san + " leaves your " + vName + " on " + vSq + " hanging to " + cSan + " (losing ~" + pawnsTxt + " pawns).";
+        } else {
+          reason = san + " opens the line against your " + vName + " on " + vSq + ", letting " + oppSide + " capture " + cSan + " (winning ~" + pawnsTxt + " pawns).";
+        }
+        return {
+          verdict: "suboptimal",
+          cls: bestCap.gain >= 250 ? "bad" : "warn",
+          uci,
+          san,
+          title: "Why " + san + " Missed the Best Move",
+          whyMoveFails: reason,
+          whyBestWins,
+          whyYouMissed,
+          habitCue,
+          refutationPvSan: refPvSan,
+          refutationFirstUci: refFirstUci,
+          arrowUci: cmv.uci.toLowerCase(),
+          arrowColor: "#ff5d5d"
+        };
+      }
+
+      if (bestFork) {
+        const fSan = moveToSan(stAfter, bestFork);
+        return {
+          verdict: "suboptimal",
+          cls: "bad",
+          uci,
+          san,
+          title: "Why " + san + " Missed the Best Move",
+          whyMoveFails: san + " allows " + oppSide + " to play " + fSan + ", forking your " + bestForkTargets.slice(0, 2).join(" and ") + ".",
+          whyBestWins,
+          whyYouMissed,
+          habitCue,
+          refutationPvSan: refPvSan,
+          refutationFirstUci: refFirstUci,
+          arrowUci: bestFork.uci.toLowerCase(),
+          arrowColor: "#ff5d5d"
+        };
+      }
+
+      // 6. Concrete positional / tactical gap fallback
+      const bestAp = bestUci ? applyUci(stBefore, bestUci) : null;
+      const bestGivesChk = bestSan.includes("+") || bestSan.includes("#");
+      const bestIsCap = !!(bestAp && bestAp.move.capture);
+      const isQuiet = !mv.capture && !san.includes("+") && !san.includes("#");
+      const th = String((drill && drill.theme) || "").toLowerCase();
+      const ph = String((drill && drill.phase) || "").toLowerCase();
+      const evB = Number((drill && drill.evalBeforeCp) || 0);
+      let gapMsg = "";
+      if ((bestMate != null && bestMate > 0) || th === "missed_mate") {
+        gapMsg = san + " is too slow - it misses a forced checkmate sequence and gives " + oppSide + " a lifeline.";
+      } else if (th === "allowed_mate") {
+        gapMsg = san + " fails to neutralize " + oppSide + "'s mating threat against your king - scan forcing checks and king defense first.";
+      } else if (isQuiet && (bestGivesChk || bestIsCap)) {
+        gapMsg = san + " is a quiet move that hands " + oppSide + " a free tempo when a sharper forcing check or capture is on the board.";
+      } else if (ph === "endgame" || th === "endgame_throw") {
+        gapMsg = san + " allows " + oppSide + " unnecessary endgame counterplay instead of locking down the winning conversion.";
+      } else if (evB >= 200) {
+        gapMsg = san + " lets your winning advantage slip and gives " + oppSide + " room to fight back.";
+      } else {
+        gapMsg = san + " misses the sharpest concrete resource in this position and gives " + oppSide + " breathing room.";
+      }
+
+      return {
+        verdict: "suboptimal",
+        cls: "warn",
+        uci,
+        san,
+        title: "Why " + san + " Missed the Best Move",
+        whyMoveFails: gapMsg,
+        whyBestWins,
+        whyYouMissed,
+        habitCue,
+        refutationPvSan: refPvSan,
+        refutationFirstUci: refFirstUci,
+        arrowUci: "",
+        arrowColor: ""
+      };
+    }
+
+    return {
+      sqToIdx, idxToSq, parseFen, toFen, legalMoves, applyRawMove, applyUci, applySan,
+      moveToSan, classifyEndgame, isSquareAttacked, staticExchangeGain, diagnoseUserMove
+    };
   })();
 
   window.__ChessCore = ChessCore;
@@ -1262,8 +1899,10 @@ APP_JS = r"""
   // =========================================================================
   function parseQuery() {
     const q = new URLSearchParams(location.search);
-    const tab = TAB_DEFS.some(t => t.key === q.get("tab")) ? q.get("tab") : "overview";
+    const tab = TAB_DEFS.some(t => t.key === q.get("tab")) ? q.get("tab") : "trainer";
     const slice = SLICE_DEFS.some(s => s.key === q.get("slice")) ? q.get("slice") : "all";
+    const focusRaw = q.get("focus") || "next_jump";
+    const focus = FOCUS_DEFS.some(f => f.key === focusRaw) ? focusRaw : "next_jump";
     const psRaw = parseInt(q.get("pageSize") || q.get("size") || "10", 10);
     const pageSize = PAGE_SIZES.includes(psRaw) ? psRaw : 10;
     const page = Math.max(1, parseInt(q.get("page") || "1", 10) || 1);
@@ -1272,6 +1911,7 @@ APP_JS = r"""
       liveMode: q.get("mode") === "live",
       tab,
       slice,
+      focus,
       page,
       pageSize,
       theme: q.get("theme") || "all",
@@ -1294,7 +1934,8 @@ APP_JS = r"""
     slice: initQ.slice,
     tab: initQ.tab,
     ratingSeries: { Blitz: true, Bullet: true, Rapid: true },
-    // Blunder trainer
+    // Next Elo Jump trainer
+    drillFocus: initQ.focus,
     drillFilters: { theme: initQ.theme, color: "both", phase: "all", status: "all" },
     drillPage: initQ.tab === "trainer" ? initQ.page : 1,
     drillPageSize: initQ.tab === "trainer" ? initQ.pageSize : 10,
@@ -1302,10 +1943,11 @@ APP_JS = r"""
     drillFlipped: false,
     drillSelectedSq: -1,
     drillPendingPromo: null,
-    drillAttempt: null, // { uci, san, verdict: 'gm'|'strong'|'blunder'|'suboptimal', message }
+    drillAttempt: null,
+    drillMissCount: 0,
     drillRevealed: false,
     drillHint: false,
-    drillPvView: null, // { lineIdx, stepIdx, fen, lastFrom, lastTo }
+    drillPvView: null, // { kind: 'pv'|'refutation', lineIdx, stepIdx, fen, lastFrom, lastTo }
     // Openings
     openSide: initQ.openSide,
     openSearch: "",
@@ -1329,11 +1971,12 @@ APP_JS = r"""
       q.set("user", state.user);
     }
     if (state.mode === "live") q.set("mode", "live");
-    if (state.tab !== "overview") q.set("tab", state.tab);
+    if (state.tab !== "trainer") q.set("tab", state.tab);
     if (state.slice !== "all") q.set("slice", state.slice);
     let page = 1, pageSize = 10;
     if (state.tab === "trainer") {
       page = state.drillPage; pageSize = state.drillPageSize;
+      if (state.drillFocus !== "next_jump") q.set("focus", state.drillFocus);
       if (state.drillFilters.theme !== "all") q.set("theme", state.drillFilters.theme);
     } else if (state.tab === "openings") {
       page = state.openPage; pageSize = state.openPageSize;
@@ -1351,11 +1994,30 @@ APP_JS = r"""
   function drillStoreKey() {
     return "lichessLearningDrills:" + (state.user || "default").toLowerCase();
   }
+  function sessionStoreKey() {
+    return "lichessLearningSession:" + (state.user || "default").toLowerCase();
+  }
   function habitStoreKey() {
     return "lichessLearningHabits:" + (state.user || "default").toLowerCase();
   }
   function getDrillProgress() { return readStorage(drillStoreKey(), {}); }
   function saveDrillProgress(map) { writeStorage(drillStoreKey(), map); }
+  function getSessionStats() {
+    const raw = readStorage(sessionStoreKey(), null);
+    return {
+      solved: raw && isFinite(raw.solved) ? Number(raw.solved) : 0,
+      missedBest: raw && isFinite(raw.missedBest) ? Number(raw.missedBest) : 0,
+      repeatedBlunders: raw && isFinite(raw.repeatedBlunders) ? Number(raw.repeatedBlunders) : 0
+    };
+  }
+  function saveSessionStats(s) { writeStorage(sessionStoreKey(), s); }
+  function recordSessionEvent(verdict) {
+    const s = getSessionStats();
+    if (verdict === "gm" || verdict === "strong") s.solved += 1;
+    else if (verdict === "blunder") s.repeatedBlunders += 1;
+    else if (verdict === "suboptimal") s.missedBest += 1;
+    saveSessionStats(s);
+  }
   function getHabitProgress() { return readStorage(habitStoreKey(), {}); }
   function saveHabitProgress(map) { writeStorage(habitStoreKey(), map); }
 
@@ -1456,6 +2118,7 @@ APP_JS = r"""
       state.gamesObjects = hydrateGames(gamesData);
       state.activeDrillId = null;
       state.drillAttempt = null;
+      state.drillMissCount = 0;
       state.drillRevealed = false;
       state.drillPvView = null;
       state.treePath = [];
@@ -1571,6 +2234,7 @@ APP_JS = r"""
       state.gamesObjects = hydrateGames(built.gamesData);
       state.activeDrillId = null;
       state.drillAttempt = null;
+      state.drillMissCount = 0;
       state.drillRevealed = false;
       state.drillPvView = null;
       state.treePath = [];
@@ -2470,14 +3134,22 @@ APP_JS = r"""
       coords += '<text x="4" y="' + (i * sq + 13) + '" text-anchor="start" font-size="11" font-weight="700" fill="' + (darkLeft ? "#eef0f3" : "#4b5260") + '" pointer-events="none">' + rankCh + "</text>";
     }
 
-    // Arrows (played blunder red, best move green)
+    // Arrows using SVG <marker> arrowheads (supports { from, to, color } or { uci, color })
+    let arrowDefs = "";
     let arrows = "";
+    const seenMarkers = new Set();
     if (Array.isArray(opts.arrows) && opts.arrows.length) {
-      opts.arrows.forEach((ar, idx) => {
-        if (!ar || !ar.uci || ar.uci.length < 4) return;
-        const from = ChessCore.sqToIdx(ar.uci.slice(0, 2));
-        const to = ChessCore.sqToIdx(ar.uci.slice(2, 4));
-        if (from < 0 || to < 0) return;
+      opts.arrows.forEach(ar => {
+        if (!ar) return;
+        let from = -1, to = -1;
+        if (ar.from != null && ar.to != null) {
+          from = typeof ar.from === "number" ? ar.from : ChessCore.sqToIdx(String(ar.from));
+          to = typeof ar.to === "number" ? ar.to : ChessCore.sqToIdx(String(ar.to));
+        } else if (ar.uci && ar.uci.length >= 4) {
+          from = ChessCore.sqToIdx(ar.uci.slice(0, 2));
+          to = ChessCore.sqToIdx(ar.uci.slice(2, 4));
+        }
+        if (from < 0 || to < 0 || from === to) return;
         const p1 = idxToXY(from), p2 = idxToXY(to);
         const x1 = p1.x + sq / 2, y1 = p1.y + sq / 2;
         const x2 = p2.x + sq / 2, y2 = p2.y + sq / 2;
@@ -2486,18 +3158,22 @@ APP_JS = r"""
         const ux = dx / len, uy = dy / len;
         const sx = x1 + ux * 10, sy = y1 + uy * 10;
         const ex = x2 - ux * 16, ey = y2 - uy * 16;
-        const headX = x2 - ux * 4, headY = y2 - uy * 4;
-        const px = -uy * 10, py = ux * 10;
         const col = ar.color || "#34c77b";
-        arrows += '<g opacity="0.86" pointer-events="none">' +
-          '<line x1="' + sx.toFixed(1) + '" y1="' + sy.toFixed(1) + '" x2="' + ex.toFixed(1) + '" y2="' + ey.toFixed(1) + '" stroke="' + col + '" stroke-width="8" stroke-linecap="round"/>' +
-          '<polygon points="' + headX.toFixed(1) + "," + headY.toFixed(1) + " " + (ex + px).toFixed(1) + "," + (ey + py).toFixed(1) + " " + (ex - px).toFixed(1) + "," + (ey - py).toFixed(1) + '" fill="' + col + '"/>' +
-          "</g>";
+        const mkId = "arr-" + col.replace(/[^a-zA-Z0-9]/g, "");
+        if (!seenMarkers.has(mkId)) {
+          seenMarkers.add(mkId);
+          arrowDefs += '<marker id="' + mkId + '" markerWidth="4.2" markerHeight="4.2" refX="2.2" refY="2.1" orient="auto" markerUnits="strokeWidth">' +
+            '<path d="M0,0.2 L4,2.1 L0,4 Z" fill="' + esc(col) + '"/></marker>';
+        }
+        arrows += '<line class="board-arrow" data-arrow-color="' + esc(col) + '" x1="' + sx.toFixed(1) + '" y1="' + sy.toFixed(1) +
+          '" x2="' + ex.toFixed(1) + '" y2="' + ey.toFixed(1) + '" stroke="' + esc(col) +
+          '" stroke-width="8" stroke-linecap="round" opacity="0.88" marker-end="url(#' + mkId + ')" pointer-events="none"/>';
       });
     }
+    const defsHtml = arrowDefs ? "<defs>" + arrowDefs + "</defs>" : "";
 
     return '<svg class="chessboard-svg" viewBox="0 0 ' + size + " " + size + '" role="img" aria-label="Chessboard">' +
-      squares + coords + arrows + "</svg>";
+      defsHtml + squares + coords + arrows + "</svg>";
   }
 
   // =========================================================================
@@ -2771,10 +3447,46 @@ APP_JS = r"""
     return fallbackMove ? [fallbackMove] : [];
   }
 
-  function filteredDrills() {
+  function drillJumpLeaks(d) {
+    if (d && Array.isArray(d.jumpLeaks) && d.jumpLeaks.length) return d.jumpLeaks;
+    const out = [];
+    const ev = Number((d && d.evalBeforeCp) || 0);
+    const wd = Number((d && d.winPctDrop) || 0);
+    const th = String((d && d.theme) || "").toLowerCase();
+    const ph = normalizePhaseKey(d && d.phase);
+    const clk = d && d.clockSec != null ? Number(d.clockSec) : null;
+    if (ev >= 200 && wd >= 25) out.push("winning_throws");
+    if (th === "missed_tactic" || th === "hung_piece" || th === "missed_mate" || th === "allowed_mate" || th === "walked_into_mate") out.push("tactical_blindspots");
+    if (clk != null && isFinite(clk) && clk < 30) out.push("time_trouble");
+    if (ph === "endgame" || th === "endgame_throw") out.push("endgame_leaks");
+    if (ph === "opening" || th === "opening_trap") out.push("opening_leaks");
+    if (!out.length) out.push("tactical_blindspots");
+    return out;
+  }
+
+  function isStage1JumpDrill(d) {
+    const leaks = drillJumpLeaks(d);
+    return leaks.includes("winning_throws") || leaks.includes("tactical_blindspots") || leaks.includes("time_trouble");
+  }
+
+  function matchesDrillFocus(d, focusKey) {
+    if (!focusKey || focusKey === "all") return true;
+    if (focusKey === "next_jump") return isStage1JumpDrill(d);
+    return drillJumpLeaks(d).includes(focusKey);
+  }
+
+  function drillStatusRank(d, prog) {
+    const p = prog[d.id];
+    if (p && (p.status === "review" || (p.nextReviewAt && p.nextReviewAt <= Date.now()))) return 0;
+    if (!p) return 1;
+    return p.status === "solved" ? 2 : 0;
+  }
+
+  function filteredDrills(overrideFocus) {
     const all = (state.analysis && Array.isArray(state.analysis.drills)) ? state.analysis.drills : [];
     const prog = getDrillProgress();
     const f = state.drillFilters;
+    const focusKey = overrideFocus != null ? overrideFocus : state.drillFocus;
     let anchorMs = Date.now();
     if (state.gamesObjects.length) {
       let maxTs = 0;
@@ -2785,25 +3497,39 @@ APP_JS = r"""
       }
       if (maxTs > 0) anchorMs = maxTs;
     }
-    return all.filter(d => {
+    const base = [];
+    for (let idx = 0; idx < all.length; idx++) {
+      const d = all[idx];
       if (state.slice === "blitz" || state.slice === "bullet" || state.slice === "rapid") {
-        if (String(d.perf || "").toLowerCase() !== state.slice) return false;
+        if (String(d.perf || "").toLowerCase() !== state.slice) continue;
       } else if (state.slice === "white" || state.slice === "black") {
-        if (String(d.color || "").toLowerCase() !== state.slice) return false;
+        if (String(d.color || "").toLowerCase() !== state.slice) continue;
       } else if (state.slice === "recent_12m" || state.slice === "recent_90d") {
         const dMs = Date.parse(d.date || "");
         const days = state.slice === "recent_12m" ? 365 : 90;
-        if (isFinite(dMs) && anchorMs - dMs > days * 86400 * 1000) return false;
+        if (isFinite(dMs) && anchorMs - dMs > days * 86400 * 1000) continue;
       }
+      if (!matchesDrillFocus(d, focusKey)) continue;
       const dTheme = String(d.theme || "").toLowerCase() === "walked_into_mate" ? "allowed_mate" : String(d.theme || "").toLowerCase();
-      if (f.theme !== "all" && dTheme !== f.theme) return false;
-      if (f.color !== "both" && String(d.color || "").toLowerCase() !== f.color) return false;
-      if (f.phase !== "all" && normalizePhaseKey(d.phase) !== f.phase) return false;
+      if (f.theme !== "all" && dTheme !== f.theme) continue;
+      if (f.color !== "both" && String(d.color || "").toLowerCase() !== f.color) continue;
+      if (f.phase !== "all" && normalizePhaseKey(d.phase) !== f.phase) continue;
       const p = prog[d.id];
       const st = !p ? "unsolved" : (p.status === "solved" ? "solved" : "review");
-      if (f.status !== "all" && st !== f.status) return false;
-      return true;
-    });
+      if (f.status !== "all" && st !== f.status) continue;
+      base.push({ d, idx });
+    }
+    if (focusKey === "next_jump") {
+      base.sort((a, b) => {
+        const ra = drillStatusRank(a.d, prog), rb = drillStatusRank(b.d, prog);
+        if (ra !== rb) return ra - rb;
+        const impA = (Number(a.d.winPctDrop) || 0) + Math.min(600, Number(a.d.cpLoss) || 0) / 25;
+        const impB = (Number(b.d.winPctDrop) || 0) + Math.min(600, Number(b.d.cpLoss) || 0) / 25;
+        if (Math.abs(impB - impA) > 0.01) return impB - impA;
+        return a.idx - b.idx;
+      });
+    }
+    return base.map(x => x.d);
   }
 
   function selectDrill(drill) {
@@ -2813,42 +3539,28 @@ APP_JS = r"""
     state.drillSelectedSq = -1;
     state.drillPendingPromo = null;
     state.drillAttempt = null;
+    state.drillMissCount = 0;
     state.drillRevealed = false;
     state.drillHint = false;
     state.drillPvView = null;
   }
 
   function evaluateDrillMove(drill, mv, st) {
-    const san = ChessCore.moveToSan(st, mv);
-    const topLines = Array.isArray(drill.topLines) ? drill.topLines : [];
-    const bestUci = String(drill.bestUci || (topLines[0] && topLines[0].uci) || "").toLowerCase();
-    const playedUci = String(drill.playedUci || "").toLowerCase();
-    const uci = mv.uci.toLowerCase();
-
-    if (uci === bestUci) {
+    const diag = ChessCore.diagnoseUserMove(st, mv, drill);
+    if (diag.verdict === "gm" || diag.verdict === "strong") {
       recordDrillResult(drill.id, true);
-      state.drillAttempt = { uci, san, verdict: "gm", cls: "ok", title: "GM Move!", detail: san + " is Stockfish 19's #1 choice." };
+      recordSessionEvent(diag.verdict);
+      state.drillAttempt = diag;
       state.drillRevealed = true;
       return;
     }
-
-    const bestCp = topLines[0] && topLines[0].cp != null ? Number(topLines[0].cp) : (drill.evalBeforeCp != null ? Number(drill.evalBeforeCp) : null);
-    const matchTop = topLines.find(tl => String(tl.uci || "").toLowerCase() === uci);
-    if (matchTop && bestCp != null && matchTop.cp != null && Math.abs(bestCp - Number(matchTop.cp)) <= 40) {
-      recordDrillResult(drill.id, true);
-      state.drillAttempt = { uci, san, verdict: "strong", cls: "ok", title: "Strong Move!", detail: san + " is within 40 cp of the top line (" + (drill.bestSan || bestUci) + ")." };
-      state.drillRevealed = true;
-      return;
-    }
-
-    if (uci === playedUci) {
-      recordDrillResult(drill.id, false);
-      state.drillAttempt = { uci, san, verdict: "blunder", cls: "bad", title: "Same blunder as the game!", detail: san + " drops " + fmtInt(drill.cpLoss) + " cp. Try another candidate or reveal the solution." };
-      return;
-    }
-
     recordDrillResult(drill.id, false);
-    state.drillAttempt = { uci, san, verdict: "suboptimal", cls: "warn", title: "Not the best continuation", detail: san + " misses the sharpest resource. Try again or click Reveal Solution." };
+    recordSessionEvent(diag.verdict);
+    state.drillMissCount += 1;
+    state.drillAttempt = diag;
+    if (state.drillMissCount >= 2) {
+      state.drillRevealed = true;
+    }
   }
 
   function buildPvPosition(drill, lineIdx, stepIdx) {
@@ -2866,15 +3578,112 @@ APP_JS = r"""
       lastFrom = applied.move.from;
       lastTo = applied.move.to;
     }
-    return { lineIdx, stepIdx: maxStep, fen: ChessCore.toFen(st), lastFrom, lastTo };
+    return { kind: "pv", lineIdx, stepIdx: maxStep, fen: ChessCore.toFen(st), lastFrom, lastTo };
+  }
+
+  function getRefutationSequence(drill) {
+    const playedSan = drill && drill.playedSan ? drill.playedSan : "";
+    const refMoves = (drill && Array.isArray(drill.refutationPvSan) && drill.refutationPvSan.length)
+      ? drill.refutationPvSan
+      : (state.drillAttempt && Array.isArray(state.drillAttempt.refutationPvSan) ? state.drillAttempt.refutationPvSan : []);
+    return playedSan ? [playedSan].concat(refMoves) : refMoves.slice();
+  }
+
+  function buildRefutationPosition(drill, stepIdx) {
+    const seq = getRefutationSequence(drill);
+    if (!seq.length) return null;
+    let st = ChessCore.parseFen(drill.fen);
+    let lastFrom = -1, lastTo = -1;
+    const maxStep = Math.max(0, Math.min(stepIdx, seq.length - 1));
+    for (let i = 0; i <= maxStep; i++) {
+      const applied = (i === 0 && drill.playedUci) ? ChessCore.applyUci(st, drill.playedUci) : ChessCore.applySan(st, seq[i]);
+      if (!applied) break;
+      st = applied.state;
+      lastFrom = applied.move.from;
+      lastTo = applied.move.to;
+    }
+    return { kind: "refutation", lineIdx: -1, stepIdx: maxStep, fen: ChessCore.toFen(st), lastFrom, lastTo };
   }
 
   function renderTrainer() {
     const allDrills = (state.analysis && Array.isArray(state.analysis.drills)) ? state.analysis.drills : [];
     const prog = getDrillProgress();
+    const sess = getSessionStats();
     const list = filteredDrills();
-    const solvedTotal = allDrills.filter(d => prog[d.id] && prog[d.id].status === "solved").length;
-    const reviewDue = allDrills.filter(d => prog[d.id] && (prog[d.id].status === "review" || (prog[d.id].nextReviewAt && prog[d.id].nextReviewAt <= Date.now()))).length;
+
+    // Stage 1 metadata & Elo leaks for Next Elo Jump bar
+    const roadmap = (state.analysis && state.analysis.gmRoadmap) || {};
+    const stage1 = Array.isArray(roadmap.stages) && roadmap.stages.length ? roadmap.stages[0] : null;
+    const allSlice = (state.analysis && state.analysis.slices && state.analysis.slices.all) || getActiveSlice() || {};
+    const eloLeaks = Array.isArray(allSlice.eloLeaks) ? allSlice.eloLeaks : [];
+    const leakCostMap = {};
+    eloLeaks.forEach(lk => { if (lk && lk.key) leakCostMap[lk.key] = Number(lk.estimatedEloCost) || 0; });
+
+    const jumpPool = allDrills.filter(isStage1JumpDrill);
+    const jumpMastered = jumpPool.filter(d => prog[d.id] && prog[d.id].status === "solved").length;
+    const jumpDue = jumpPool.filter(d => prog[d.id] && (prog[d.id].status === "review" || (prog[d.id].nextReviewAt && prog[d.id].nextReviewAt <= Date.now()))).length;
+    const jumpPct = jumpPool.length ? Math.round((jumpMastered / jumpPool.length) * 100) : 0;
+
+    // Select 2 key Stage-1 KPI gates (prefer Blunders/100 and Flagged While Winning)
+    const kpiGates = stage1 && Array.isArray(stage1.kpiGates) ? stage1.kpiGates : [];
+    const kpiPicked = [];
+    const blKpi = kpiGates.find(k => /blunder/i.test(k.metric || ""));
+    const flKpi = kpiGates.find(k => /flag/i.test(k.metric || ""));
+    if (blKpi) kpiPicked.push({ label: "Blunders/100", cur: blKpi.current, tgt: blKpi.target });
+    if (flKpi) kpiPicked.push({ label: "Flagged Winning", cur: flKpi.current, tgt: flKpi.target });
+    if (kpiPicked.length < 2) {
+      kpiGates.forEach(k => {
+        if (kpiPicked.length < 2 && !kpiPicked.some(x => x.cur === k.current && x.tgt === k.target)) {
+          kpiPicked.push({ label: k.metric, cur: k.current, tgt: k.target });
+        }
+      });
+    }
+
+    const fromR = stage1 && stage1.fromRating ? String(Math.round(Number(stage1.fromRating))) : "-";
+    const toR = stage1 && stage1.toRating ? String(Math.round(Number(stage1.toRating))) : "-";
+    const stageTitle = (stage1 && stage1.title) || "Blunder Elimination & Practical Discipline";
+
+    // Count drills per focus pill (respecting global slice)
+    const sliceDrills = allDrills.filter(d => {
+      if (state.slice === "blitz" || state.slice === "bullet" || state.slice === "rapid") {
+        return String(d.perf || "").toLowerCase() === state.slice;
+      }
+      if (state.slice === "white" || state.slice === "black") {
+        return String(d.color || "").toLowerCase() === state.slice;
+      }
+      return true;
+    });
+
+    const focusPillsHtml = FOCUS_DEFS.map(fd => {
+      const cnt = sliceDrills.filter(d => matchesDrillFocus(d, fd.key)).length;
+      const eloGain = fd.leakKey && leakCostMap[fd.leakKey] > 0 ? leakCostMap[fd.leakKey] : 0;
+      const isAct = state.drillFocus === fd.key;
+      return '<button type="button" class="focus-pill' + (isAct ? " active" : "") + '" data-focus="' + fd.key + '">' +
+        esc(fd.label) +
+        (eloGain ? ' <span class="pill-elo">(+' + fmtInt(eloGain) + " Elo)</span>" : "") +
+        ' <span class="pill-cnt">' + fmtInt(cnt) + "</span></button>";
+    }).join("");
+
+    const jumpBar = '<section class="panel jump-bar" id="nextJumpBanner">' +
+      '<div class="jump-top">' +
+        '<div class="jump-identity">' +
+          '<span class="jump-range">' + esc(fromR) + " -> " + esc(toR) + "</span>" +
+          '<span class="jump-stage-title">Stage 1: ' + esc(stageTitle) + "</span>" +
+          '<div class="jump-kpis">' +
+            kpiPicked.map(k => '<span class="jump-kpi">' + esc(k.label) + ': <strong class="mono">' + esc(k.cur) + '</strong> -> <strong class="ok mono">' + esc(k.tgt) + "</strong></span>").join("") +
+          "</div>" +
+        "</div>" +
+        '<div class="jump-right">' +
+          '<div class="jump-mastery" title="Stage 1 jump drills mastered">' +
+            '<div class="jump-meter"><div class="jump-meter-fill" style="width:' + jumpPct + '%"></div></div>' +
+            '<span class="mono"><strong>' + jumpMastered + "/" + jumpPool.length + "</strong> mastered" + (jumpDue ? ' - <span class="warn">' + jumpDue + " due</span>" : "") + "</span>" +
+          "</div>" +
+          '<span class="jump-session mono" id="sessionSummary">Session: <strong class="ok">' + sess.solved + '</strong> solved | <strong class="warn">' + sess.missedBest + '</strong> missed best | <strong class="bad">' + sess.repeatedBlunders + "</strong> repeated blunders</span>" +
+          '<button type="button" class="btn sm" data-jump-tab="roadmap">Full Road to GM -></button>' +
+        "</div>" +
+      "</div>" +
+      '<div class="focus-pills" id="focusPills" aria-label="Next Elo Jump drill focus">' + focusPillsHtml + "</div>" +
+    "</section>";
 
     let active = list.find(d => d.id === state.activeDrillId) || list[0] || null;
     if (active && active.id !== state.activeDrillId) selectDrill(active);
@@ -2898,7 +3707,7 @@ APP_JS = r"""
       ["endgame", "Endgame"]
     ];
 
-    const filterBar = '<div class="panel" style="padding:10px 14px;">' +
+    const filterBar = '<div class="panel" style="padding:8px 12px;">' +
       '<div class="filter-bar" style="margin-bottom:0;">' +
         '<select class="select" id="drillThemeSel" aria-label="Filter by tactical theme">' +
           themeOptions.map(o => '<option value="' + o[0] + '"' + (state.drillFilters.theme === o[0] ? " selected" : "") + ">" + o[1] + "</option>").join("") +
@@ -2912,16 +3721,15 @@ APP_JS = r"""
         '<select class="select" id="drillStatusSel" aria-label="Filter by mastery status">' +
           [["all", "All Status"], ["unsolved", "Unsolved"], ["review", "Needs Review"], ["solved", "Solved"]].map(o => '<option value="' + o[0] + '"' + (state.drillFilters.status === o[0] ? " selected" : "") + ">" + o[1] + "</option>").join("") +
         "</select>" +
-        '<span class="muted mono" style="margin-left:auto;font-size:12.5px;">Mastered ' + solvedTotal + "/" + allDrills.length + " | Review " + reviewDue + "</span>" +
-        '<button type="button" class="btn sm primary" id="nextUnsolvedBtn">Next Unsolved</button>' +
+        '<button type="button" class="btn sm primary" id="nextUnsolvedBtn" style="margin-left:auto;">Next Jump Drill -></button>' +
         '<button type="button" class="btn sm subtle" id="resetDrillsBtn">Reset Progress</button>' +
       "</div></div>";
 
     if (!active) {
-      return '<div class="stack">' + filterBar +
-        '<div class="state-box"><strong>No blunder drills match the current filters.</strong>' +
-        '<span class="muted">Adjust the theme, color, phase, status, or global slice filter to inspect drills.</span>' +
-        '<button type="button" class="btn sm" id="clearDrillFiltersBtn">Clear Drill Filters</button></div></div>';
+      return '<div class="stack">' + jumpBar + filterBar +
+        '<div class="state-box"><strong>No drills match the current focus and filters.</strong>' +
+        '<span class="muted">Switch focus pill or clear the filters below to load your next training position.</span>' +
+        '<button type="button" class="btn sm" id="clearDrillFiltersBtn">Reset Jump Filters</button></div></div>';
     }
 
     const displayFen = state.drillPvView ? state.drillPvView.fen : active.fen;
@@ -2935,9 +3743,21 @@ APP_JS = r"""
       highlights.push(ChessCore.sqToIdx(active.prevUci.slice(0, 2)), ChessCore.sqToIdx(active.prevUci.slice(2, 4)));
     }
     const arrows = [];
-    if (state.drillRevealed && !state.drillPvView) {
-      if (active.playedUci) arrows.push({ uci: active.playedUci, color: "#ff5d5d" });
-      if (active.bestUci) arrows.push({ uci: active.bestUci, color: "#34c77b" });
+    if (!state.drillPvView) {
+      if (state.drillAttempt && (state.drillAttempt.verdict === "blunder" || state.drillAttempt.verdict === "suboptimal")) {
+        const refUci = state.drillAttempt.arrowUci || "";
+        if (refUci.length >= 4) {
+          arrows.push({ from: refUci.slice(0, 2), to: refUci.slice(2, 4), color: "#ff5d5d" });
+        }
+      }
+      if (state.drillRevealed) {
+        if (!arrows.length && active.playedUci && active.playedUci.length >= 4) {
+          arrows.push({ from: active.playedUci.slice(0, 2), to: active.playedUci.slice(2, 4), color: "#ff5d5d" });
+        }
+        if (active.bestUci && active.bestUci.length >= 4) {
+          arrows.push({ from: active.bestUci.slice(0, 2), to: active.bestUci.slice(2, 4), color: "#34c77b" });
+        }
+      }
     }
     const hintSq = (state.drillHint && !state.drillRevealed && !state.drillPvView && active.bestUci)
       ? ChessCore.sqToIdx(active.bestUci.slice(0, 2)) : -1;
@@ -2947,7 +3767,9 @@ APP_JS = r"""
     const shownEvalMy = state.drillRevealed ? active.evalBeforeCp : (active.evalBeforeCp != null ? active.evalBeforeCp : 0);
     const whiteCp = isWhiteTurn ? shownEvalMy : -shownEvalMy;
     const whitePct = Math.max(4, Math.min(96, cpToWinPct(whiteCp)));
-    const evalLabel = state.drillRevealed ? fmtEvalCp(whiteCp) : "?";
+    const bestLine0 = Array.isArray(active.topLines) && active.topLines[0] ? active.topLines[0] : null;
+    const whiteMate = bestLine0 && bestLine0.mate != null ? (isWhiteTurn ? bestLine0.mate : -bestLine0.mate) : null;
+    const evalLabel = state.drillRevealed ? fmtEvalCp(whiteCp, whiteMate) : "?";
 
     const promoHtml = state.drillPendingPromo ? '<div class="promo-overlay">' +
       '<div style="font-weight:600;">Choose promotion piece</div><div class="promo-row">' +
@@ -2975,12 +3797,13 @@ APP_JS = r"""
         }) + promoHtml +
       "</div></div>";
 
+    const clkTxt = active.clockSec != null ? (Number(active.clockSec) < 60 ? Number(active.clockSec).toFixed(1) + "s" : fmtClock(active.clockSec)) : "-";
     const metaBar = '<div class="drill-meta-bar">' +
       '<div><strong>' + (isWhiteTurn ? "White" : "Black") + " to move (Move " + fmtInt(active.moveNumber) + ")</strong>" +
       ' - vs <span class="mono">' + esc(active.oppName) + " (" + fmtInt(active.oppRating) + ")</span>" +
       ' <span class="muted">| ' + esc(active.opening) + " (" + esc(active.perf) + ", " + esc(active.date) + ")</span></div>" +
       '<div style="display:flex;align-items:center;gap:8px;">' +
-        '<span class="mono muted">Clock ' + fmtClock(active.clockSec) + "</span>" +
+        '<span class="mono ' + (active.clockSec != null && Number(active.clockSec) < 15 ? "bad" : "muted") + '">Clock ' + esc(clkTxt) + "</span>" +
         '<span class="source-tag">' + esc(active.themeLabel || active.theme) + "</span>" +
         '<a class="btn sm" href="' + esc(active.url || ("https://lichess.org/" + active.gameId + "#" + active.ply)) + '" target="_blank" rel="noopener">Open on Lichess</a>' +
       "</div></div>";
@@ -2988,19 +3811,82 @@ APP_JS = r"""
     const actionRow = '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;align-items:center;">' +
       '<button type="button" class="btn sm" id="flipBoardBtn">Flip Board</button>' +
       '<button type="button" class="btn sm" id="hintDrillBtn"' + (state.drillRevealed ? " disabled" : "") + ">Hint (Piece)</button>" +
-      '<button type="button" class="btn sm" id="revealDrillBtn"' + (state.drillRevealed ? " disabled" : "") + ">Reveal Solution</button>" +
+      '<button type="button" class="btn sm" id="revealDrillBtn"' + (state.drillRevealed ? " disabled" : "") + ">Show Best Move & Why</button>" +
       '<button type="button" class="btn sm" id="retryDrillBtn">Reset Position</button>' +
       (state.drillPvView ? '<button type="button" class="btn sm primary" id="exitPvBtn">Back to Drill Position</button>' : "") +
       "</div>";
 
+    const refSeq = getRefutationSequence(active);
+    const refStripHtml = refSeq.length ? '<div class="ref-strip" id="refutationStrip">' +
+      '<span class="coach-lbl bad" style="font-size:12px;">Refutation Line:</span>' +
+      refSeq.map((mvSan, si) => {
+        const isAct = state.drillPvView && state.drillPvView.kind === "refutation" && state.drillPvView.stepIdx === si;
+        const prefix = si === 0 ? "You: " : (si === 1 ? "Opp: " : "");
+        return '<button type="button" class="pv-mv' + (isAct ? " active" : "") + '" data-ref-step="' + si + '">' + esc(prefix + mvSan) + "</button>";
+      }).join("") +
+      (state.drillPvView && state.drillPvView.kind === "refutation"
+        ? '<span style="margin-left:auto;display:inline-flex;gap:4px;">' +
+            '<button type="button" class="btn sm" id="pvPrevBtn">&lt; Prev</button>' +
+            '<button type="button" class="btn sm" id="pvNextBtn">Next &gt;</button>' +
+            '<button type="button" class="btn sm" id="exitPvBtn">Back to Drill Position</button>' +
+          "</span>"
+        : "") +
+      "</div>" : "";
+
     let feedbackHtml = "";
-    if (state.drillAttempt) {
-      feedbackHtml = '<div class="feedback-box ' + state.drillAttempt.cls + '">' +
-        '<strong>' + esc(state.drillAttempt.title) + "</strong> " + esc(state.drillAttempt.detail) + "</div>";
+    const att = state.drillAttempt;
+    if (att) {
+      if (att.verdict === "gm" || att.verdict === "strong") {
+        feedbackHtml = '<div class="coach-card ok" id="coachFeedbackCard">' +
+          '<div class="coach-head">' +
+            '<span class="coach-title ok">' + esc(att.title) + "</span>" +
+            '<button type="button" class="btn sm primary" id="coachNextBtn">Next Jump Drill -></button>' +
+          "</div>" +
+          (att.detail ? '<div class="coach-row">' + esc(att.detail) + "</div>" : "") +
+          '<div class="coach-row"><span class="coach-lbl ok">Why ' + esc(active.bestSan) + " wins:</span>" + esc(att.whyBestWins) + "</div>" +
+          '<div class="coach-row"><span class="coach-lbl bad">Why your game move (' + esc(active.playedSan) + ") lost:</span>" + esc(att.whyBlunderFails) + "</div>" +
+          '<div class="coach-row"><span class="coach-lbl">Why you missed it in the game:</span>' + esc(att.whyYouMissed) + "</div>" +
+          '<div class="coach-habit"><span class="coach-lbl">Check before moving:</span>' + esc(att.habitCue) + "</div>" +
+          refStripHtml +
+          "</div>";
+      } else if (att.verdict === "blunder") {
+        feedbackHtml = '<div class="coach-card bad" id="coachFeedbackCard">' +
+          '<div class="coach-head">' +
+            '<span class="coach-title bad">' + esc(att.title) + "</span>" +
+            '<span class="mono bad" style="font-size:12px;">-' + fmtInt(active.cpLoss) + " cp / -" + fmtNum(active.winPctDrop, 1) + "% win</span>" +
+          "</div>" +
+          '<div class="coach-row"><span class="coach-lbl bad">Why ' + esc(active.playedSan) + " loses:</span>" + esc(att.whyMoveFails) + "</div>" +
+          refStripHtml +
+          '<div class="coach-row"><span class="coach-lbl">Why you missed it:</span>' + esc(att.whyYouMissed) + "</div>" +
+          '<div class="coach-habit"><span class="coach-lbl">Check before moving:</span>' + esc(att.habitCue) + "</div>" +
+          '<div class="coach-actions">' +
+            (refSeq.length > 1 ? '<button type="button" class="btn sm" id="seeRefutationBtn">See Refutation</button>' : "") +
+            (!state.drillRevealed ? '<button type="button" class="btn sm" id="coachHintBtn">Hint (Piece)</button>' : "") +
+            (!state.drillRevealed ? '<button type="button" class="btn sm" id="coachRevealBtn">Show Best Move & Why</button>' : "") +
+            '<button type="button" class="btn sm primary" id="coachNextBtn">Next Drill -></button>' +
+            '<span class="muted" style="font-size:12px;align-self:center;margin-left:auto;">Click another piece on the board to retry</span>' +
+          "</div>" +
+          "</div>";
+      } else {
+        feedbackHtml = '<div class="coach-card ' + esc(att.cls || "warn") + '" id="coachFeedbackCard">' +
+          '<div class="coach-head">' +
+            '<span class="coach-title ' + esc(att.cls || "warn") + '">' + esc(att.title) + "</span>" +
+            (state.drillMissCount >= 2 ? '<span class="muted" style="font-size:12px;">Best move comparison revealed below</span>' : '<span class="muted" style="font-size:12px;">Try again on the board (2nd miss reveals best move)</span>') +
+          "</div>" +
+          '<div class="coach-row"><span class="coach-lbl">Concrete issue:</span>' + esc(att.whyMoveFails) + "</div>" +
+          '<div class="coach-row"><span class="coach-lbl">Why positions like this trip you up:</span>' + esc(att.whyYouMissed) + "</div>" +
+          '<div class="coach-habit"><span class="coach-lbl">Check before moving:</span>' + esc(att.habitCue) + "</div>" +
+          '<div class="coach-actions">' +
+            (!state.drillRevealed ? '<button type="button" class="btn sm" id="coachHintBtn">Hint (Piece)</button>' : "") +
+            (!state.drillRevealed ? '<button type="button" class="btn sm" id="coachRevealBtn">Show Best Move & Why</button>' : "") +
+            '<button type="button" class="btn sm primary" id="coachNextBtn">Next Drill -></button>' +
+          "</div>" +
+          "</div>";
+      }
     } else if (!state.drillRevealed) {
       feedbackHtml = '<div class="feedback-box">' +
-        'In this game you played <strong class="bad mono">' + esc(active.playedSan) + "</strong> (cost <strong class=\"bad mono\">-" + fmtInt(active.cpLoss) + " cp</strong>). " +
-        "Click a piece on the board to find a stronger move." +
+        'In this game you played <strong class="bad mono">' + esc(active.playedSan) + "</strong> (cost <strong class=\"bad mono\">-" + fmtInt(active.cpLoss) + " cp</strong>, clock <strong class=\"mono\">" + esc(clkTxt) + "</strong>). " +
+        "Click a piece on the board to find the winning continuation." +
         (state.drillHint ? ' <span class="ok">Hint: move the piece highlighted in green.</span>' : "") +
         "</div>";
     }
@@ -3008,19 +3894,25 @@ APP_JS = r"""
     let solutionHtml = "";
     if (state.drillRevealed) {
       const topLines = Array.isArray(active.topLines) ? active.topLines : [];
-      const pvNav = state.drillPvView ? '<div style="display:flex;gap:6px;margin-bottom:8px;align-items:center;">' +
+      const pvNav = (state.drillPvView && state.drillPvView.kind === "pv") ? '<div style="display:flex;gap:6px;margin-bottom:8px;align-items:center;">' +
         '<button type="button" class="btn sm" id="pvPrevBtn">&lt; Prev</button>' +
         '<button type="button" class="btn sm" id="pvNextBtn">Next &gt;</button>' +
         '<span class="muted mono">Line #' + (state.drillPvView.lineIdx + 1) + ", ply " + (state.drillPvView.stepIdx + 1) + "</span>" +
+        '<button type="button" class="btn sm" id="exitPvBtn">Back to Drill Position</button>' +
         "</div>" : "";
+      const showCompareText = !(att && (att.verdict === "gm" || att.verdict === "strong"));
+      const bestWhyTxt = active.whyBestWins || (att && att.whyBestWins) || active.coachingNote || "";
+      const blunderWhyTxt = active.whyBlunderFails || (att && att.whyBlunderFails) || "";
 
-      solutionHtml = '<div class="panel" style="margin-top:12px;background:var(--bg);">' +
+      solutionHtml = '<div class="panel" id="bestMovePanel" style="margin-top:10px;background:var(--bg);">' +
         '<div style="display:flex;flex-wrap:wrap;gap:10px 18px;margin-bottom:8px;font-size:13px;">' +
           '<span>Played: <strong class="bad mono">' + esc(active.playedSan) + "</strong> (" + fmtEvalCp(active.evalAfterCp) + ")</span>" +
-          '<span>Best: <strong class="ok mono">' + esc(active.bestSan) + "</strong> (" + fmtEvalCp(active.evalBeforeCp) + ")</span>" +
+          '<span>Best: <strong class="ok mono">' + esc(active.bestSan) + "</strong> (" + fmtEvalCp(active.evalBeforeCp, bestLine0 ? bestLine0.mate : null) + ")</span>" +
           '<span>Drop: <strong class="warn mono">-' + fmtInt(active.cpLoss) + " cp / -" + fmtNum(active.winPctDrop, 1) + "% win</strong></span>" +
         "</div>" +
-        (active.coachingNote ? '<div style="margin-bottom:10px;color:var(--text);">' + esc(active.coachingNote) + "</div>" : "") +
+        (showCompareText && bestWhyTxt ? '<div class="coach-row" style="margin-bottom:6px;"><span class="coach-lbl ok">Why ' + esc(active.bestSan) + " wins:</span>" + esc(bestWhyTxt) + "</div>" : "") +
+        (showCompareText && blunderWhyTxt && !(att && att.verdict === "blunder") ? '<div class="coach-row" style="margin-bottom:8px;"><span class="coach-lbl bad">Why ' + esc(active.playedSan) + " failed:</span>" + esc(blunderWhyTxt) + "</div>" : "") +
+        (showCompareText && !(att && att.verdict === "blunder") && refStripHtml ? '<div style="margin-bottom:8px;">' + refStripHtml + "</div>" : "") +
         pvNav +
         '<div style="border:1px solid var(--line);border-radius:6px;">' +
         (topLines.length ? topLines.map((tl, li) => {
@@ -3028,7 +3920,7 @@ APP_JS = r"""
           return '<div class="pv-line">' +
             '<span class="pv-score">#' + (li + 1) + " " + esc(fmtEvalCp(tl.cp, tl.mate)) + "</span>" +
             pv.map((mvSan, si) => {
-              const isAct = state.drillPvView && state.drillPvView.lineIdx === li && state.drillPvView.stepIdx === si;
+              const isAct = state.drillPvView && state.drillPvView.kind === "pv" && state.drillPvView.lineIdx === li && state.drillPvView.stepIdx === si;
               return '<button type="button" class="pv-mv' + (isAct ? " active" : "") + '" data-pv="' + li + ":" + si + '">' + esc(mvSan) + "</button>";
             }).join("") +
             "</div>";
@@ -3036,7 +3928,7 @@ APP_JS = r"""
         "</div></div>";
     }
 
-    // Right column: Paginated Drill Queue
+    // Right column: Paginated Drill Queue (default 10/page, URL-synced, compact leak tags)
     const pg = paginate(list, state.drillPage, state.drillPageSize);
     state.drillPage = pg.page;
     const queueHtml = '<div class="panel">' +
@@ -3047,11 +3939,13 @@ APP_JS = r"""
         const mark = !p ? '<span class="status-mark muted">-</span>'
           : p.status === "solved" ? '<span class="status-mark ok">OK</span>'
           : '<span class="status-mark warn">RV</span>';
+        const dLeaks = drillJumpLeaks(d).slice(0, 2);
         return '<div class="drill-item' + (d.id === active.id ? " active" : "") + '" data-drill-id="' + esc(d.id) + '">' +
           mark +
           '<div style="min-width:0;">' +
             '<div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(d.themeLabel || d.theme) + ' <span class="mono bad">' + fmtInt(d.moveNumber) + (d.color === "white" ? ". " : "... ") + esc(d.playedSan) + "</span></div>" +
             '<div class="muted" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(d.opening) + " - " + esc(d.date) + "</div>" +
+            '<div class="leak-tag-row">' + dLeaks.map(lk => '<span class="leak-tag">' + esc(LEAK_SHORT_LABELS[lk] || lk) + "</span>").join("") + "</div>" +
           "</div>" +
           '<div class="mono bad" style="font-size:12px;font-weight:600;">-' + fmtInt(d.cpLoss) + "</div>" +
           "</div>";
@@ -3060,10 +3954,10 @@ APP_JS = r"""
       renderPagerHtml("drills", pg) +
       "</div>";
 
-    return '<div class="stack">' + filterBar +
+    return '<div class="stack">' + jumpBar +
       '<div class="trainer-layout">' +
         '<div class="panel">' + metaBar + boardHtml + actionRow + feedbackHtml + solutionHtml + "</div>" +
-        queueHtml +
+        '<div class="stack">' + filterBar + queueHtml + "</div>" +
       "</div></div>";
   }
 
@@ -3780,6 +4674,7 @@ APP_JS = r"""
     }
     const jumpMotif = t.closest("[data-jump-motif]");
     if (jumpMotif) {
+      state.drillFocus = "all";
       state.drillFilters.theme = jumpMotif.dataset.jumpMotif;
       state.drillPage = 1;
       state.activeDrillId = null;
@@ -3803,9 +4698,20 @@ APP_JS = r"""
     }
 
     // Trainer controls
+    const focusBtn = t.closest("[data-focus]");
+    if (focusBtn) {
+      state.drillFocus = focusBtn.dataset.focus;
+      state.drillPage = 1;
+      state.activeDrillId = null;
+      syncUrl();
+      renderMainOnly();
+      return;
+    }
     if (t.closest("#clearDrillFiltersBtn")) {
+      state.drillFocus = "next_jump";
       state.drillFilters = { theme: "all", color: "both", phase: "all", status: "all" };
       state.drillPage = 1;
+      state.activeDrillId = null;
       syncUrl();
       renderMainOnly();
       return;
@@ -3817,12 +4723,22 @@ APP_JS = r"""
       return;
     }
     if (t.closest("#flipBoardBtn")) { state.drillFlipped = !state.drillFlipped; renderMainOnly(); return; }
-    if (t.closest("#hintDrillBtn")) { state.drillHint = true; renderMainOnly(); return; }
-    if (t.closest("#revealDrillBtn")) { state.drillRevealed = true; state.drillPvView = null; renderMainOnly(); return; }
+    if (t.closest("#hintDrillBtn") || t.closest("#coachHintBtn")) { state.drillHint = true; state.drillPvView = null; renderMainOnly(); return; }
+    if (t.closest("#revealDrillBtn") || t.closest("#coachRevealBtn")) { state.drillRevealed = true; state.drillPvView = null; renderMainOnly(); return; }
+    if (t.closest("#seeRefutationBtn")) {
+      const active = filteredDrills().find(d => d.id === state.activeDrillId);
+      if (active) {
+        const seq = getRefutationSequence(active);
+        state.drillPvView = buildRefutationPosition(active, seq.length > 1 ? 1 : 0);
+        renderMainOnly();
+      }
+      return;
+    }
     if (t.closest("#retryDrillBtn")) {
       state.drillSelectedSq = -1;
       state.drillPendingPromo = null;
       state.drillAttempt = null;
+      state.drillMissCount = 0;
       state.drillRevealed = false;
       state.drillHint = false;
       state.drillPvView = null;
@@ -3830,7 +4746,7 @@ APP_JS = r"""
       return;
     }
     if (t.closest("#exitPvBtn")) { state.drillPvView = null; renderMainOnly(); return; }
-    if (t.closest("#nextUnsolvedBtn")) {
+    if (t.closest("#nextUnsolvedBtn") || t.closest("#coachNextBtn")) {
       const list = filteredDrills();
       const prog = getDrillProgress();
       const idx = list.findIndex(d => d.id === state.activeDrillId);
@@ -3846,6 +4762,18 @@ APP_JS = r"""
     if (t.closest("#resetDrillsBtn")) {
       if (confirm("Reset all saved blunder drill progress for " + state.user + "?")) {
         saveDrillProgress({});
+        saveSessionStats({ solved: 0, missedBest: 0, repeatedBlunders: 0 });
+        renderMainOnly();
+      }
+      return;
+    }
+
+    // Refutation step buttons
+    const refStepBtn = t.closest("[data-ref-step]");
+    if (refStepBtn) {
+      const active = filteredDrills().find(d => d.id === state.activeDrillId);
+      if (active) {
+        state.drillPvView = buildRefutationPosition(active, parseInt(refStepBtn.dataset.refStep, 10) || 0);
         renderMainOnly();
       }
       return;
@@ -3866,6 +4794,7 @@ APP_JS = r"""
       const active = filteredDrills().find(d => d.id === state.activeDrillId);
       if (active) {
         if (state.drillPvView.stepIdx <= 0) state.drillPvView = null;
+        else if (state.drillPvView.kind === "refutation") state.drillPvView = buildRefutationPosition(active, state.drillPvView.stepIdx - 1);
         else state.drillPvView = buildPvPosition(active, state.drillPvView.lineIdx, state.drillPvView.stepIdx - 1);
         renderMainOnly();
       }
@@ -3874,12 +4803,20 @@ APP_JS = r"""
     if (t.closest("#pvNextBtn") && state.drillPvView) {
       const active = filteredDrills().find(d => d.id === state.activeDrillId);
       if (active) {
-        const line = (active.topLines || [])[state.drillPvView.lineIdx];
-        const pvMoves = line ? normalizePvMoves(line.pvSan, line.san || line.uci) : [];
-        const maxIdx = pvMoves.length ? pvMoves.length - 1 : 0;
-        if (state.drillPvView.stepIdx < maxIdx) {
-          state.drillPvView = buildPvPosition(active, state.drillPvView.lineIdx, state.drillPvView.stepIdx + 1);
-          renderMainOnly();
+        if (state.drillPvView.kind === "refutation") {
+          const seq = getRefutationSequence(active);
+          if (state.drillPvView.stepIdx < seq.length - 1) {
+            state.drillPvView = buildRefutationPosition(active, state.drillPvView.stepIdx + 1);
+            renderMainOnly();
+          }
+        } else {
+          const line = (active.topLines || [])[state.drillPvView.lineIdx];
+          const pvMoves = line ? normalizePvMoves(line.pvSan, line.san || line.uci) : [];
+          const maxIdx = pvMoves.length ? pvMoves.length - 1 : 0;
+          if (state.drillPvView.stepIdx < maxIdx) {
+            state.drillPvView = buildPvPosition(active, state.drillPvView.lineIdx, state.drillPvView.stepIdx + 1);
+            renderMainOnly();
+          }
         }
       }
       return;
@@ -4065,6 +5002,7 @@ def build_page(
         '<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f"<title>{html.escape(title)}</title>\n"
+        '<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 32 32\'%3E%3Crect width=\'32\' height=\'32\' rx=\'6\' fill=\'%23171a1f\'/%3E%3Ctext x=\'16\' y=\'23\' text-anchor=\'middle\' font-size=\'20\' fill=\'%235b9dff\'%3E%E2%99%9E%3C/text%3E%3C/svg%3E">\n'
         '<meta name="description" content="Full-career Stockfish 19 Lichess game analyzer, interactive blunder trainer, opening tree, clock/tilt psychology, and Road to GM planner.">\n'
         "<style>\n"
         f"{CSS.strip()}\n"
