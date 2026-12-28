@@ -1,7 +1,8 @@
 """Export the self-contained Lichess Learning interactive web application.
 
     python tools/lichess_learning_export.py --out out/lichess-learning/index.html \\
-        [--default-user marvijochess] [--data-base .] [--tourney-href /ai-chess/]
+        [--default-user marvijochess] [--data-base .] [--tourney-href /ai-chess/] \\
+        [--api-base ""]
 
 Generates a single zero-CDN, zero-external-dependency HTML file that loads
 <data-base>/<user>-analysis.json and <data-base>/<user>-games.json by default,
@@ -20,6 +21,7 @@ from pathlib import Path
 DEFAULT_USER = "marvijochess"
 DEFAULT_DATA_BASE = "."
 DEFAULT_TOURNEY_HREF = "/ai-chess/"
+DEFAULT_API_BASE = ""
 
 CSS = r"""
 :root {
@@ -111,6 +113,32 @@ button { cursor: pointer; }
   background: var(--bg);
 }
 .source-tag.live-api { color: var(--warn); border-color: rgba(245, 185, 66, 0.45); }
+.sync-chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.sync-chip[hidden] { display: none; }
+.db-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(52, 199, 123, 0.45);
+  background: rgba(52, 199, 123, 0.12);
+  color: var(--ok);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sync-msg { font-size: 11.5px; }
 .btn {
   display: inline-flex;
   align-items: center;
@@ -237,9 +265,9 @@ button { cursor: pointer; }
 .main-wrap {
   max-width: 1380px;
   margin: 0 auto;
-  padding: 16px;
+  padding: 12px 16px;
 }
-.stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
 .panel {
   background: var(--panel);
@@ -431,10 +459,10 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
 }
 .board-stage {
   display: grid;
-  grid-template-columns: 24px minmax(0, 480px);
+  grid-template-columns: 24px minmax(0, 444px);
   gap: 8px;
   align-items: stretch;
-  max-width: 512px;
+  max-width: 476px;
 }
 .eval-bar {
   position: relative;
@@ -511,13 +539,13 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 12px;
-  padding: 8px 10px;
+  gap: 4px 10px;
+  padding: 6px 10px;
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 6px;
-  margin-bottom: 10px;
-  font-size: 13px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
 }
 .feedback-box {
   padding: 10px 12px;
@@ -571,6 +599,328 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
 .drill-item:hover { background: var(--panel-2); }
 .drill-item.active { background: rgba(91, 157, 255, 0.14); }
 .status-mark { font-family: var(--mono); font-size: 12px; font-weight: 700; text-align: center; }
+
+/* ---- Next Elo Jump focus bar & Coach feedback ---- */
+.jump-bar {
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.jump-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+.jump-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  min-width: 0;
+}
+.jump-range {
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 13px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(91, 157, 255, 0.5);
+  background: rgba(91, 157, 255, 0.12);
+  color: var(--text);
+  white-space: nowrap;
+}
+.jump-stage-title {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+}
+.jump-kpis {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 7px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.jump-kpi {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  white-space: nowrap;
+}
+.jump-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-left: auto;
+  min-width: 0;
+}
+.jump-mastery {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.jump-meter {
+  width: 72px;
+  height: 7px;
+  border-radius: 3px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.jump-meter-fill {
+  height: 100%;
+  background: var(--ok);
+}
+.jump-session {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.focus-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding-bottom: 2px;
+}
+.focus-pill {
+  flex: none;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+.focus-pill:hover { color: var(--text); border-color: #464f60; }
+.focus-pill.active {
+  color: var(--text);
+  border-color: var(--accent);
+  background: rgba(91, 157, 255, 0.16);
+  font-weight: 600;
+}
+.focus-pill .pill-elo { color: var(--warn); font-family: var(--mono); font-weight: 600; margin-left: 3px; }
+.focus-pill .pill-cnt { color: var(--muted); font-family: var(--mono); margin-left: 4px; }
+
+/* ---- Current Elo vs Expected New Elo Projection Card ---- */
+.elo-proj-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 6px 12px;
+  align-items: center;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  min-width: 0;
+}
+.elo-proj-card.no-spark { grid-template-columns: auto minmax(0, 1fr); }
+.elo-kpis {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.elo-kpi-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding-right: 9px;
+  border-right: 1px solid var(--line);
+  min-width: 0;
+}
+.elo-kpi-box:last-child { border-right: 0; padding-right: 0; }
+.elo-kpi-lbl { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.elo-kpi-val {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.15;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.elo-gain-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(52, 199, 123, 0.5);
+  background: rgba(52, 199, 123, 0.14);
+  color: var(--ok);
+  white-space: nowrap;
+}
+.elo-gain-pill.flat {
+  border-color: var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+.elo-gauge-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.elo-dual-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.elo-bar-row {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr) 40px;
+  gap: 6px;
+  align-items: center;
+  font-size: 10.5px;
+  line-height: 1.2;
+}
+.elo-bar-track {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.elo-bar-fill {
+  height: 100%;
+  border-radius: 2px;
+  transition: width 180ms ease;
+}
+.elo-bar-fill.cur { background: #6b7688; }
+.elo-bar-fill.exp { background: var(--ok); }
+.elo-leak-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.elo-leak-pill {
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11px;
+  font-family: var(--mono);
+  white-space: nowrap;
+  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+.elo-leak-pill:hover { border-color: var(--accent); color: var(--text); }
+.elo-leak-pill.active {
+  border-color: var(--accent);
+  background: rgba(91, 157, 255, 0.16);
+  color: var(--text);
+  font-weight: 600;
+}
+.elo-leak-pill .lk-earn { color: var(--ok); font-weight: 700; }
+.elo-spark-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 152px;
+}
+.elo-spark-title { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+.elo-spark-svg { width: 168px; height: 42px; display: block; }
+.elo-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 10px 14px;
+}
+.elo-delta-callout {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(52, 199, 123, 0.45);
+  background: rgba(52, 199, 123, 0.12);
+  color: var(--ok);
+  font-size: 12px;
+  font-weight: 600;
+}
+.coach-card {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  margin-top: 10px;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.coach-card.ok { border-color: rgba(52, 199, 123, 0.6); background: rgba(52, 199, 123, 0.08); }
+.coach-card.bad { border-color: rgba(255, 93, 93, 0.65); background: rgba(255, 93, 93, 0.09); }
+.coach-card.warn { border-color: rgba(245, 185, 66, 0.6); background: rgba(245, 185, 66, 0.08); }
+.coach-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.coach-title { font-weight: 700; font-size: 14px; }
+.coach-row { line-height: 1.45; }
+.coach-lbl { font-weight: 700; color: var(--text); margin-right: 4px; }
+.coach-habit {
+  padding: 6px 9px;
+  border-left: 3px solid var(--accent);
+  background: var(--panel);
+  border-radius: 0 4px 4px 0;
+  font-size: 12.5px;
+}
+.coach-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.ref-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel);
+  font-size: 12.5px;
+}
+.leak-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+.leak-tag {
+  font-size: 10.5px;
+  font-family: var(--mono);
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--panel);
+  white-space: nowrap;
+}
 
 /* ---- Opening tree + mini board ---- */
 .tree-layout {
@@ -668,6 +1018,8 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   .trainer-layout { grid-template-columns: minmax(0, 1fr); }
   .grid-2 { grid-template-columns: minmax(0, 1fr); }
   .stage-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .elo-proj-card, .elo-proj-card.no-spark { grid-template-columns: minmax(0, 1fr); }
+  .elo-spark-wrap { align-items: flex-start; }
 }
 @media (max-width: 720px) {
   .topbar { padding: 8px 12px; }
@@ -682,6 +1034,13 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   .eval-bar { width: 18px; }
   .input.user-in { width: 135px; }
   .stage-tabs { grid-template-columns: minmax(0, 1fr); }
+  .jump-right { margin-left: 0; width: 100%; justify-content: space-between; }
+  .jump-session { white-space: normal; }
+  .jump-kpi { white-space: normal; }
+  .elo-kpis { gap: 6px 10px; }
+  .elo-kpi-box { border-right: 0; padding-right: 4px; }
+  .elo-bar-row { grid-template-columns: 62px minmax(0, 1fr) 38px; }
+  .elo-spark-svg { width: 100%; max-width: 220px; }
 }
 """
 
@@ -763,7 +1122,26 @@ APP_JS = r"""
   const CFG = window.LICHESS_LEARNING_CONFIG || {
     defaultUser: "marvijochess",
     dataBase: ".",
-    tourneyHref: "/ai-chess/"
+    tourneyHref: "/ai-chess/",
+    apiBase: ""
+  };
+  const API_BASE = String(CFG.apiBase || "").trim().replace(/\/+$/, "");
+  const AUTO_SYNC_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+
+  const TRAINABLE_LEAK_KEYS = [
+    "winning_throws",
+    "tactical_blindspots",
+    "time_trouble",
+    "endgame_leaks",
+    "opening_leaks"
+  ];
+
+  const LEAK_ELO_PILL_LABELS = {
+    winning_throws: "Winning",
+    tactical_blindspots: "Tactics",
+    time_trouble: "Time",
+    endgame_leaks: "Endgame",
+    opening_leaks: "Opening"
   };
 
   const SLICE_DEFS = [
@@ -778,14 +1156,32 @@ APP_JS = r"""
   ];
 
   const TAB_DEFS = [
+    { key: "trainer", label: "Next Elo Jump" },
     { key: "overview", label: "Overview & Elo Leaks" },
-    { key: "trainer", label: "Blunder Trainer" },
     { key: "openings", label: "Openings & Repertoire" },
     { key: "phases", label: "Phases, Tactics & Endgames" },
     { key: "clock", label: "Clock, Tilt & Psychology" },
     { key: "roadmap", label: "Road to GM" },
     { key: "games", label: "All Games" }
   ];
+
+  const FOCUS_DEFS = [
+    { key: "next_jump", label: "Next Jump Mix", leakKey: null },
+    { key: "winning_throws", label: "Winning Throws", leakKey: "winning_throws" },
+    { key: "tactical_blindspots", label: "Tactical Blindspots", leakKey: "tactical_blindspots" },
+    { key: "time_trouble", label: "Time Trouble", leakKey: "time_trouble" },
+    { key: "endgame_leaks", label: "Endgame Leaks", leakKey: "endgame_leaks" },
+    { key: "opening_leaks", label: "Opening Leaks", leakKey: "opening_leaks" },
+    { key: "all", label: "All Drills", leakKey: null }
+  ];
+
+  const LEAK_SHORT_LABELS = {
+    winning_throws: "Win Throw",
+    tactical_blindspots: "Tactic",
+    time_trouble: "Clock",
+    endgame_leaks: "Endgame",
+    opening_leaks: "Opening"
+  };
 
   const PAGE_SIZES = [10, 25, 50, 100];
   const FILES = "abcdefgh";
@@ -1163,7 +1559,480 @@ APP_JS = r"""
       return "Heavy Piece";
     }
 
-    return { sqToIdx, idxToSq, parseFen, toFen, legalMoves, applyRawMove, applyUci, applySan, moveToSan, classifyEndgame };
+    const PIECE_CP = { p: 100, n: 300, b: 320, r: 500, q: 900, k: 20000 };
+    const PIECE_NAMES = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" };
+
+    function pieceVal(p) {
+      return p ? (PIECE_CP[p.toLowerCase()] || 0) : 0;
+    }
+
+    function pieceName(p) {
+      return p ? (PIECE_NAMES[p.toLowerCase()] || "piece") : "piece";
+    }
+
+    function doesPieceAttackSq(board, fromSq, targetSq) {
+      const p = board[fromSq];
+      if (!p || fromSq === targetSq) return false;
+      const pt = p.toLowerCase();
+      const col = pieceColor(p);
+      const fr = fromSq >> 3, fc = fromSq & 7;
+      const tr = targetSq >> 3, tc = targetSq & 7;
+      const dr = tr - fr, dc = tc - fc;
+      if (pt === "p") {
+        const dir = col === "w" ? -1 : 1;
+        return dr === dir && Math.abs(dc) === 1;
+      }
+      if (pt === "n") {
+        const ar = Math.abs(dr), ac = Math.abs(dc);
+        return (ar === 2 && ac === 1) || (ar === 1 && ac === 2);
+      }
+      if (pt === "k") {
+        return Math.abs(dr) <= 1 && Math.abs(dc) <= 1;
+      }
+      const isDiag = Math.abs(dr) === Math.abs(dc);
+      const isOrth = dr === 0 || dc === 0;
+      if ((pt === "b" && !isDiag) || (pt === "r" && !isOrth) || (pt === "q" && !isDiag && !isOrth)) {
+        return false;
+      }
+      const sr = dr === 0 ? 0 : (dr > 0 ? 1 : -1);
+      const sc = dc === 0 ? 0 : (dc > 0 ? 1 : -1);
+      let r = fr + sr, c = fc + sc;
+      while (r !== tr || c !== tc) {
+        if (board[r * 8 + c]) return false;
+        r += sr; c += sc;
+      }
+      return true;
+    }
+
+    function staticExchangeGain(st, mv) {
+      if (!mv || !mv.capture) return 0;
+      const target = mv.to;
+      let capVal = mv.epCapture ? 100 : pieceVal(st.board[target]);
+      if (!capVal) return 0;
+      const mover = st.board[mv.from];
+      if (!mover) return 0;
+      let occVal = mv.promo ? (PIECE_CP[mv.promo] || 900) : pieceVal(mover);
+      if (mv.promo) capVal += occVal - 100;
+      let sim = applyRawMove(st, mv);
+      const gains = [capVal];
+      for (let ply = 0; ply < 10; ply++) {
+        const moves = legalMoves(sim).filter(m => m.to === target);
+        if (!moves.length) break;
+        moves.sort((a, b) => pieceVal(sim.board[a.from]) - pieceVal(sim.board[b.from]));
+        const best = moves[0];
+        const attVal = best.promo ? (PIECE_CP[best.promo] || 900) : pieceVal(sim.board[best.from]);
+        gains.push(occVal - gains[gains.length - 1]);
+        if (Math.max(-gains[gains.length - 2], gains[gains.length - 1]) < 0) break;
+        occVal = attVal;
+        sim = applyRawMove(sim, best);
+      }
+      for (let i = gains.length - 2; i >= 0; i--) {
+        gains[i] = -Math.max(-gains[i], gains[i + 1]);
+      }
+      return gains[0];
+    }
+
+    function detectForkTargets(stAfterOpp, oppMv, victimColor) {
+      const mover = stAfterOpp.board[oppMv.to];
+      if (!mover) return [];
+      const moverVal = pieceVal(mover);
+      const out = [];
+      for (let sq = 0; sq < 64; sq++) {
+        const p = stAfterOpp.board[sq];
+        if (!p || pieceColor(p) !== victimColor) continue;
+        if (!doesPieceAttackSq(stAfterOpp.board, oppMv.to, sq)) continue;
+        const pv = pieceVal(p);
+        const sqName = idxToSq(sq);
+        if (p.toLowerCase() === "k") {
+          out.push({ val: 20000, label: "king on " + sqName });
+        } else {
+          const defended = isSquareAttacked(stAfterOpp.board, sq, victimColor);
+          if (pv > moverVal || (!defended && pv >= 300)) {
+            out.push({ val: pv, label: pieceName(p) + " on " + sqName });
+          }
+        }
+      }
+      out.sort((a, b) => b.val - a.val);
+      return out.map(x => x.label);
+    }
+
+    function fallbackWhyMissed(drill) {
+      const clk = drill && drill.clockSec != null ? Number(drill.clockSec) : null;
+      const ev = drill && drill.evalBeforeCp != null ? Number(drill.evalBeforeCp) : 0;
+      let clkPart = "";
+      if (clk != null && isFinite(clk)) {
+        if (clk < 5) clkPart = "Only " + clk.toFixed(1) + "s left - panic time-scramble move without a blunder check.";
+        else if (clk < 15) clkPart = "Severe time pressure (" + clk.toFixed(1) + "s left) rushed your calculation.";
+        else if (clk < 30) clkPart = "Low clock (" + Math.round(clk) + "s left) cut your blunder scan short.";
+        else if (clk >= 60) {
+          const s = Math.round(clk), m = Math.floor(s / 60), r = s % 60;
+          clkPart = "You had plenty of time (" + m + "m " + (r < 10 ? "0" : "") + r + "s left) - this was a scan/complacency miss, not clock panic.";
+        } else {
+          clkPart = "With " + Math.round(clk) + "s on the clock, you still had time for a 3-second safety check.";
+        }
+      }
+      let posPart = "In a sharp balanced fight, you skipped the concrete tactical check.";
+      if (ev >= 300) posPart = "You were already winning and relaxed instead of finishing with forcing moves.";
+      else if (ev >= 100) posPart = "You had the edge and stopped scanning opponent threats.";
+      else if (ev <= -150) posPart = "Under defensive pressure, you missed the sharpest counter-resource.";
+      return clkPart ? (clkPart + " " + posPart) : posPart;
+    }
+
+    function fallbackHabitCue(drill) {
+      const th = String((drill && drill.theme) || "").toLowerCase();
+      if (th === "missed_mate") return "When ahead near the enemy king, calculate forcing checks to mate first.";
+      if (th === "allowed_mate") return "Before any move, verify opponent checks and your king's escape squares first.";
+      if (th === "hung_piece") return "Run a 3-second capture scan on your landing square and every loose piece before releasing a move.";
+      if (th === "endgame_throw") return "In the endgame, stop opponent counterplay first and verify checks one move deeper.";
+      if (th === "opening_trap") return "In sharp opening lines, check concrete captures and checks before automatic developing moves.";
+      return "Check all forcing checks, captures, and threats for both sides before settling on a quiet move.";
+    }
+
+    function extractRefutationPv(drill, stAfterPlayed) {
+      if (drill && Array.isArray(drill.refutationPvSan) && drill.refutationPvSan.length) {
+        return drill.refutationPvSan.slice();
+      }
+      const note = String((drill && drill.coachingNote) || "");
+      const m = /\ballowing\s+(.+)/.exec(note);
+      if (m && stAfterPlayed) {
+        let tail = m[1];
+        const cut = tail.indexOf(". Best was ");
+        if (cut >= 0) tail = tail.slice(0, cut);
+        tail = tail.replace(/\.+$/, "").trim();
+        const toks = tail.split(/\s+/).filter(t => t && !/^\d+\.+$/.test(t)).map(t => t.replace(/^\d+\.+/, ""));
+        const out = [];
+        let cur = stAfterPlayed;
+        for (let i = 0; i < Math.min(toks.length, 6); i++) {
+          const ap = applySan(cur, toks[i]);
+          if (!ap) break;
+          out.push(moveToSan(cur, ap.move));
+          cur = ap.state;
+        }
+        if (out.length) return out;
+      }
+      return [];
+    }
+
+    function diagnoseUserMove(stBefore, mv, drill) {
+      const san = moveToSan(stBefore, mv);
+      const uci = String(mv.uci || "").toLowerCase();
+      const topLines = (drill && Array.isArray(drill.topLines)) ? drill.topLines : [];
+      const bestLine = topLines[0] || null;
+      const bestUci = String((drill && drill.bestUci) || (bestLine && bestLine.uci) || "").toLowerCase();
+      const bestSan = (drill && drill.bestSan) || (bestLine && bestLine.san) || bestUci;
+      const playedUci = String((drill && drill.playedUci) || "").toLowerCase();
+      const playedSan = (drill && drill.playedSan) || playedUci;
+      const userColor = stBefore.turn;
+      const oppColor = userColor === "w" ? "b" : "w";
+      const oppSide = oppColor === "w" ? "White" : "Black";
+      const stAfter = applyRawMove(stBefore, mv);
+
+      const whyYouMissed = (drill && drill.whyYouMissed) || fallbackWhyMissed(drill);
+      const habitCue = (drill && drill.habitCue) || fallbackHabitCue(drill);
+      const whyBestWins = (drill && drill.whyBestWins) || (bestSan + " is Stockfish 19's top continuation.");
+
+      const playedApplied = playedUci ? applyUci(stBefore, playedUci) : null;
+      const refPvSan = extractRefutationPv(drill, playedApplied ? playedApplied.state : null);
+      let refFirstUci = String((drill && drill.refutationFirstUci) || "").toLowerCase();
+      if (!refFirstUci && refPvSan.length && playedApplied) {
+        const refAp = applySan(playedApplied.state, refPvSan[0]);
+        if (refAp) refFirstUci = refAp.move.uci.toLowerCase();
+      }
+      const whyBlunderFails = (drill && drill.whyBlunderFails) ||
+        (playedSan + " drops " + Math.round(Number((drill && drill.cpLoss) || 0)) + " cp" +
+          (refPvSan.length ? " and allows " + refPvSan.slice(0, 4).join(" ") : "") + ".");
+
+      // 1. Exact best move
+      if (uci === bestUci) {
+        return {
+          verdict: "gm",
+          cls: "ok",
+          uci,
+          san,
+          title: "GM Move! " + san,
+          whyBestWins,
+          whyBlunderFails,
+          whyYouMissed,
+          habitCue,
+          refutationPvSan: refPvSan,
+          refutationFirstUci: refFirstUci,
+          arrowUci: bestUci,
+          arrowColor: "#34c77b"
+        };
+      }
+
+      // 2. Strong alternative (within 40 cp of best, or within 1 move of fastest forced mate)
+      const bestCp = bestLine && bestLine.cp != null ? Number(bestLine.cp) : (drill && drill.evalBeforeCp != null ? Number(drill.evalBeforeCp) : null);
+      const bestMate = bestLine && bestLine.mate != null ? Number(bestLine.mate) : null;
+      const matchTop = topLines.find(tl => String(tl.uci || "").toLowerCase() === uci);
+      if (matchTop) {
+        const mMateTop = matchTop.mate != null ? Number(matchTop.mate) : null;
+        const mCpTop = matchTop.cp != null ? Number(matchTop.cp) : null;
+        if (bestMate != null && bestMate > 0) {
+          if (mMateTop != null && mMateTop > 0 && mMateTop <= bestMate + 1) {
+            return {
+              verdict: "strong",
+              cls: "ok",
+              uci,
+              san,
+              title: "Strong Move! " + san,
+              detail: mMateTop === bestMate
+                ? (san + " also forces checkmate in " + mMateTop + " alongside " + bestSan + ".")
+                : (san + " forces checkmate in " + mMateTop + " (+M" + mMateTop + " vs +M" + bestMate + " with " + bestSan + ")."),
+              whyBestWins,
+              whyBlunderFails,
+              whyYouMissed,
+              habitCue,
+              refutationPvSan: refPvSan,
+              refutationFirstUci: refFirstUci,
+              arrowUci: bestUci,
+              arrowColor: "#34c77b"
+            };
+          }
+        } else if (bestCp != null && mCpTop != null && !(mMateTop != null && mMateTop < 0)) {
+          if (Math.abs(bestCp - mCpTop) <= 40) {
+            return {
+              verdict: "strong",
+              cls: "ok",
+              uci,
+              san,
+              title: "Strong Move! " + san,
+              detail: san + " stays within 40 cp of Stockfish 19's #1 choice (" + bestSan + ").",
+              whyBestWins,
+              whyBlunderFails,
+              whyYouMissed,
+              habitCue,
+              refutationPvSan: refPvSan,
+              refutationFirstUci: refFirstUci,
+              arrowUci: bestUci,
+              arrowColor: "#34c77b"
+            };
+          }
+        }
+      }
+
+      // 3. Repeated game blunder
+      if (uci === playedUci) {
+        return {
+          verdict: "blunder",
+          cls: "bad",
+          uci,
+          san,
+          title: "Repeated Your Game Blunder: " + playedSan,
+          whyMoveFails: whyBlunderFails,
+          whyBestWins,
+          whyYouMissed,
+          habitCue,
+          refutationPvSan: refPvSan,
+          refutationFirstUci: refFirstUci,
+          arrowUci: refFirstUci,
+          arrowColor: "#ff5d5d"
+        };
+      }
+
+      // 4. Other suboptimal move: check MultiPV match first
+      if (matchTop) {
+        const mvPv = Array.isArray(matchTop.pvSan) ? matchTop.pvSan : [];
+        let oppReplySan = mvPv.length >= 2 ? mvPv[1] : "";
+        let oppReplyUci = "";
+        if (oppReplySan) {
+          const oppAp = applySan(stAfter, oppReplySan);
+          if (oppAp) {
+            oppReplySan = moveToSan(stAfter, oppAp.move);
+            oppReplyUci = oppAp.move.uci.toLowerCase();
+          }
+        }
+        const bLabel = bestMate != null && bestMate !== 0 ? ((bestMate > 0 ? "+M" : "-M") + Math.abs(bestMate)) : (bestCp != null ? ((bestCp > 0 ? "+" : "") + (bestCp / 100).toFixed(2)) : "");
+        const mMate = matchTop.mate != null ? Number(matchTop.mate) : null;
+        const mCp = matchTop.cp != null ? Number(matchTop.cp) : null;
+        const mLabel = mMate != null && mMate !== 0 ? ((mMate > 0 ? "+M" : "-M") + Math.abs(mMate)) : (mCp != null ? ((mCp > 0 ? "+" : "") + (mCp / 100).toFixed(2)) : "");
+        const cpDrop = (bestCp != null && mCp != null) ? Math.max(0, Math.round(bestCp - mCp)) : 0;
+        const walksIntoMate = mMate != null && mMate < 0;
+        const isSlowerMate = bestMate != null && bestMate > 0 && mMate != null && mMate > bestMate;
+        let lossTxt = "";
+        if (bestMate != null && bestMate > 0 && walksIntoMate) {
+          lossTxt = "gives up a forced mate in " + bestMate + " and walks into forced mate in " + Math.abs(mMate) + " (" + bLabel + " -> " + mLabel + ")";
+        } else if (mCp == null && walksIntoMate) {
+          lossTxt = "walks into forced mate in " + Math.abs(mMate) + (bLabel ? " (" + bLabel + " -> " + mLabel + ")" : "");
+        } else if (walksIntoMate) {
+          lossTxt = "walks into forced mate in " + Math.abs(mMate) + (bLabel ? " (" + bLabel + " -> " + mLabel + ")" : "");
+        } else if (isSlowerMate) {
+          lossTxt = "is a slower mate (+M" + mMate + " vs +M" + bestMate + ")";
+        } else if (bestMate != null && bestMate > 0 && !(mMate != null && mMate > 0)) {
+          lossTxt = "gives up a forced mate in " + bestMate + " (" + bLabel + " -> " + mLabel + ")";
+        } else {
+          lossTxt = "loses " + cpDrop + " cp (" + bLabel + " -> " + mLabel + ")";
+        }
+        const replyPart = oppReplySan ? (" and allows " + oppReplySan + " (line: " + mvPv.slice(0, 5).join(" ") + ").") : ".";
+        return {
+          verdict: "suboptimal",
+          cls: (walksIntoMate || cpDrop >= 300 || (bestMate != null && bestMate > 0 && !isSlowerMate)) ? "bad" : "warn",
+          uci,
+          san,
+          title: isSlowerMate ? ("Slower mate (+M" + mMate + " vs +M" + bestMate + "): " + san) : ("Why " + san + " Missed the Best Move"),
+          whyMoveFails: san + " " + lossTxt + replyPart,
+          whyBestWins,
+          whyYouMissed,
+          habitCue,
+          refutationPvSan: refPvSan,
+          refutationFirstUci: refFirstUci,
+          arrowUci: oppReplyUci,
+          arrowColor: "#ff5d5d"
+        };
+      }
+
+      // 5. Not in topLines: live 2-ply tactical refutation scan on stAfter
+      const oppMoves = legalMoves(stAfter);
+      let mateMove = null;
+      let bestCap = null;
+      let bestCapGain = 0;
+      let bestFork = null;
+      let bestForkTargets = [];
+
+      for (let i = 0; i < oppMoves.length; i++) {
+        const omv = oppMoves[i];
+        const afterOpp = applyRawMove(stAfter, omv);
+        const myK = kingSq(afterOpp.board, userColor);
+        const givesChk = myK >= 0 && isSquareAttacked(afterOpp.board, myK, oppColor);
+        if (givesChk && legalMoves(afterOpp).length === 0) {
+          mateMove = omv;
+          break;
+        }
+        if (omv.capture) {
+          const gain = staticExchangeGain(stAfter, omv);
+          const bonus = (omv.to === mv.to ? 15 : 0);
+          if (gain >= 100 && (gain + bonus) > bestCapGain) {
+            bestCapGain = gain + bonus;
+            bestCap = { mv: omv, gain };
+          }
+        }
+        if (!bestFork) {
+          const ft = detectForkTargets(afterOpp, omv, userColor);
+          if (ft.length >= 2 && (givesChk || !isSquareAttacked(afterOpp.board, omv.to, userColor))) {
+            bestFork = omv;
+            bestForkTargets = ft;
+          }
+        }
+      }
+
+      if (mateMove) {
+        const mSan = moveToSan(stAfter, mateMove);
+        return {
+          verdict: "suboptimal",
+          cls: "bad",
+          uci,
+          san,
+          title: "Why " + san + " Missed the Best Move",
+          whyMoveFails: san + " walks straight into checkmate in 1 via " + mSan + ".",
+          whyBestWins,
+          whyYouMissed,
+          habitCue,
+          refutationPvSan: refPvSan,
+          refutationFirstUci: refFirstUci,
+          arrowUci: mateMove.uci.toLowerCase(),
+          arrowColor: "#ff5d5d"
+        };
+      }
+
+      if (bestCap && bestCap.gain >= 100) {
+        const cmv = bestCap.mv;
+        const cSan = moveToSan(stAfter, cmv);
+        const movedName = pieceName(stBefore.board[mv.from]);
+        const landedName = mv.promo ? ("promoted " + pieceName(mv.promo)) : movedName;
+        const vSq = idxToSq(cmv.to);
+        const vName = cmv.epCapture ? "pawn" : pieceName(stAfter.board[cmv.to]);
+        const pawnsTxt = (bestCap.gain / 100).toFixed(1).replace(/\.0$/, "");
+        const pawnsUnit = pawnsTxt === "1" ? "pawn" : "pawns";
+        let reason = "";
+        if (cmv.to === mv.to) {
+          reason = san + " puts your " + landedName + " on " + vSq + " where " + oppSide + " captures " + cSan + " (winning ~" + pawnsTxt + " " + pawnsUnit + " of material).";
+        } else if (doesPieceAttackSq(stBefore.board, mv.from, cmv.to)) {
+          reason = san + " moves your " + movedName + " away from defending your " + vName + " on " + vSq + ", allowing " + oppSide + " to play " + cSan + " (winning ~" + pawnsTxt + " " + pawnsUnit + ").";
+        } else if (isSquareAttacked(stBefore.board, cmv.to, oppColor)) {
+          reason = san + " leaves your " + vName + " on " + vSq + " hanging to " + cSan + " (losing ~" + pawnsTxt + " " + pawnsUnit + ").";
+        } else {
+          reason = san + " opens the line against your " + vName + " on " + vSq + ", letting " + oppSide + " capture " + cSan + " (winning ~" + pawnsTxt + " " + pawnsUnit + ").";
+        }
+        return {
+          verdict: "suboptimal",
+          cls: bestCap.gain >= 250 ? "bad" : "warn",
+          uci,
+          san,
+          title: "Why " + san + " Missed the Best Move",
+          whyMoveFails: reason,
+          whyBestWins,
+          whyYouMissed,
+          habitCue,
+          refutationPvSan: refPvSan,
+          refutationFirstUci: refFirstUci,
+          arrowUci: cmv.uci.toLowerCase(),
+          arrowColor: "#ff5d5d"
+        };
+      }
+
+      if (bestFork) {
+        const fSan = moveToSan(stAfter, bestFork);
+        return {
+          verdict: "suboptimal",
+          cls: "bad",
+          uci,
+          san,
+          title: "Why " + san + " Missed the Best Move",
+          whyMoveFails: san + " allows " + oppSide + " to play " + fSan + ", forking your " + bestForkTargets.slice(0, 2).join(" and ") + ".",
+          whyBestWins,
+          whyYouMissed,
+          habitCue,
+          refutationPvSan: refPvSan,
+          refutationFirstUci: refFirstUci,
+          arrowUci: bestFork.uci.toLowerCase(),
+          arrowColor: "#ff5d5d"
+        };
+      }
+
+      // 6. Concrete positional / tactical gap fallback
+      const bestAp = bestUci ? applyUci(stBefore, bestUci) : null;
+      const bestGivesChk = bestSan.includes("+") || bestSan.includes("#");
+      const bestIsCap = !!(bestAp && bestAp.move.capture);
+      const isQuiet = !mv.capture && !san.includes("+") && !san.includes("#");
+      const th = String((drill && drill.theme) || "").toLowerCase();
+      const ph = String((drill && drill.phase) || "").toLowerCase();
+      const evB = Number((drill && drill.evalBeforeCp) || 0);
+      let gapMsg = "";
+      if ((bestMate != null && bestMate > 0) || th === "missed_mate") {
+        gapMsg = san + " is too slow - it misses a forced checkmate sequence and gives " + oppSide + " a lifeline.";
+      } else if (th === "allowed_mate") {
+        gapMsg = san + " fails to neutralize " + oppSide + "'s mating threat against your king - scan forcing checks and king defense first.";
+      } else if (isQuiet && (bestGivesChk || bestIsCap)) {
+        gapMsg = san + " is a quiet move that hands " + oppSide + " a free tempo when a sharper forcing check or capture is on the board.";
+      } else if (ph === "endgame" || th === "endgame_throw") {
+        gapMsg = san + " allows " + oppSide + " unnecessary endgame counterplay instead of locking down the winning conversion.";
+      } else if (evB >= 200) {
+        gapMsg = san + " lets your winning advantage slip and gives " + oppSide + " room to fight back.";
+      } else {
+        gapMsg = san + " misses the sharpest concrete resource in this position and gives " + oppSide + " breathing room.";
+      }
+
+      return {
+        verdict: "suboptimal",
+        cls: "warn",
+        uci,
+        san,
+        title: "Why " + san + " Missed the Best Move",
+        whyMoveFails: gapMsg,
+        whyBestWins,
+        whyYouMissed,
+        habitCue,
+        refutationPvSan: refPvSan,
+        refutationFirstUci: refFirstUci,
+        arrowUci: "",
+        arrowColor: ""
+      };
+    }
+
+    return {
+      sqToIdx, idxToSq, parseFen, toFen, legalMoves, applyRawMove, applyUci, applySan,
+      moveToSan, classifyEndgame, isSquareAttacked, staticExchangeGain, diagnoseUserMove
+    };
   })();
 
   window.__ChessCore = ChessCore;
@@ -1227,6 +2096,174 @@ APP_JS = r"""
       " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
   }
 
+  function parseTimeMs(val) {
+    if (val == null || val === "") return 0;
+    if (typeof val === "number") return isFinite(val) ? (val > 1e12 ? val : val * 1000) : 0;
+    const ms = Date.parse(String(val));
+    return isFinite(ms) ? ms : 0;
+  }
+
+  function fmtRelativeTime(ts) {
+    const ms = parseTimeMs(ts);
+    if (!ms) return "never";
+    const diffSec = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (diffSec < 60) return "just now";
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return diffMin + "m ago";
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return diffHr + "h ago";
+    return Math.floor(diffHr / 24) + "d ago";
+  }
+
+  function resolvePlayedMate(drill) {
+    if (!drill) return null;
+    if (drill.mateAfter != null && Number(drill.mateAfter) !== 0) return Number(drill.mateAfter);
+    const note = String(drill.coachingNote || "");
+    const m = /->\s*([+-])M(\d+)/.exec(note);
+    if (m) {
+      const n = parseInt(m[2], 10);
+      if (isFinite(n) && n > 0) return m[1] === "-" ? -n : n;
+    }
+    return null;
+  }
+
+  function computeExpectedElo(analysis, drillProgress, liveProfile) {
+    const roadmap = (analysis && analysis.gmRoadmap) || {};
+    const stage0 = Array.isArray(roadmap.stages) && roadmap.stages.length ? roadmap.stages[0] : null;
+    const profBlitz = analysis && analysis.profile && analysis.profile.perfs && analysis.profile.perfs.blitz
+      ? Number(analysis.profile.perfs.blitz.rating) : 0;
+    const liveBlitz = liveProfile && Number(liveProfile.blitzRating) > 0 ? Number(liveProfile.blitzRating) : 0;
+    const stageFrom = stage0 && Number(stage0.fromRating) > 0 ? Number(stage0.fromRating) : 0;
+    const currentElo = Math.round(liveBlitz || profBlitz || stageFrom || 1500);
+    const stageTo = stage0 && Number(stage0.toRating) > 0 ? Number(stage0.toRating) : (currentElo + 200);
+    const targetElo = Math.max(currentElo, Math.round(stageTo));
+
+    const allDrills = (analysis && Array.isArray(analysis.drills)) ? analysis.drills : [];
+    const allLeaks = (analysis && analysis.slices && analysis.slices.all && Array.isArray(analysis.slices.all.eloLeaks))
+      ? analysis.slices.all.eloLeaks : [];
+    const leakByKey = {};
+    allLeaks.forEach(lk => { if (lk && lk.key) leakByKey[lk.key] = lk; });
+
+    const prog = drillProgress || {};
+    const buckets = TRAINABLE_LEAK_KEYS.map(k => {
+      const lk = leakByKey[k] || {};
+      const cost = Math.max(0, Number(lk.estimatedEloCost) || 0);
+      const bucketDrills = allDrills.filter(d => drillJumpLeaks(d).includes(k));
+      let weightedSum = 0;
+      let solvedInBucket = 0;
+      let masteredInBucket = 0;
+      for (let i = 0; i < bucketDrills.length; i++) {
+        const p = prog[bucketDrills[i].id];
+        if (p && p.status === "solved") {
+          solvedInBucket += 1;
+          const stNum = Number(p.streak) || 0;
+          if (stNum >= 2) {
+            weightedSum += 1.0;
+            masteredInBucket += 1;
+          } else {
+            weightedSum += 0.75;
+          }
+        }
+      }
+      const earnedRaw = bucketDrills.length ? (cost * (weightedSum / bucketDrills.length)) : 0;
+      return {
+        key: k,
+        label: LEAK_ELO_PILL_LABELS[k] || lk.label || k,
+        fullLabel: lk.label || LEAK_ELO_PILL_LABELS[k] || k,
+        cost,
+        earnedRaw,
+        earned: earnedRaw,
+        maxScaled: cost,
+        drillsTotal: bucketDrills.length,
+        solvedCount: solvedInBucket,
+        masteredCount: masteredInBucket,
+        masteryPct: bucketDrills.length ? Math.round((weightedSum / bucketDrills.length) * 100) : 0
+      };
+    });
+
+    const totalPool = buckets.reduce((acc, b) => acc + b.cost, 0);
+    const rawGain = buckets.reduce((acc, b) => acc + b.earnedRaw, 0);
+    const maxGain = Math.max(0, targetElo - currentElo);
+    const scale = (totalPool > maxGain && totalPool > 0) ? (maxGain / totalPool) : 1;
+    buckets.forEach(b => {
+      b.earned = b.earnedRaw * scale;
+      b.maxScaled = b.cost * scale;
+    });
+
+    const gainedExact = Math.max(0, Math.min(maxGain, rawGain * scale));
+    const gainedElo = Math.round(gainedExact);
+    const expectedExact = currentElo + gainedExact;
+    const expectedElo = Math.round(expectedExact);
+    const progressPct = maxGain > 0 ? Math.max(0, Math.min(100, (gainedExact / maxGain) * 100)) : 0;
+
+    let solvedCount = 0;
+    for (let i = 0; i < allDrills.length; i++) {
+      const p = prog[allDrills[i].id];
+      if (p && p.status === "solved") solvedCount += 1;
+    }
+
+    return {
+      currentElo,
+      targetElo,
+      maxGain,
+      totalPool,
+      rawGain,
+      gainedExact,
+      gainedElo,
+      expectedExact,
+      expectedElo,
+      progressPct,
+      solvedCount,
+      totalDrills: allDrills.length,
+      buckets
+    };
+  }
+
+  window.__computeExpectedElo = computeExpectedElo;
+
+  function renderExpectedEloSparkline(snapshots, currentElo, targetElo) {
+    if (!Array.isArray(snapshots) || snapshots.length < 2) return "";
+    const pts = snapshots.slice(-30);
+    const W = 168, H = 42, padL = 4, padR = 4, padT = 5, padB = 5;
+    const vals = pts.map(s => Number(s.expectedExact != null ? s.expectedExact : s.expectedElo) || currentElo);
+    const baseVals = pts.map(s => Number(s.currentElo) || currentElo);
+    let minV = Math.min(currentElo, ...vals, ...baseVals);
+    let maxV = Math.max(currentElo + 5, ...vals, ...baseVals);
+    if (maxV - minV < 10) maxV = minV + 10;
+    const span = maxV - minV;
+    const xOf = i => padL + (i / Math.max(1, pts.length - 1)) * (W - padL - padR);
+    const yOf = v => padT + (1 - (v - minV) / span) * (H - padT - padB);
+
+    const baseY = yOf(currentElo);
+    const linePts = vals.map((v, i) => xOf(i).toFixed(1) + "," + yOf(v).toFixed(1)).join(" ");
+    const lastX = xOf(vals.length - 1);
+    const lastY = yOf(vals[vals.length - 1]);
+    return '<div class="elo-spark-wrap" title="Training Elo trajectory (dashed: current Lichess Elo, green: expected new Elo)">' +
+      '<span class="elo-spark-title">Training Elo Trajectory (' + pts.length + " pts)</span>" +
+      '<svg class="elo-spark-svg" id="eloSparklineSvg" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Training Elo trajectory sparkline">' +
+        '<line x1="' + padL + '" y1="' + baseY.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + baseY.toFixed(1) + '" stroke="#6b7688" stroke-width="1.2" stroke-dasharray="3,2"/>' +
+        '<polyline fill="none" stroke="#34c77b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="' + linePts + '"/>' +
+        '<circle cx="' + lastX.toFixed(1) + '" cy="' + lastY.toFixed(1) + '" r="3" fill="#34c77b" stroke="#0e1013" stroke-width="1"/>' +
+      "</svg></div>";
+  }
+
+  function renderExpectedEloSummaryStrip(proj) {
+    if (!proj) return "";
+    const gainTxt = proj.gainedExact >= 0.05 ? ("+" + fmtNum(proj.gainedExact, 1) + " Elo") : "+0 Elo";
+    return '<section class="panel elo-summary-strip">' +
+      '<div class="elo-kpis">' +
+        '<div class="elo-kpi-box"><span class="elo-kpi-lbl">Current Lichess Elo</span><span class="elo-kpi-val">' + fmtInt(proj.currentElo) + "</span></div>" +
+        '<div class="elo-kpi-box"><span class="elo-kpi-lbl">Expected New Elo (training)</span><span class="elo-kpi-val ok">' + fmtInt(proj.expectedElo) +
+          ' <span class="elo-gain-pill' + (proj.gainedExact < 0.05 ? " flat" : "") + '">' + esc(gainTxt) + "</span></span></div>" +
+        '<div class="elo-kpi-box"><span class="elo-kpi-lbl">Next Jump Target</span><span class="elo-kpi-val">' + fmtInt(proj.targetElo) + "</span></div>" +
+      "</div>" +
+      '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
+        '<span class="muted mono" style="font-size:12px;">' + fmtInt(proj.solvedCount) + "/" + fmtInt(proj.totalDrills) + " drills solved (" + fmtPct(proj.progressPct, 0) + " of jump)</span>" +
+        '<button type="button" class="btn sm primary" data-jump-tab="trainer">Train Next Elo Jump -></button>' +
+      "</div>" +
+    "</section>";
+  }
+
   function cpToWinPct(cp) {
     const c = Math.max(-1200, Math.min(1200, Number(cp) || 0));
     return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * c)) - 1);
@@ -1262,8 +2299,10 @@ APP_JS = r"""
   // =========================================================================
   function parseQuery() {
     const q = new URLSearchParams(location.search);
-    const tab = TAB_DEFS.some(t => t.key === q.get("tab")) ? q.get("tab") : "overview";
+    const tab = TAB_DEFS.some(t => t.key === q.get("tab")) ? q.get("tab") : "trainer";
     const slice = SLICE_DEFS.some(s => s.key === q.get("slice")) ? q.get("slice") : "all";
+    const focusRaw = q.get("focus") || "next_jump";
+    const focus = FOCUS_DEFS.some(f => f.key === focusRaw) ? focusRaw : "next_jump";
     const psRaw = parseInt(q.get("pageSize") || q.get("size") || "10", 10);
     const pageSize = PAGE_SIZES.includes(psRaw) ? psRaw : 10;
     const page = Math.max(1, parseInt(q.get("page") || "1", 10) || 1);
@@ -1272,6 +2311,7 @@ APP_JS = r"""
       liveMode: q.get("mode") === "live",
       tab,
       slice,
+      focus,
       page,
       pageSize,
       theme: q.get("theme") || "all",
@@ -1294,7 +2334,8 @@ APP_JS = r"""
     slice: initQ.slice,
     tab: initQ.tab,
     ratingSeries: { Blitz: true, Bullet: true, Rapid: true },
-    // Blunder trainer
+    // Next Elo Jump trainer
+    drillFocus: initQ.focus,
     drillFilters: { theme: initQ.theme, color: "both", phase: "all", status: "all" },
     drillPage: initQ.tab === "trainer" ? initQ.page : 1,
     drillPageSize: initQ.tab === "trainer" ? initQ.pageSize : 10,
@@ -1302,10 +2343,11 @@ APP_JS = r"""
     drillFlipped: false,
     drillSelectedSq: -1,
     drillPendingPromo: null,
-    drillAttempt: null, // { uci, san, verdict: 'gm'|'strong'|'blunder'|'suboptimal', message }
+    drillAttempt: null,
+    drillMissCount: 0,
     drillRevealed: false,
     drillHint: false,
-    drillPvView: null, // { lineIdx, stepIdx, fen, lastFrom, lastTo }
+    drillPvView: null, // { kind: 'pv'|'refutation', lineIdx, stepIdx, fen, lastFrom, lastTo }
     // Openings
     openSide: initQ.openSide,
     openSearch: "",
@@ -1318,7 +2360,15 @@ APP_JS = r"""
     // All games
     gameFilters: { search: "", res: "all", perf: "all", color: "all", term: "all", sort: "newest" },
     gamesPage: initQ.tab === "games" ? initQ.page : 1,
-    gamesPageSize: initQ.tab === "games" ? initQ.pageSize : 10
+    gamesPageSize: initQ.tab === "games" ? initQ.pageSize : 10,
+    // Backend DB & polite periodic Lichess sync
+    liveProfile: null,
+    dbSynced: false,
+    syncInFlight: false,
+    syncStatusMsg: "",
+    syncStatusTone: "",
+    lastSyncedAt: null,
+    syncCooldownUntilMs: 0
   };
 
   let activeAbort = null;
@@ -1329,11 +2379,12 @@ APP_JS = r"""
       q.set("user", state.user);
     }
     if (state.mode === "live") q.set("mode", "live");
-    if (state.tab !== "overview") q.set("tab", state.tab);
+    if (state.tab !== "trainer") q.set("tab", state.tab);
     if (state.slice !== "all") q.set("slice", state.slice);
     let page = 1, pageSize = 10;
     if (state.tab === "trainer") {
       page = state.drillPage; pageSize = state.drillPageSize;
+      if (state.drillFocus !== "next_jump") q.set("focus", state.drillFocus);
       if (state.drillFilters.theme !== "all") q.set("theme", state.drillFilters.theme);
     } else if (state.tab === "openings") {
       page = state.openPage; pageSize = state.openPageSize;
@@ -1351,11 +2402,106 @@ APP_JS = r"""
   function drillStoreKey() {
     return "lichessLearningDrills:" + (state.user || "default").toLowerCase();
   }
+  function sessionStoreKey() {
+    return "lichessLearningSession:" + (state.user || "default").toLowerCase();
+  }
   function habitStoreKey() {
     return "lichessLearningHabits:" + (state.user || "default").toLowerCase();
   }
+  function snapshotStoreKey() {
+    return "lichessLearningEloSnapshots:" + (state.user || "default").toLowerCase();
+  }
+  function syncMetaStoreKey() {
+    return "lichessLearningSyncMeta:" + (state.user || "default").toLowerCase();
+  }
   function getDrillProgress() { return readStorage(drillStoreKey(), {}); }
   function saveDrillProgress(map) { writeStorage(drillStoreKey(), map); }
+  function getEloSnapshots() {
+    const raw = readStorage(snapshotStoreKey(), []);
+    return Array.isArray(raw) ? raw : [];
+  }
+  function saveEloSnapshots(arr) {
+    const clean = Array.isArray(arr) ? arr.slice(-120) : [];
+    writeStorage(snapshotStoreKey(), clean);
+  }
+  function recordEloSnapshot(proj, force) {
+    if (!proj) return;
+    const list = getEloSnapshots();
+    const now = Date.now();
+    const expExact = Math.round(proj.expectedExact * 10) / 10;
+    const gainExact = Math.round(proj.gainedExact * 10) / 10;
+    const last = list.length ? list[list.length - 1] : null;
+    if (!force && last &&
+        Number(last.expectedExact) === expExact &&
+        Number(last.currentElo) === proj.currentElo &&
+        Number(last.solvedCount) === proj.solvedCount &&
+        (now - parseTimeMs(last.ts)) < 5 * 60 * 1000) {
+      return;
+    }
+    list.push({
+      ts: now,
+      currentElo: proj.currentElo,
+      expectedElo: proj.expectedElo,
+      expectedExact: expExact,
+      eloGain: gainExact,
+      solvedCount: proj.solvedCount
+    });
+    saveEloSnapshots(list);
+  }
+  function mergeEloSnapshots(localArr, remoteArr) {
+    const all = [].concat(Array.isArray(localArr) ? localArr : [], Array.isArray(remoteArr) ? remoteArr : []);
+    const seen = new Map();
+    for (let i = 0; i < all.length; i++) {
+      const s = all[i];
+      if (!s) continue;
+      const tsMs = parseTimeMs(s.ts || s.createdAt || s.recordedAt);
+      if (!tsMs) continue;
+      const key = Math.floor(tsMs / 1000) + ":" + Math.round(Number(s.expectedElo) || 0) + ":" + (Number(s.solvedCount) || 0);
+      if (!seen.has(key)) {
+        seen.set(key, {
+          ts: tsMs,
+          currentElo: Number(s.currentElo) || 0,
+          expectedElo: Number(s.expectedElo) || 0,
+          expectedExact: s.expectedExact != null ? Number(s.expectedExact) : (Number(s.expectedElo) || 0),
+          eloGain: s.eloGain != null ? Number(s.eloGain) : 0,
+          solvedCount: Number(s.solvedCount) || 0
+        });
+      }
+    }
+    return Array.from(seen.values()).sort((a, b) => a.ts - b.ts).slice(-120);
+  }
+  function getSyncMeta() { return readStorage(syncMetaStoreKey(), {}); }
+  function saveSyncMeta(meta) { writeStorage(syncMetaStoreKey(), meta || {}); }
+  function hydrateLocalSyncMeta() {
+    const m = getSyncMeta();
+    state.liveProfile = m && m.liveProfile ? m.liveProfile : null;
+    state.lastSyncedAt = (m && m.lastSyncedAt) || null;
+    state.syncCooldownUntilMs = (m && Number(m.cooldownUntilMs)) || 0;
+  }
+  function seedInitialEloSnapshot() {
+    if (!state.analysis) return;
+    const list = getEloSnapshots();
+    if (!list.length) {
+      const proj = computeExpectedElo(state.analysis, getDrillProgress(), state.liveProfile);
+      recordEloSnapshot(proj, true);
+    }
+  }
+  function getSessionStats() {
+    const raw = readStorage(sessionStoreKey(), null);
+    return {
+      solved: raw && isFinite(raw.solved) ? Number(raw.solved) : 0,
+      missedBest: raw && isFinite(raw.missedBest) ? Number(raw.missedBest) : 0,
+      repeatedBlunders: raw && isFinite(raw.repeatedBlunders) ? Number(raw.repeatedBlunders) : 0
+    };
+  }
+  function saveSessionStats(s) { writeStorage(sessionStoreKey(), s); }
+  function recordSessionEvent(verdict) {
+    const s = getSessionStats();
+    if (verdict === "gm" || verdict === "strong") s.solved += 1;
+    else if (verdict === "blunder") s.repeatedBlunders += 1;
+    else if (verdict === "suboptimal") s.missedBest += 1;
+    saveSessionStats(s);
+  }
   function getHabitProgress() { return readStorage(habitStoreKey(), {}); }
   function saveHabitProgress(map) { writeStorage(habitStoreKey(), map); }
 
@@ -1376,6 +2522,215 @@ APP_JS = r"""
     }
     map[drillId] = cur;
     saveDrillProgress(map);
+    return cur;
+  }
+
+  // =========================================================================
+  // Backend DB Sync & Polite Periodic Lichess Sync (only when API_BASE set)
+  // =========================================================================
+  async function fetchWithTimeout(url, opts, timeoutMs) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs || 8000);
+    try {
+      const merged = Object.assign({}, opts || {}, { signal: ctrl.signal });
+      return await fetch(url, merged);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function mergeDrillProgressMaps(localMap, remoteRaw) {
+    const merged = Object.assign({}, localMap || {});
+    const entries = [];
+    if (Array.isArray(remoteRaw)) {
+      remoteRaw.forEach(item => { if (item && item.drillId) entries.push([item.drillId, item]); });
+    } else if (remoteRaw && typeof remoteRaw === "object") {
+      Object.keys(remoteRaw).forEach(k => { if (remoteRaw[k]) entries.push([k, remoteRaw[k]]); });
+    }
+    for (let i = 0; i < entries.length; i++) {
+      const id = entries[i][0];
+      const rem = entries[i][1];
+      const loc = merged[id];
+      const remTs = parseTimeMs(rem.lastAttemptAt);
+      const locTs = loc ? parseTimeMs(loc.lastAttemptAt) : 0;
+      if (!loc || remTs >= locTs) {
+        merged[id] = {
+          status: rem.status || (loc && loc.status) || "review",
+          attempts: Number(rem.attempts) || (loc && loc.attempts) || 1,
+          streak: Number(rem.streak) || 0,
+          lastAttemptAt: remTs || locTs || Date.now(),
+          nextReviewAt: parseTimeMs(rem.nextReviewAt) || (loc && loc.nextReviewAt) || Date.now()
+        };
+      }
+    }
+    return merged;
+  }
+
+  async function loadBackendState(username) {
+    if (!API_BASE || !username) return;
+    const reqUser = username;
+    try {
+      const url = API_BASE + "/state?user=" + encodeURIComponent(reqUser);
+      const res = await fetchWithTimeout(url, { method: "GET", headers: { Accept: "application/json" } }, 8000);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data || state.user.toLowerCase() !== reqUser.toLowerCase()) return;
+
+      if (data.drillProgress) {
+        const merged = mergeDrillProgressMaps(getDrillProgress(), data.drillProgress);
+        saveDrillProgress(merged);
+      }
+      if (Array.isArray(data.eloSnapshots) && data.eloSnapshots.length) {
+        saveEloSnapshots(mergeEloSnapshots(getEloSnapshots(), data.eloSnapshots));
+      }
+      const meta = getSyncMeta();
+      if (data.profile && typeof data.profile === "object") {
+        state.liveProfile = Object.assign({}, state.liveProfile || {}, data.profile);
+        meta.liveProfile = state.liveProfile;
+      }
+      const syncedTs = data.lastSyncedAt || (data.profile && data.profile.lastSyncedAt) || null;
+      if (syncedTs) {
+        state.lastSyncedAt = syncedTs;
+        meta.lastSyncedAt = syncedTs;
+      }
+      if (data.nextAllowedAt || data.cooldownUntilMs) {
+        const cd = parseTimeMs(data.nextAllowedAt || data.cooldownUntilMs);
+        if (cd > state.syncCooldownUntilMs) {
+          state.syncCooldownUntilMs = cd;
+          meta.cooldownUntilMs = cd;
+        }
+      }
+      saveSyncMeta(meta);
+      state.dbSynced = true;
+      seedInitialEloSnapshot();
+      renderAll();
+      maybeTriggerAutoSync();
+    } catch (e) {
+      // Offline or backend unavailable: gracefully keep localStorage state
+    }
+  }
+
+  function postDrillAttemptToBackend(drill, mv, diag, curProg, proj) {
+    if (!API_BASE || !drill || !mv || !diag) return;
+    const payload = {
+      user: state.user,
+      drillId: drill.id,
+      playedUci: mv.uci,
+      playedSan: diag.san,
+      verdict: diag.verdict,
+      missReason: (diag.verdict === "gm" || diag.verdict === "strong") ? "" : (diag.whyMoveFails || ""),
+      status: curProg ? curProg.status : "review",
+      attempts: curProg ? curProg.attempts : 1,
+      streak: curProg ? curProg.streak : 0,
+      nextReviewAt: curProg ? curProg.nextReviewAt : Date.now(),
+      currentElo: proj ? proj.currentElo : 0,
+      expectedElo: proj ? proj.expectedElo : 0,
+      eloGain: proj ? Math.round(proj.gainedExact * 10) / 10 : 0,
+      solvedCount: proj ? proj.solvedCount : 0,
+      totalDrills: proj ? proj.totalDrills : 0,
+      leakBreakdown: proj ? proj.buckets.map(b => ({
+        key: b.key,
+        earned: Math.round(b.earned * 10) / 10,
+        cost: b.cost,
+        solved: b.solvedCount,
+        total: b.drillsTotal
+      })) : []
+    };
+    fetchWithTimeout(API_BASE + "/attempt", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(payload)
+    }, 8000).then(res => {
+      if (res && res.ok && !state.dbSynced) {
+        state.dbSynced = true;
+        renderChrome();
+      }
+    }).catch(() => { /* silent offline fallback */ });
+  }
+
+  function maybeTriggerAutoSync() {
+    if (!API_BASE || state.syncInFlight || document.hidden) return;
+    const now = Date.now();
+    const meta = getSyncMeta();
+    const cd = Math.max(Number(meta.cooldownUntilMs) || 0, state.syncCooldownUntilMs || 0);
+    if (cd > now) return;
+    const lastCheck = Math.max(
+      parseTimeMs(meta.lastAutoSyncAt),
+      parseTimeMs(meta.lastSyncedAt),
+      parseTimeMs(state.lastSyncedAt)
+    );
+    if (lastCheck > 0 && (now - lastCheck) < AUTO_SYNC_COOLDOWN_MS) return;
+    triggerLichessSync(true);
+  }
+
+  async function triggerLichessSync(isAuto) {
+    if (!API_BASE || state.syncInFlight) return;
+    const reqUser = state.user;
+    state.syncInFlight = true;
+    if (!isAuto) {
+      state.syncStatusMsg = "Checking Lichess...";
+      state.syncStatusTone = "muted";
+      renderChrome();
+    }
+    try {
+      const res = await fetchWithTimeout(API_BASE + "/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ user: reqUser, auto: !!isAuto, source: isAuto ? "auto" : "manual" })
+      }, 15000);
+      let data = null;
+      try { data = await res.json(); } catch (e) { data = null; }
+      if (state.user.toLowerCase() !== reqUser.toLowerCase()) return;
+
+      const meta = getSyncMeta();
+      if (data && data.skipped && data.reason === "cooldown") {
+        const nextMs = parseTimeMs(data.nextAllowedAt || data.cooldownUntilMs) || (Date.now() + 10 * 60 * 1000);
+        state.syncCooldownUntilMs = nextMs;
+        meta.cooldownUntilMs = nextMs;
+        if (isAuto) meta.lastAutoSyncAt = Date.now();
+        saveSyncMeta(meta);
+        if (!isAuto) {
+          const mins = Math.max(1, Math.ceil((nextMs - Date.now()) / 60000));
+          state.syncStatusMsg = "Already synced recently - next check in " + mins + "m";
+          state.syncStatusTone = "muted";
+        }
+      } else if (res.ok) {
+        const syncedAt = (data && data.lastSyncedAt) || new Date().toISOString();
+        state.lastSyncedAt = syncedAt;
+        meta.lastSyncedAt = syncedAt;
+        if (isAuto) meta.lastAutoSyncAt = Date.now();
+        if (data && data.profile && typeof data.profile === "object") {
+          state.liveProfile = Object.assign({}, state.liveProfile || {}, data.profile);
+          meta.liveProfile = state.liveProfile;
+        }
+        if (data && data.nextAllowedAt) {
+          const nextMs = parseTimeMs(data.nextAllowedAt);
+          if (nextMs) {
+            state.syncCooldownUntilMs = nextMs;
+            meta.cooldownUntilMs = nextMs;
+          }
+        }
+        saveSyncMeta(meta);
+        state.dbSynced = true;
+        if (!isAuto) {
+          const added = data && Number(data.newGames) > 0 ? Number(data.newGames) : 0;
+          state.syncStatusMsg = added > 0 ? ("Synced " + added + " new game" + (added === 1 ? "" : "s")) : "Up to date with Lichess";
+          state.syncStatusTone = "ok";
+        }
+        renderAll();
+      } else if (!isAuto) {
+        state.syncStatusMsg = "Sync unavailable right now";
+        state.syncStatusTone = "warn";
+      }
+    } catch (e) {
+      if (!isAuto) {
+        state.syncStatusMsg = "Sync unavailable right now";
+        state.syncStatusTone = "warn";
+      }
+    } finally {
+      state.syncInFlight = false;
+      renderChrome();
+    }
   }
 
   // =========================================================================
@@ -1456,13 +2811,19 @@ APP_JS = r"""
       state.gamesObjects = hydrateGames(gamesData);
       state.activeDrillId = null;
       state.drillAttempt = null;
+      state.drillMissCount = 0;
       state.drillRevealed = false;
       state.drillPvView = null;
       state.treePath = [];
+      state.dbSynced = false;
+      state.syncStatusMsg = "";
+      hydrateLocalSyncMeta();
+      seedInitialEloSnapshot();
       state.loading = false;
       state.initialized = true;
       state.progressPct = 100;
       renderAll();
+      if (API_BASE) loadBackendState(state.user);
     } catch (err) {
       if (err && err.name === "AbortError") return;
       state.loading = false;
@@ -1571,14 +2932,20 @@ APP_JS = r"""
       state.gamesObjects = hydrateGames(built.gamesData);
       state.activeDrillId = null;
       state.drillAttempt = null;
+      state.drillMissCount = 0;
       state.drillRevealed = false;
       state.drillPvView = null;
       state.treePath = [];
+      state.dbSynced = false;
+      state.syncStatusMsg = "";
+      hydrateLocalSyncMeta();
+      seedInitialEloSnapshot();
       state.loading = false;
       state.initialized = true;
       state.progressPct = 100;
       syncUrl();
       renderAll();
+      if (API_BASE) loadBackendState(state.user);
     } catch (err) {
       if (err && err.name === "AbortError") return;
       state.loading = false;
@@ -2470,14 +3837,22 @@ APP_JS = r"""
       coords += '<text x="4" y="' + (i * sq + 13) + '" text-anchor="start" font-size="11" font-weight="700" fill="' + (darkLeft ? "#eef0f3" : "#4b5260") + '" pointer-events="none">' + rankCh + "</text>";
     }
 
-    // Arrows (played blunder red, best move green)
+    // Arrows using SVG <marker> arrowheads (supports { from, to, color } or { uci, color })
+    let arrowDefs = "";
     let arrows = "";
+    const seenMarkers = new Set();
     if (Array.isArray(opts.arrows) && opts.arrows.length) {
-      opts.arrows.forEach((ar, idx) => {
-        if (!ar || !ar.uci || ar.uci.length < 4) return;
-        const from = ChessCore.sqToIdx(ar.uci.slice(0, 2));
-        const to = ChessCore.sqToIdx(ar.uci.slice(2, 4));
-        if (from < 0 || to < 0) return;
+      opts.arrows.forEach(ar => {
+        if (!ar) return;
+        let from = -1, to = -1;
+        if (ar.from != null && ar.to != null) {
+          from = typeof ar.from === "number" ? ar.from : ChessCore.sqToIdx(String(ar.from));
+          to = typeof ar.to === "number" ? ar.to : ChessCore.sqToIdx(String(ar.to));
+        } else if (ar.uci && ar.uci.length >= 4) {
+          from = ChessCore.sqToIdx(ar.uci.slice(0, 2));
+          to = ChessCore.sqToIdx(ar.uci.slice(2, 4));
+        }
+        if (from < 0 || to < 0 || from === to) return;
         const p1 = idxToXY(from), p2 = idxToXY(to);
         const x1 = p1.x + sq / 2, y1 = p1.y + sq / 2;
         const x2 = p2.x + sq / 2, y2 = p2.y + sq / 2;
@@ -2486,18 +3861,22 @@ APP_JS = r"""
         const ux = dx / len, uy = dy / len;
         const sx = x1 + ux * 10, sy = y1 + uy * 10;
         const ex = x2 - ux * 16, ey = y2 - uy * 16;
-        const headX = x2 - ux * 4, headY = y2 - uy * 4;
-        const px = -uy * 10, py = ux * 10;
         const col = ar.color || "#34c77b";
-        arrows += '<g opacity="0.86" pointer-events="none">' +
-          '<line x1="' + sx.toFixed(1) + '" y1="' + sy.toFixed(1) + '" x2="' + ex.toFixed(1) + '" y2="' + ey.toFixed(1) + '" stroke="' + col + '" stroke-width="8" stroke-linecap="round"/>' +
-          '<polygon points="' + headX.toFixed(1) + "," + headY.toFixed(1) + " " + (ex + px).toFixed(1) + "," + (ey + py).toFixed(1) + " " + (ex - px).toFixed(1) + "," + (ey - py).toFixed(1) + '" fill="' + col + '"/>' +
-          "</g>";
+        const mkId = "arr-" + col.replace(/[^a-zA-Z0-9]/g, "");
+        if (!seenMarkers.has(mkId)) {
+          seenMarkers.add(mkId);
+          arrowDefs += '<marker id="' + mkId + '" markerWidth="4.2" markerHeight="4.2" refX="2.2" refY="2.1" orient="auto" markerUnits="strokeWidth">' +
+            '<path d="M0,0.2 L4,2.1 L0,4 Z" fill="' + esc(col) + '"/></marker>';
+        }
+        arrows += '<line class="board-arrow" data-arrow-color="' + esc(col) + '" x1="' + sx.toFixed(1) + '" y1="' + sy.toFixed(1) +
+          '" x2="' + ex.toFixed(1) + '" y2="' + ey.toFixed(1) + '" stroke="' + esc(col) +
+          '" stroke-width="8" stroke-linecap="round" opacity="0.88" marker-end="url(#' + mkId + ')" pointer-events="none"/>';
       });
     }
+    const defsHtml = arrowDefs ? "<defs>" + arrowDefs + "</defs>" : "";
 
     return '<svg class="chessboard-svg" viewBox="0 0 ' + size + " " + size + '" role="img" aria-label="Chessboard">' +
-      squares + coords + arrows + "</svg>";
+      defsHtml + squares + coords + arrows + "</svg>";
   }
 
   // =========================================================================
@@ -2525,10 +3904,12 @@ APP_JS = r"""
     const bPeak = peakFromHistory(rh.Blitz);
     const rPeak = peakFromHistory(rh.Rapid);
     const buPeak = peakFromHistory(rh.Bullet);
-    const blitzR = (perfs.blitz && perfs.blitz.rating) || 0;
+    const blitzR = (state.liveProfile && Number(state.liveProfile.blitzRating) > 0 ? Number(state.liveProfile.blitzRating) : 0) || (perfs.blitz && perfs.blitz.rating) || 0;
     const rapidR = (perfs.rapid && perfs.rapid.rating) || 0;
     const bulletR = (perfs.bullet && perfs.bullet.rating) || 0;
     const gap = rapidR && blitzR ? rapidR - blitzR : (a.gmRoadmap && a.gmRoadmap.currentSnapshot ? a.gmRoadmap.currentSnapshot.rapidBlitzGap : null);
+    const eloProj = computeExpectedElo(a, getDrillProgress(), state.liveProfile);
+    const eloStrip = renderExpectedEloSummaryStrip(eloProj);
 
     // 1. Compact Stat Strip
     const statStrip = '<div class="stat-strip" id="overviewStatStrip">' +
@@ -2595,7 +3976,7 @@ APP_JS = r"""
       ).join("") : '<tr><td colspan="5" class="muted">No opponent bracket records in this slice.</td></tr>') +
       "</tbody></table></div></section>";
 
-    return '<div class="stack">' + statStrip + leakPanel + rhPanel + '<div class="grid-2">' + termTable + bracketTable + "</div></div>";
+    return '<div class="stack">' + statStrip + eloStrip + leakPanel + rhPanel + '<div class="grid-2">' + termTable + bracketTable + "</div></div>";
   }
 
   function renderRatingTrajectoryPanel(rh, yearly) {
@@ -2771,10 +4152,42 @@ APP_JS = r"""
     return fallbackMove ? [fallbackMove] : [];
   }
 
-  function filteredDrills() {
-    const all = (state.analysis && Array.isArray(state.analysis.drills)) ? state.analysis.drills : [];
-    const prog = getDrillProgress();
-    const f = state.drillFilters;
+  function drillJumpLeaks(d) {
+    if (d && Array.isArray(d.jumpLeaks) && d.jumpLeaks.length) return d.jumpLeaks;
+    const out = [];
+    const ev = Number((d && d.evalBeforeCp) || 0);
+    const wd = Number((d && d.winPctDrop) || 0);
+    const th = String((d && d.theme) || "").toLowerCase();
+    const ph = normalizePhaseKey(d && d.phase);
+    const clk = d && d.clockSec != null ? Number(d.clockSec) : null;
+    if (ev >= 200 && wd >= 25) out.push("winning_throws");
+    if (th === "missed_tactic" || th === "hung_piece" || th === "missed_mate" || th === "allowed_mate" || th === "walked_into_mate") out.push("tactical_blindspots");
+    if (clk != null && isFinite(clk) && clk < 30) out.push("time_trouble");
+    if (ph === "endgame" || th === "endgame_throw") out.push("endgame_leaks");
+    if (ph === "opening" || th === "opening_trap") out.push("opening_leaks");
+    if (!out.length) out.push("tactical_blindspots");
+    return out;
+  }
+
+  function isStage1JumpDrill(d) {
+    const leaks = drillJumpLeaks(d);
+    return leaks.includes("winning_throws") || leaks.includes("tactical_blindspots") || leaks.includes("time_trouble");
+  }
+
+  function matchesDrillFocus(d, focusKey) {
+    if (!focusKey || focusKey === "all") return true;
+    if (focusKey === "next_jump") return isStage1JumpDrill(d);
+    return drillJumpLeaks(d).includes(focusKey);
+  }
+
+  function drillStatusRank(d, prog) {
+    const p = prog[d.id];
+    if (p && (p.status === "review" || (p.nextReviewAt && p.nextReviewAt <= Date.now()))) return 0;
+    if (!p) return 1;
+    return p.status === "solved" ? 2 : 0;
+  }
+
+  function getDrillAnchorMs() {
     let anchorMs = Date.now();
     if (state.gamesObjects.length) {
       let maxTs = 0;
@@ -2785,25 +4198,56 @@ APP_JS = r"""
       }
       if (maxTs > 0) anchorMs = maxTs;
     }
-    return all.filter(d => {
-      if (state.slice === "blitz" || state.slice === "bullet" || state.slice === "rapid") {
-        if (String(d.perf || "").toLowerCase() !== state.slice) return false;
-      } else if (state.slice === "white" || state.slice === "black") {
-        if (String(d.color || "").toLowerCase() !== state.slice) return false;
-      } else if (state.slice === "recent_12m" || state.slice === "recent_90d") {
-        const dMs = Date.parse(d.date || "");
-        const days = state.slice === "recent_12m" ? 365 : 90;
-        if (isFinite(dMs) && anchorMs - dMs > days * 86400 * 1000) return false;
-      }
+    return anchorMs;
+  }
+
+  function matchesActiveSlice(d, anchorMs) {
+    if (!d) return false;
+    if (state.slice === "blitz" || state.slice === "bullet" || state.slice === "rapid") {
+      return String(d.perf || "").toLowerCase() === state.slice;
+    }
+    if (state.slice === "white" || state.slice === "black") {
+      return String(d.color || "").toLowerCase() === state.slice;
+    }
+    if (state.slice === "recent_12m" || state.slice === "recent_90d") {
+      const dMs = Date.parse(d.date || "");
+      const days = state.slice === "recent_12m" ? 365 : 90;
+      if (isFinite(dMs) && anchorMs - dMs > days * 86400 * 1000) return false;
+    }
+    return true;
+  }
+
+  function filteredDrills(overrideFocus) {
+    const all = (state.analysis && Array.isArray(state.analysis.drills)) ? state.analysis.drills : [];
+    const prog = getDrillProgress();
+    const f = state.drillFilters;
+    const focusKey = overrideFocus != null ? overrideFocus : state.drillFocus;
+    const anchorMs = getDrillAnchorMs();
+    const base = [];
+    for (let idx = 0; idx < all.length; idx++) {
+      const d = all[idx];
+      if (!matchesActiveSlice(d, anchorMs)) continue;
+      if (!matchesDrillFocus(d, focusKey)) continue;
       const dTheme = String(d.theme || "").toLowerCase() === "walked_into_mate" ? "allowed_mate" : String(d.theme || "").toLowerCase();
-      if (f.theme !== "all" && dTheme !== f.theme) return false;
-      if (f.color !== "both" && String(d.color || "").toLowerCase() !== f.color) return false;
-      if (f.phase !== "all" && normalizePhaseKey(d.phase) !== f.phase) return false;
+      if (f.theme !== "all" && dTheme !== f.theme) continue;
+      if (f.color !== "both" && String(d.color || "").toLowerCase() !== f.color) continue;
+      if (f.phase !== "all" && normalizePhaseKey(d.phase) !== f.phase) continue;
       const p = prog[d.id];
       const st = !p ? "unsolved" : (p.status === "solved" ? "solved" : "review");
-      if (f.status !== "all" && st !== f.status) return false;
-      return true;
-    });
+      if (f.status !== "all" && st !== f.status) continue;
+      base.push({ d, idx });
+    }
+    if (focusKey === "next_jump") {
+      base.sort((a, b) => {
+        const ra = drillStatusRank(a.d, prog), rb = drillStatusRank(b.d, prog);
+        if (ra !== rb) return ra - rb;
+        const impA = (Number(a.d.winPctDrop) || 0) + Math.min(600, Number(a.d.cpLoss) || 0) / 25;
+        const impB = (Number(b.d.winPctDrop) || 0) + Math.min(600, Number(b.d.cpLoss) || 0) / 25;
+        if (Math.abs(impB - impA) > 0.01) return impB - impA;
+        return a.idx - b.idx;
+      });
+    }
+    return base.map(x => x.d);
   }
 
   function selectDrill(drill) {
@@ -2813,42 +4257,39 @@ APP_JS = r"""
     state.drillSelectedSq = -1;
     state.drillPendingPromo = null;
     state.drillAttempt = null;
+    state.drillMissCount = 0;
     state.drillRevealed = false;
     state.drillHint = false;
     state.drillPvView = null;
   }
 
   function evaluateDrillMove(drill, mv, st) {
-    const san = ChessCore.moveToSan(st, mv);
-    const topLines = Array.isArray(drill.topLines) ? drill.topLines : [];
-    const bestUci = String(drill.bestUci || (topLines[0] && topLines[0].uci) || "").toLowerCase();
-    const playedUci = String(drill.playedUci || "").toLowerCase();
-    const uci = mv.uci.toLowerCase();
-
-    if (uci === bestUci) {
-      recordDrillResult(drill.id, true);
-      state.drillAttempt = { uci, san, verdict: "gm", cls: "ok", title: "GM Move!", detail: san + " is Stockfish 19's #1 choice." };
+    const diag = ChessCore.diagnoseUserMove(st, mv, drill);
+    const oldProj = computeExpectedElo(state.analysis, getDrillProgress(), state.liveProfile);
+    if (diag.verdict === "gm" || diag.verdict === "strong") {
+      const curProg = recordDrillResult(drill.id, true);
+      recordSessionEvent(diag.verdict);
+      const newProj = computeExpectedElo(state.analysis, getDrillProgress(), state.liveProfile);
+      diag.eloDeltaExact = Math.round((newProj.expectedExact - oldProj.expectedExact) * 10) / 10;
+      diag.newExpectedElo = newProj.expectedElo;
+      recordEloSnapshot(newProj, false);
+      postDrillAttemptToBackend(drill, mv, diag, curProg, newProj);
+      state.drillAttempt = diag;
       state.drillRevealed = true;
       return;
     }
-
-    const bestCp = topLines[0] && topLines[0].cp != null ? Number(topLines[0].cp) : (drill.evalBeforeCp != null ? Number(drill.evalBeforeCp) : null);
-    const matchTop = topLines.find(tl => String(tl.uci || "").toLowerCase() === uci);
-    if (matchTop && bestCp != null && matchTop.cp != null && Math.abs(bestCp - Number(matchTop.cp)) <= 40) {
-      recordDrillResult(drill.id, true);
-      state.drillAttempt = { uci, san, verdict: "strong", cls: "ok", title: "Strong Move!", detail: san + " is within 40 cp of the top line (" + (drill.bestSan || bestUci) + ")." };
+    const curProg = recordDrillResult(drill.id, false);
+    recordSessionEvent(diag.verdict);
+    const newProj = computeExpectedElo(state.analysis, getDrillProgress(), state.liveProfile);
+    diag.eloDeltaExact = Math.round((newProj.expectedExact - oldProj.expectedExact) * 10) / 10;
+    diag.newExpectedElo = newProj.expectedElo;
+    recordEloSnapshot(newProj, false);
+    postDrillAttemptToBackend(drill, mv, diag, curProg, newProj);
+    state.drillMissCount += 1;
+    state.drillAttempt = diag;
+    if (state.drillMissCount >= 2) {
       state.drillRevealed = true;
-      return;
     }
-
-    if (uci === playedUci) {
-      recordDrillResult(drill.id, false);
-      state.drillAttempt = { uci, san, verdict: "blunder", cls: "bad", title: "Same blunder as the game!", detail: san + " drops " + fmtInt(drill.cpLoss) + " cp. Try another candidate or reveal the solution." };
-      return;
-    }
-
-    recordDrillResult(drill.id, false);
-    state.drillAttempt = { uci, san, verdict: "suboptimal", cls: "warn", title: "Not the best continuation", detail: san + " misses the sharpest resource. Try again or click Reveal Solution." };
   }
 
   function buildPvPosition(drill, lineIdx, stepIdx) {
@@ -2866,15 +4307,150 @@ APP_JS = r"""
       lastFrom = applied.move.from;
       lastTo = applied.move.to;
     }
-    return { lineIdx, stepIdx: maxStep, fen: ChessCore.toFen(st), lastFrom, lastTo };
+    return { kind: "pv", lineIdx, stepIdx: maxStep, fen: ChessCore.toFen(st), lastFrom, lastTo };
+  }
+
+  function getRefutationSequence(drill) {
+    const playedSan = drill && drill.playedSan ? drill.playedSan : "";
+    const refMoves = (drill && Array.isArray(drill.refutationPvSan) && drill.refutationPvSan.length)
+      ? drill.refutationPvSan
+      : (state.drillAttempt && Array.isArray(state.drillAttempt.refutationPvSan) ? state.drillAttempt.refutationPvSan : []);
+    return playedSan ? [playedSan].concat(refMoves) : refMoves.slice();
+  }
+
+  function buildRefutationPosition(drill, stepIdx) {
+    const seq = getRefutationSequence(drill);
+    if (!seq.length) return null;
+    let st = ChessCore.parseFen(drill.fen);
+    let lastFrom = -1, lastTo = -1;
+    const maxStep = Math.max(0, Math.min(stepIdx, seq.length - 1));
+    for (let i = 0; i <= maxStep; i++) {
+      const applied = (i === 0 && drill.playedUci) ? ChessCore.applyUci(st, drill.playedUci) : ChessCore.applySan(st, seq[i]);
+      if (!applied) break;
+      st = applied.state;
+      lastFrom = applied.move.from;
+      lastTo = applied.move.to;
+    }
+    return { kind: "refutation", lineIdx: -1, stepIdx: maxStep, fen: ChessCore.toFen(st), lastFrom, lastTo };
   }
 
   function renderTrainer() {
     const allDrills = (state.analysis && Array.isArray(state.analysis.drills)) ? state.analysis.drills : [];
     const prog = getDrillProgress();
+    const sess = getSessionStats();
     const list = filteredDrills();
-    const solvedTotal = allDrills.filter(d => prog[d.id] && prog[d.id].status === "solved").length;
-    const reviewDue = allDrills.filter(d => prog[d.id] && (prog[d.id].status === "review" || (prog[d.id].nextReviewAt && prog[d.id].nextReviewAt <= Date.now()))).length;
+
+    // Stage 1 metadata & Elo leaks for Next Elo Jump bar
+    const roadmap = (state.analysis && state.analysis.gmRoadmap) || {};
+    const stage1 = Array.isArray(roadmap.stages) && roadmap.stages.length ? roadmap.stages[0] : null;
+    const allSlice = (state.analysis && state.analysis.slices && state.analysis.slices.all) || getActiveSlice() || {};
+    const eloLeaks = Array.isArray(allSlice.eloLeaks) ? allSlice.eloLeaks : [];
+    const leakCostMap = {};
+    eloLeaks.forEach(lk => { if (lk && lk.key) leakCostMap[lk.key] = Number(lk.estimatedEloCost) || 0; });
+
+    const jumpPool = allDrills.filter(isStage1JumpDrill);
+    const jumpMastered = jumpPool.filter(d => prog[d.id] && prog[d.id].status === "solved").length;
+    const jumpDue = jumpPool.filter(d => prog[d.id] && (prog[d.id].status === "review" || (prog[d.id].nextReviewAt && prog[d.id].nextReviewAt <= Date.now()))).length;
+    const jumpPct = jumpPool.length ? Math.round((jumpMastered / jumpPool.length) * 100) : 0;
+
+    // Select 2 key Stage-1 KPI gates (prefer Blunders/100 and Flagged While Winning)
+    const kpiGates = stage1 && Array.isArray(stage1.kpiGates) ? stage1.kpiGates : [];
+    const kpiPicked = [];
+    const blKpi = kpiGates.find(k => /blunder/i.test(k.metric || ""));
+    const flKpi = kpiGates.find(k => /flag/i.test(k.metric || ""));
+    if (blKpi) kpiPicked.push({ label: "Blunders/100", cur: blKpi.current, tgt: blKpi.target });
+    if (flKpi) kpiPicked.push({ label: "Flagged Winning", cur: flKpi.current, tgt: flKpi.target });
+    if (kpiPicked.length < 2) {
+      kpiGates.forEach(k => {
+        if (kpiPicked.length < 2 && !kpiPicked.some(x => x.cur === k.current && x.tgt === k.target)) {
+          kpiPicked.push({ label: k.metric, cur: k.current, tgt: k.target });
+        }
+      });
+    }
+
+    const fromR = stage1 && stage1.fromRating ? String(Math.round(Number(stage1.fromRating))) : "-";
+    const toR = stage1 && stage1.toRating ? String(Math.round(Number(stage1.toRating))) : "-";
+    const stageTitle = (stage1 && stage1.title) || "Blunder Elimination & Practical Discipline";
+
+    // Live Expected New Elo vs Current Elo projection
+    const eloProj = computeExpectedElo(state.analysis, prog, state.liveProfile);
+    const snapshots = getEloSnapshots();
+    const sparkHtml = renderExpectedEloSparkline(snapshots, eloProj.currentElo, eloProj.targetElo);
+    const gainRounded = eloProj.gainedElo;
+    const gainPillTxt = eloProj.gainedExact >= 0.05
+      ? ("+" + (gainRounded >= 1 ? fmtInt(gainRounded) : fmtNum(eloProj.gainedExact, 1)) + " Elo")
+      : "+0 Elo";
+    const baseRatio = eloProj.targetElo > 0 ? Math.max(55, Math.min(96, (eloProj.currentElo / eloProj.targetElo) * 100)) : 80;
+    const expRatio = eloProj.targetElo > 0 ? Math.max(baseRatio, Math.min(100, (eloProj.expectedExact / eloProj.targetElo) * 100)) : baseRatio;
+
+    const leakEloPillsHtml = eloProj.buckets.map(b => {
+      const isAct = state.drillFocus === b.key;
+      const earnStr = b.earned >= 0.05 ? ("+" + fmtNum(b.earned, b.earned < 10 ? 1 : 0)) : "+0";
+      return '<button type="button" class="elo-leak-pill' + (isAct ? " active" : "") + '" data-leak-elo-filter="' + esc(b.key) + '" title="Filter queue by ' + esc(b.fullLabel) + " (" + b.solvedCount + "/" + b.drillsTotal + ' solved)">' +
+        esc(b.label) + ' <span class="lk-earn">' + esc(earnStr) + "</span>/+" + fmtInt(b.cost) + "</button>";
+    }).join("");
+
+    const expectedEloCard = '<div class="elo-proj-card' + (sparkHtml ? "" : " no-spark") + '" id="expectedEloCard">' +
+      '<div class="elo-kpis">' +
+        '<div class="elo-kpi-box">' +
+          '<span class="elo-kpi-lbl">Current Lichess Elo</span>' +
+          '<span class="elo-kpi-val" id="currentEloVal">' + fmtInt(eloProj.currentElo) + "</span>" +
+        "</div>" +
+        '<div class="elo-kpi-box">' +
+          '<span class="elo-kpi-lbl">Expected New Elo (training)</span>' +
+          '<span class="elo-kpi-val ok" id="expectedEloVal">' + fmtInt(eloProj.expectedElo) +
+            ' <span class="elo-gain-pill' + (eloProj.gainedExact < 0.05 ? " flat" : "") + '" id="expectedEloGainPill">' + esc(gainPillTxt) + "</span></span>" +
+        "</div>" +
+        '<div class="elo-kpi-box">' +
+          '<span class="elo-kpi-lbl">Next Jump Target</span>' +
+          '<span class="elo-kpi-val" id="targetEloVal">' + fmtInt(eloProj.targetElo) + "</span>" +
+        "</div>" +
+      "</div>" +
+      '<div class="elo-gauge-wrap">' +
+        '<div class="elo-dual-bars">' +
+          '<div class="elo-bar-row"><span class="muted">Current Elo</span><div class="elo-bar-track"><div class="elo-bar-fill cur" style="width:' + baseRatio.toFixed(1) + '%"></div></div><span class="r mono muted">' + fmtInt(eloProj.currentElo) + "</span></div>" +
+          '<div class="elo-bar-row"><span class="ok">Expected</span><div class="elo-bar-track"><div class="elo-bar-fill exp" style="width:' + expRatio.toFixed(1) + '%"></div></div><span class="r mono ok">' + fmtInt(eloProj.expectedElo) + "</span></div>" +
+        "</div>" +
+        '<div class="elo-leak-pills" id="leakEloPills" aria-label="Expected Elo breakdown by leak">' + leakEloPillsHtml + "</div>" +
+      "</div>" +
+      sparkHtml +
+    "</div>";
+
+    // Count drills per focus pill (using shared matchesActiveSlice helper)
+    const anchorMs = getDrillAnchorMs();
+    const sliceDrills = allDrills.filter(d => matchesActiveSlice(d, anchorMs));
+
+    const focusPillsHtml = FOCUS_DEFS.map(fd => {
+      const cnt = sliceDrills.filter(d => matchesDrillFocus(d, fd.key)).length;
+      const eloGain = fd.leakKey && leakCostMap[fd.leakKey] > 0 ? leakCostMap[fd.leakKey] : 0;
+      const isAct = state.drillFocus === fd.key;
+      return '<button type="button" class="focus-pill' + (isAct ? " active" : "") + '" data-focus="' + fd.key + '">' +
+        esc(fd.label) +
+        (eloGain ? ' <span class="pill-elo">(+' + fmtInt(eloGain) + " Elo)</span>" : "") +
+        ' <span class="pill-cnt">' + fmtInt(cnt) + "</span></button>";
+    }).join("");
+
+    const jumpBar = '<section class="panel jump-bar" id="nextJumpBanner">' +
+      '<div class="jump-top">' +
+        '<div class="jump-identity">' +
+          '<span class="jump-range">' + esc(fromR) + " -> " + esc(toR) + "</span>" +
+          '<span class="jump-stage-title">Stage 1: ' + esc(stageTitle) + "</span>" +
+          '<div class="jump-kpis">' +
+            kpiPicked.map(k => '<span class="jump-kpi">' + esc(k.label) + ': <strong class="mono">' + esc(k.cur) + '</strong> -> <strong class="ok mono">' + esc(k.tgt) + "</strong></span>").join("") +
+          "</div>" +
+        "</div>" +
+        '<div class="jump-right">' +
+          '<div class="jump-mastery" title="Stage 1 jump drills mastered">' +
+            '<div class="jump-meter"><div class="jump-meter-fill" style="width:' + jumpPct + '%"></div></div>' +
+            '<span class="mono"><strong>' + jumpMastered + "/" + jumpPool.length + "</strong> mastered" + (jumpDue ? ' - <span class="warn">' + jumpDue + " due</span>" : "") + "</span>" +
+          "</div>" +
+          '<span class="jump-session mono" id="sessionSummary">Session: <strong class="ok">' + sess.solved + '</strong> solved | <strong class="warn">' + sess.missedBest + '</strong> missed best | <strong class="bad">' + sess.repeatedBlunders + "</strong> repeated blunders</span>" +
+          '<button type="button" class="btn sm" data-jump-tab="roadmap">Full Road to GM -></button>' +
+        "</div>" +
+      "</div>" +
+      expectedEloCard +
+      '<div class="focus-pills" id="focusPills" aria-label="Next Elo Jump drill focus">' + focusPillsHtml + "</div>" +
+    "</section>";
 
     let active = list.find(d => d.id === state.activeDrillId) || list[0] || null;
     if (active && active.id !== state.activeDrillId) selectDrill(active);
@@ -2898,7 +4474,7 @@ APP_JS = r"""
       ["endgame", "Endgame"]
     ];
 
-    const filterBar = '<div class="panel" style="padding:10px 14px;">' +
+    const filterBar = '<div class="panel" style="padding:8px 12px;">' +
       '<div class="filter-bar" style="margin-bottom:0;">' +
         '<select class="select" id="drillThemeSel" aria-label="Filter by tactical theme">' +
           themeOptions.map(o => '<option value="' + o[0] + '"' + (state.drillFilters.theme === o[0] ? " selected" : "") + ">" + o[1] + "</option>").join("") +
@@ -2912,16 +4488,15 @@ APP_JS = r"""
         '<select class="select" id="drillStatusSel" aria-label="Filter by mastery status">' +
           [["all", "All Status"], ["unsolved", "Unsolved"], ["review", "Needs Review"], ["solved", "Solved"]].map(o => '<option value="' + o[0] + '"' + (state.drillFilters.status === o[0] ? " selected" : "") + ">" + o[1] + "</option>").join("") +
         "</select>" +
-        '<span class="muted mono" style="margin-left:auto;font-size:12.5px;">Mastered ' + solvedTotal + "/" + allDrills.length + " | Review " + reviewDue + "</span>" +
-        '<button type="button" class="btn sm primary" id="nextUnsolvedBtn">Next Unsolved</button>' +
+        '<button type="button" class="btn sm primary" id="nextUnsolvedBtn" style="margin-left:auto;">Next Jump Drill -></button>' +
         '<button type="button" class="btn sm subtle" id="resetDrillsBtn">Reset Progress</button>' +
       "</div></div>";
 
     if (!active) {
-      return '<div class="stack">' + filterBar +
-        '<div class="state-box"><strong>No blunder drills match the current filters.</strong>' +
-        '<span class="muted">Adjust the theme, color, phase, status, or global slice filter to inspect drills.</span>' +
-        '<button type="button" class="btn sm" id="clearDrillFiltersBtn">Clear Drill Filters</button></div></div>';
+      return '<div class="stack">' + jumpBar + filterBar +
+        '<div class="state-box"><strong>No drills match the current focus and filters.</strong>' +
+        '<span class="muted">Switch focus pill or clear the filters below to load your next training position.</span>' +
+        '<button type="button" class="btn sm" id="clearDrillFiltersBtn">Reset Jump Filters</button></div></div>';
     }
 
     const displayFen = state.drillPvView ? state.drillPvView.fen : active.fen;
@@ -2935,9 +4510,21 @@ APP_JS = r"""
       highlights.push(ChessCore.sqToIdx(active.prevUci.slice(0, 2)), ChessCore.sqToIdx(active.prevUci.slice(2, 4)));
     }
     const arrows = [];
-    if (state.drillRevealed && !state.drillPvView) {
-      if (active.playedUci) arrows.push({ uci: active.playedUci, color: "#ff5d5d" });
-      if (active.bestUci) arrows.push({ uci: active.bestUci, color: "#34c77b" });
+    if (!state.drillPvView) {
+      if (state.drillAttempt && (state.drillAttempt.verdict === "blunder" || state.drillAttempt.verdict === "suboptimal")) {
+        const refUci = state.drillAttempt.arrowUci || "";
+        if (refUci.length >= 4) {
+          arrows.push({ from: refUci.slice(0, 2), to: refUci.slice(2, 4), color: "#ff5d5d" });
+        }
+      }
+      if (state.drillRevealed) {
+        if (!arrows.length && active.playedUci && active.playedUci.length >= 4) {
+          arrows.push({ from: active.playedUci.slice(0, 2), to: active.playedUci.slice(2, 4), color: "#ff5d5d" });
+        }
+        if (active.bestUci && active.bestUci.length >= 4) {
+          arrows.push({ from: active.bestUci.slice(0, 2), to: active.bestUci.slice(2, 4), color: "#34c77b" });
+        }
+      }
     }
     const hintSq = (state.drillHint && !state.drillRevealed && !state.drillPvView && active.bestUci)
       ? ChessCore.sqToIdx(active.bestUci.slice(0, 2)) : -1;
@@ -2947,7 +4534,9 @@ APP_JS = r"""
     const shownEvalMy = state.drillRevealed ? active.evalBeforeCp : (active.evalBeforeCp != null ? active.evalBeforeCp : 0);
     const whiteCp = isWhiteTurn ? shownEvalMy : -shownEvalMy;
     const whitePct = Math.max(4, Math.min(96, cpToWinPct(whiteCp)));
-    const evalLabel = state.drillRevealed ? fmtEvalCp(whiteCp) : "?";
+    const bestLine0 = Array.isArray(active.topLines) && active.topLines[0] ? active.topLines[0] : null;
+    const whiteMate = bestLine0 && bestLine0.mate != null ? (isWhiteTurn ? bestLine0.mate : -bestLine0.mate) : null;
+    const evalLabel = state.drillRevealed ? fmtEvalCp(whiteCp, whiteMate) : "?";
 
     const promoHtml = state.drillPendingPromo ? '<div class="promo-overlay">' +
       '<div style="font-weight:600;">Choose promotion piece</div><div class="promo-row">' +
@@ -2975,12 +4564,13 @@ APP_JS = r"""
         }) + promoHtml +
       "</div></div>";
 
+    const clkTxt = active.clockSec != null ? (Number(active.clockSec) < 60 ? Number(active.clockSec).toFixed(1) + "s" : fmtClock(active.clockSec)) : "-";
     const metaBar = '<div class="drill-meta-bar">' +
       '<div><strong>' + (isWhiteTurn ? "White" : "Black") + " to move (Move " + fmtInt(active.moveNumber) + ")</strong>" +
       ' - vs <span class="mono">' + esc(active.oppName) + " (" + fmtInt(active.oppRating) + ")</span>" +
       ' <span class="muted">| ' + esc(active.opening) + " (" + esc(active.perf) + ", " + esc(active.date) + ")</span></div>" +
       '<div style="display:flex;align-items:center;gap:8px;">' +
-        '<span class="mono muted">Clock ' + fmtClock(active.clockSec) + "</span>" +
+        '<span class="mono ' + (active.clockSec != null && Number(active.clockSec) < 15 ? "bad" : "muted") + '">Clock ' + esc(clkTxt) + "</span>" +
         '<span class="source-tag">' + esc(active.themeLabel || active.theme) + "</span>" +
         '<a class="btn sm" href="' + esc(active.url || ("https://lichess.org/" + active.gameId + "#" + active.ply)) + '" target="_blank" rel="noopener">Open on Lichess</a>' +
       "</div></div>";
@@ -2988,19 +4578,86 @@ APP_JS = r"""
     const actionRow = '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;align-items:center;">' +
       '<button type="button" class="btn sm" id="flipBoardBtn">Flip Board</button>' +
       '<button type="button" class="btn sm" id="hintDrillBtn"' + (state.drillRevealed ? " disabled" : "") + ">Hint (Piece)</button>" +
-      '<button type="button" class="btn sm" id="revealDrillBtn"' + (state.drillRevealed ? " disabled" : "") + ">Reveal Solution</button>" +
+      '<button type="button" class="btn sm" id="revealDrillBtn"' + (state.drillRevealed ? " disabled" : "") + ">Show Best Move & Why</button>" +
       '<button type="button" class="btn sm" id="retryDrillBtn">Reset Position</button>' +
-      (state.drillPvView ? '<button type="button" class="btn sm primary" id="exitPvBtn">Back to Drill Position</button>' : "") +
+      (state.drillPvView ? '<button type="button" class="btn sm primary exit-pv-btn" data-action="exit-pv">Back to Drill Position</button>' : "") +
       "</div>";
 
+    const refSeq = getRefutationSequence(active);
+    const refStripHtml = refSeq.length ? '<div class="ref-strip" id="refutationStrip">' +
+      '<span class="coach-lbl bad" style="font-size:12px;">Refutation Line:</span>' +
+      refSeq.map((mvSan, si) => {
+        const isAct = state.drillPvView && state.drillPvView.kind === "refutation" && state.drillPvView.stepIdx === si;
+        const prefix = si === 0 ? "You: " : (si === 1 ? "Opp: " : "");
+        return '<button type="button" class="pv-mv' + (isAct ? " active" : "") + '" data-ref-step="' + si + '">' + esc(prefix + mvSan) + "</button>";
+      }).join("") +
+      (state.drillPvView && state.drillPvView.kind === "refutation"
+        ? '<span style="margin-left:auto;display:inline-flex;gap:4px;">' +
+            '<button type="button" class="btn sm" id="pvPrevBtn">&lt; Prev</button>' +
+            '<button type="button" class="btn sm" id="pvNextBtn">Next &gt;</button>' +
+            '<button type="button" class="btn sm exit-pv-btn" data-action="exit-pv">Back to Drill Position</button>' +
+          "</span>"
+        : "") +
+      "</div>" : "";
+
     let feedbackHtml = "";
-    if (state.drillAttempt) {
-      feedbackHtml = '<div class="feedback-box ' + state.drillAttempt.cls + '">' +
-        '<strong>' + esc(state.drillAttempt.title) + "</strong> " + esc(state.drillAttempt.detail) + "</div>";
+    const att = state.drillAttempt;
+    if (att) {
+      if (att.verdict === "gm" || att.verdict === "strong") {
+        const eloUnlockHtml = (att.eloDeltaExact != null && att.eloDeltaExact > 0)
+          ? '<div><span class="elo-delta-callout" id="solvedEloDelta">(+' + esc(fmtNum(att.eloDeltaExact, 1)) + " Expected Elo unlocked - no new Lichess games needed)</span></div>"
+          : "";
+        feedbackHtml = '<div class="coach-card ok" id="coachFeedbackCard">' +
+          '<div class="coach-head">' +
+            '<span class="coach-title ok">' + esc(att.title) + "</span>" +
+            '<button type="button" class="btn sm primary" id="coachNextBtn">Next Jump Drill -></button>' +
+          "</div>" +
+          eloUnlockHtml +
+          (att.detail ? '<div class="coach-row">' + esc(att.detail) + "</div>" : "") +
+          '<div class="coach-row"><span class="coach-lbl ok">Why ' + esc(active.bestSan) + " wins:</span>" + esc(att.whyBestWins) + "</div>" +
+          '<div class="coach-row"><span class="coach-lbl bad">Why your game move (' + esc(active.playedSan) + ") lost:</span>" + esc(att.whyBlunderFails) + "</div>" +
+          '<div class="coach-row"><span class="coach-lbl">Why you missed it in the game:</span>' + esc(att.whyYouMissed) + "</div>" +
+          '<div class="coach-habit"><span class="coach-lbl">Check before moving:</span>' + esc(att.habitCue) + "</div>" +
+          refStripHtml +
+          "</div>";
+      } else if (att.verdict === "blunder") {
+        feedbackHtml = '<div class="coach-card bad" id="coachFeedbackCard">' +
+          '<div class="coach-head">' +
+            '<span class="coach-title bad">' + esc(att.title) + "</span>" +
+            '<span class="mono bad" style="font-size:12px;">-' + fmtInt(active.cpLoss) + " cp / -" + fmtNum(active.winPctDrop, 1) + "% win</span>" +
+          "</div>" +
+          '<div class="coach-row"><span class="coach-lbl bad">Why ' + esc(active.playedSan) + " loses:</span>" + esc(att.whyMoveFails) + "</div>" +
+          refStripHtml +
+          '<div class="coach-row"><span class="coach-lbl">Why you missed it:</span>' + esc(att.whyYouMissed) + "</div>" +
+          '<div class="coach-habit"><span class="coach-lbl">Check before moving:</span>' + esc(att.habitCue) + "</div>" +
+          '<div class="coach-actions">' +
+            (refSeq.length > 1 ? '<button type="button" class="btn sm" id="seeRefutationBtn">See Refutation</button>' : "") +
+            (!state.drillRevealed ? '<button type="button" class="btn sm" id="coachHintBtn">Hint (Piece)</button>' : "") +
+            (!state.drillRevealed ? '<button type="button" class="btn sm" id="coachRevealBtn">Show Best Move & Why</button>' : "") +
+            '<button type="button" class="btn sm primary" id="coachNextBtn">Next Drill -></button>' +
+            '<span class="muted" style="font-size:12px;align-self:center;margin-left:auto;">Click another piece on the board to retry</span>' +
+          "</div>" +
+          "</div>";
+      } else {
+        feedbackHtml = '<div class="coach-card ' + esc(att.cls || "warn") + '" id="coachFeedbackCard">' +
+          '<div class="coach-head">' +
+            '<span class="coach-title ' + esc(att.cls || "warn") + '">' + esc(att.title) + "</span>" +
+            (state.drillMissCount >= 2 ? '<span class="muted" style="font-size:12px;">Best move comparison revealed below</span>' : '<span class="muted" style="font-size:12px;">Try again on the board (2nd miss reveals best move)</span>') +
+          "</div>" +
+          '<div class="coach-row"><span class="coach-lbl">Concrete issue:</span>' + esc(att.whyMoveFails) + "</div>" +
+          '<div class="coach-row"><span class="coach-lbl">Why positions like this trip you up:</span>' + esc(att.whyYouMissed) + "</div>" +
+          '<div class="coach-habit"><span class="coach-lbl">Check before moving:</span>' + esc(att.habitCue) + "</div>" +
+          '<div class="coach-actions">' +
+            (!state.drillRevealed ? '<button type="button" class="btn sm" id="coachHintBtn">Hint (Piece)</button>' : "") +
+            (!state.drillRevealed ? '<button type="button" class="btn sm" id="coachRevealBtn">Show Best Move & Why</button>' : "") +
+            '<button type="button" class="btn sm primary" id="coachNextBtn">Next Drill -></button>' +
+          "</div>" +
+          "</div>";
+      }
     } else if (!state.drillRevealed) {
       feedbackHtml = '<div class="feedback-box">' +
-        'In this game you played <strong class="bad mono">' + esc(active.playedSan) + "</strong> (cost <strong class=\"bad mono\">-" + fmtInt(active.cpLoss) + " cp</strong>). " +
-        "Click a piece on the board to find a stronger move." +
+        'In this game you played <strong class="bad mono">' + esc(active.playedSan) + "</strong> (cost <strong class=\"bad mono\">-" + fmtInt(active.cpLoss) + " cp</strong>, clock <strong class=\"mono\">" + esc(clkTxt) + "</strong>). " +
+        "Click a piece on the board to find the winning continuation." +
         (state.drillHint ? ' <span class="ok">Hint: move the piece highlighted in green.</span>' : "") +
         "</div>";
     }
@@ -3008,19 +4665,26 @@ APP_JS = r"""
     let solutionHtml = "";
     if (state.drillRevealed) {
       const topLines = Array.isArray(active.topLines) ? active.topLines : [];
-      const pvNav = state.drillPvView ? '<div style="display:flex;gap:6px;margin-bottom:8px;align-items:center;">' +
+      const pvNav = (state.drillPvView && state.drillPvView.kind === "pv") ? '<div style="display:flex;gap:6px;margin-bottom:8px;align-items:center;">' +
         '<button type="button" class="btn sm" id="pvPrevBtn">&lt; Prev</button>' +
         '<button type="button" class="btn sm" id="pvNextBtn">Next &gt;</button>' +
         '<span class="muted mono">Line #' + (state.drillPvView.lineIdx + 1) + ", ply " + (state.drillPvView.stepIdx + 1) + "</span>" +
+        '<button type="button" class="btn sm exit-pv-btn" data-action="exit-pv">Back to Drill Position</button>' +
         "</div>" : "";
+      const showCompareText = !(att && (att.verdict === "gm" || att.verdict === "strong"));
+      const bestWhyTxt = active.whyBestWins || (att && att.whyBestWins) || active.coachingNote || "";
+      const blunderWhyTxt = active.whyBlunderFails || (att && att.whyBlunderFails) || "";
+      const playedMate = resolvePlayedMate(active);
 
-      solutionHtml = '<div class="panel" style="margin-top:12px;background:var(--bg);">' +
+      solutionHtml = '<div class="panel" id="bestMovePanel" style="margin-top:10px;background:var(--bg);">' +
         '<div style="display:flex;flex-wrap:wrap;gap:10px 18px;margin-bottom:8px;font-size:13px;">' +
-          '<span>Played: <strong class="bad mono">' + esc(active.playedSan) + "</strong> (" + fmtEvalCp(active.evalAfterCp) + ")</span>" +
-          '<span>Best: <strong class="ok mono">' + esc(active.bestSan) + "</strong> (" + fmtEvalCp(active.evalBeforeCp) + ")</span>" +
+          '<span>Played: <strong class="bad mono">' + esc(active.playedSan) + "</strong> (" + esc(fmtEvalCp(active.evalAfterCp, playedMate)) + ")</span>" +
+          '<span>Best: <strong class="ok mono">' + esc(active.bestSan) + "</strong> (" + esc(fmtEvalCp(active.evalBeforeCp, bestLine0 ? bestLine0.mate : null)) + ")</span>" +
           '<span>Drop: <strong class="warn mono">-' + fmtInt(active.cpLoss) + " cp / -" + fmtNum(active.winPctDrop, 1) + "% win</strong></span>" +
         "</div>" +
-        (active.coachingNote ? '<div style="margin-bottom:10px;color:var(--text);">' + esc(active.coachingNote) + "</div>" : "") +
+        (showCompareText && bestWhyTxt ? '<div class="coach-row" style="margin-bottom:6px;"><span class="coach-lbl ok">Why ' + esc(active.bestSan) + " wins:</span>" + esc(bestWhyTxt) + "</div>" : "") +
+        (showCompareText && blunderWhyTxt && !(att && att.verdict === "blunder") ? '<div class="coach-row" style="margin-bottom:8px;"><span class="coach-lbl bad">Why ' + esc(active.playedSan) + " failed:</span>" + esc(blunderWhyTxt) + "</div>" : "") +
+        (showCompareText && !(att && att.verdict === "blunder") && refStripHtml ? '<div style="margin-bottom:8px;">' + refStripHtml + "</div>" : "") +
         pvNav +
         '<div style="border:1px solid var(--line);border-radius:6px;">' +
         (topLines.length ? topLines.map((tl, li) => {
@@ -3028,7 +4692,7 @@ APP_JS = r"""
           return '<div class="pv-line">' +
             '<span class="pv-score">#' + (li + 1) + " " + esc(fmtEvalCp(tl.cp, tl.mate)) + "</span>" +
             pv.map((mvSan, si) => {
-              const isAct = state.drillPvView && state.drillPvView.lineIdx === li && state.drillPvView.stepIdx === si;
+              const isAct = state.drillPvView && state.drillPvView.kind === "pv" && state.drillPvView.lineIdx === li && state.drillPvView.stepIdx === si;
               return '<button type="button" class="pv-mv' + (isAct ? " active" : "") + '" data-pv="' + li + ":" + si + '">' + esc(mvSan) + "</button>";
             }).join("") +
             "</div>";
@@ -3036,7 +4700,7 @@ APP_JS = r"""
         "</div></div>";
     }
 
-    // Right column: Paginated Drill Queue
+    // Right column: Paginated Drill Queue (default 10/page, URL-synced, compact leak tags)
     const pg = paginate(list, state.drillPage, state.drillPageSize);
     state.drillPage = pg.page;
     const queueHtml = '<div class="panel">' +
@@ -3047,11 +4711,13 @@ APP_JS = r"""
         const mark = !p ? '<span class="status-mark muted">-</span>'
           : p.status === "solved" ? '<span class="status-mark ok">OK</span>'
           : '<span class="status-mark warn">RV</span>';
+        const dLeaks = drillJumpLeaks(d).slice(0, 2);
         return '<div class="drill-item' + (d.id === active.id ? " active" : "") + '" data-drill-id="' + esc(d.id) + '">' +
           mark +
           '<div style="min-width:0;">' +
             '<div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(d.themeLabel || d.theme) + ' <span class="mono bad">' + fmtInt(d.moveNumber) + (d.color === "white" ? ". " : "... ") + esc(d.playedSan) + "</span></div>" +
             '<div class="muted" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(d.opening) + " - " + esc(d.date) + "</div>" +
+            '<div class="leak-tag-row">' + dLeaks.map(lk => '<span class="leak-tag">' + esc(LEAK_SHORT_LABELS[lk] || lk) + "</span>").join("") + "</div>" +
           "</div>" +
           '<div class="mono bad" style="font-size:12px;font-weight:600;">-' + fmtInt(d.cpLoss) + "</div>" +
           "</div>";
@@ -3060,10 +4726,10 @@ APP_JS = r"""
       renderPagerHtml("drills", pg) +
       "</div>";
 
-    return '<div class="stack">' + filterBar +
+    return '<div class="stack">' + jumpBar +
       '<div class="trainer-layout">' +
         '<div class="panel">' + metaBar + boardHtml + actionRow + feedbackHtml + solutionHtml + "</div>" +
-        queueHtml +
+        '<div class="stack">' + filterBar + queueHtml + "</div>" +
       "</div></div>";
   }
 
@@ -3423,6 +5089,8 @@ APP_JS = r"""
     const snap = rm.currentSnapshot || {};
     const stages = Array.isArray(rm.stages) ? rm.stages : [];
     if (state.roadmapStage >= stages.length) state.roadmapStage = 0;
+    const eloProj = computeExpectedElo(state.analysis, getDrillProgress(), state.liveProfile);
+    const eloStrip = renderExpectedEloSummaryStrip(eloProj);
 
     const diagPanel = '<section class="panel">' +
       '<div class="panel-head"><h2>Executive Diagnosis</h2><span class="panel-sub">Estimated FIDE classical equivalent: <strong class="mono">' + fmtInt(snap.estimatedFideEquivalent) + "</strong></span></div>" +
@@ -3442,7 +5110,7 @@ APP_JS = r"""
       ).join("") : '<tr><td colspan="6" class="muted">No ranked leaks present.</td></tr>') +
       "</tbody></table></div></section>";
 
-    if (!stages.length) return '<div class="stack">' + diagPanel + "</div>";
+    if (!stages.length) return '<div class="stack">' + eloStrip + diagPanel + "</div>";
 
     const st = stages[state.roadmapStage];
     const splitColors = ["#5b9dff", "#34c77b", "#f5b942", "#c084fc", "#ff5d5d"];
@@ -3501,7 +5169,7 @@ APP_JS = r"""
         splitHtml + kpiHtml + repHtml + habitsHtml +
       "</div></section>";
 
-    return '<div class="stack">' + diagPanel + stagePanel + "</div>";
+    return '<div class="stack">' + eloStrip + diagPanel + stagePanel + "</div>";
   }
 
   // =========================================================================
@@ -3650,6 +5318,24 @@ APP_JS = r"""
     const isDefaultStatic = state.mode === "static" && uname.toLowerCase() === (CFG.defaultUser || "marvijochess").toLowerCase();
     resetBtn.hidden = isDefaultStatic;
 
+    const syncChip = document.getElementById("syncStatusChip");
+    if (syncChip) {
+      if (API_BASE) {
+        syncChip.hidden = false;
+        const dbBadgeHtml = state.dbSynced ? '<span class="db-badge" id="dbSyncedBadge">DB synced</span>' : "";
+        const syncLbl = state.lastSyncedAt ? ("Synced " + fmtRelativeTime(state.lastSyncedAt)) : "Lichess sync";
+        const msgCls = state.syncStatusTone === "ok" ? "ok" : (state.syncStatusTone === "warn" ? "warn" : "muted");
+        const msgHtml = state.syncStatusMsg ? '<span class="sync-msg ' + msgCls + '" id="syncFeedbackMsg">' + esc(state.syncStatusMsg) + "</span>" : "";
+        syncChip.innerHTML = dbBadgeHtml +
+          '<span id="syncRelativeTime">' + esc(syncLbl) + "</span>" +
+          '<button type="button" class="btn sm" id="syncLichessBtn"' + (state.syncInFlight ? " disabled" : "") + ">" + (state.syncInFlight ? "Checking..." : "Check Lichess") + "</button>" +
+          msgHtml;
+      } else {
+        syncChip.hidden = true;
+        syncChip.innerHTML = "";
+      }
+    }
+
     // Slice bar
     const sliceBar = document.getElementById("sliceBar");
     const slices = (a && a.slices) || {};
@@ -3732,6 +5418,13 @@ APP_JS = r"""
     loadStaticUser(CFG.defaultUser || "marvijochess");
   });
 
+  document.getElementById("topbar").addEventListener("click", ev => {
+    const syncBtn = ev.target.closest("#syncLichessBtn");
+    if (syncBtn && !syncBtn.disabled) {
+      triggerLichessSync(false);
+    }
+  });
+
   document.getElementById("sliceBar").addEventListener("click", ev => {
     const btn = ev.target.closest("[data-slice]");
     if (!btn) return;
@@ -3780,6 +5473,7 @@ APP_JS = r"""
     }
     const jumpMotif = t.closest("[data-jump-motif]");
     if (jumpMotif) {
+      state.drillFocus = "all";
       state.drillFilters.theme = jumpMotif.dataset.jumpMotif;
       state.drillPage = 1;
       state.activeDrillId = null;
@@ -3803,9 +5497,29 @@ APP_JS = r"""
     }
 
     // Trainer controls
+    const leakEloBtn = t.closest("[data-leak-elo-filter]");
+    if (leakEloBtn) {
+      state.drillFocus = leakEloBtn.dataset.leakEloFilter;
+      state.drillPage = 1;
+      state.activeDrillId = null;
+      syncUrl();
+      renderMainOnly();
+      return;
+    }
+    const focusBtn = t.closest("[data-focus]");
+    if (focusBtn) {
+      state.drillFocus = focusBtn.dataset.focus;
+      state.drillPage = 1;
+      state.activeDrillId = null;
+      syncUrl();
+      renderMainOnly();
+      return;
+    }
     if (t.closest("#clearDrillFiltersBtn")) {
+      state.drillFocus = "next_jump";
       state.drillFilters = { theme: "all", color: "both", phase: "all", status: "all" };
       state.drillPage = 1;
+      state.activeDrillId = null;
       syncUrl();
       renderMainOnly();
       return;
@@ -3817,20 +5531,30 @@ APP_JS = r"""
       return;
     }
     if (t.closest("#flipBoardBtn")) { state.drillFlipped = !state.drillFlipped; renderMainOnly(); return; }
-    if (t.closest("#hintDrillBtn")) { state.drillHint = true; renderMainOnly(); return; }
-    if (t.closest("#revealDrillBtn")) { state.drillRevealed = true; state.drillPvView = null; renderMainOnly(); return; }
+    if (t.closest("#hintDrillBtn") || t.closest("#coachHintBtn")) { state.drillHint = true; state.drillPvView = null; renderMainOnly(); return; }
+    if (t.closest("#revealDrillBtn") || t.closest("#coachRevealBtn")) { state.drillRevealed = true; state.drillPvView = null; renderMainOnly(); return; }
+    if (t.closest("#seeRefutationBtn")) {
+      const active = filteredDrills().find(d => d.id === state.activeDrillId);
+      if (active) {
+        const seq = getRefutationSequence(active);
+        state.drillPvView = buildRefutationPosition(active, seq.length > 1 ? 1 : 0);
+        renderMainOnly();
+      }
+      return;
+    }
     if (t.closest("#retryDrillBtn")) {
       state.drillSelectedSq = -1;
       state.drillPendingPromo = null;
       state.drillAttempt = null;
+      state.drillMissCount = 0;
       state.drillRevealed = false;
       state.drillHint = false;
       state.drillPvView = null;
       renderMainOnly();
       return;
     }
-    if (t.closest("#exitPvBtn")) { state.drillPvView = null; renderMainOnly(); return; }
-    if (t.closest("#nextUnsolvedBtn")) {
+    if (t.closest('[data-action="exit-pv"]')) { state.drillPvView = null; renderMainOnly(); return; }
+    if (t.closest("#nextUnsolvedBtn") || t.closest("#coachNextBtn")) {
       const list = filteredDrills();
       const prog = getDrillProgress();
       const idx = list.findIndex(d => d.id === state.activeDrillId);
@@ -3846,6 +5570,20 @@ APP_JS = r"""
     if (t.closest("#resetDrillsBtn")) {
       if (confirm("Reset all saved blunder drill progress for " + state.user + "?")) {
         saveDrillProgress({});
+        saveSessionStats({ solved: 0, missedBest: 0, repeatedBlunders: 0 });
+        saveEloSnapshots([]);
+        seedInitialEloSnapshot();
+        renderMainOnly();
+      }
+      return;
+    }
+
+    // Refutation step buttons
+    const refStepBtn = t.closest("[data-ref-step]");
+    if (refStepBtn) {
+      const active = filteredDrills().find(d => d.id === state.activeDrillId);
+      if (active) {
+        state.drillPvView = buildRefutationPosition(active, parseInt(refStepBtn.dataset.refStep, 10) || 0);
         renderMainOnly();
       }
       return;
@@ -3866,6 +5604,7 @@ APP_JS = r"""
       const active = filteredDrills().find(d => d.id === state.activeDrillId);
       if (active) {
         if (state.drillPvView.stepIdx <= 0) state.drillPvView = null;
+        else if (state.drillPvView.kind === "refutation") state.drillPvView = buildRefutationPosition(active, state.drillPvView.stepIdx - 1);
         else state.drillPvView = buildPvPosition(active, state.drillPvView.lineIdx, state.drillPvView.stepIdx - 1);
         renderMainOnly();
       }
@@ -3874,12 +5613,20 @@ APP_JS = r"""
     if (t.closest("#pvNextBtn") && state.drillPvView) {
       const active = filteredDrills().find(d => d.id === state.activeDrillId);
       if (active) {
-        const line = (active.topLines || [])[state.drillPvView.lineIdx];
-        const pvMoves = line ? normalizePvMoves(line.pvSan, line.san || line.uci) : [];
-        const maxIdx = pvMoves.length ? pvMoves.length - 1 : 0;
-        if (state.drillPvView.stepIdx < maxIdx) {
-          state.drillPvView = buildPvPosition(active, state.drillPvView.lineIdx, state.drillPvView.stepIdx + 1);
-          renderMainOnly();
+        if (state.drillPvView.kind === "refutation") {
+          const seq = getRefutationSequence(active);
+          if (state.drillPvView.stepIdx < seq.length - 1) {
+            state.drillPvView = buildRefutationPosition(active, state.drillPvView.stepIdx + 1);
+            renderMainOnly();
+          }
+        } else {
+          const line = (active.topLines || [])[state.drillPvView.lineIdx];
+          const pvMoves = line ? normalizePvMoves(line.pvSan, line.san || line.uci) : [];
+          const maxIdx = pvMoves.length ? pvMoves.length - 1 : 0;
+          if (state.drillPvView.stepIdx < maxIdx) {
+            state.drillPvView = buildPvPosition(active, state.drillPvView.lineIdx, state.drillPvView.stepIdx + 1);
+            renderMainOnly();
+          }
         }
       }
       return;
@@ -4046,12 +5793,14 @@ def build_page(
     default_user: str = DEFAULT_USER,
     data_base: str = DEFAULT_DATA_BASE,
     tourney_href: str = DEFAULT_TOURNEY_HREF,
+    api_base: str = DEFAULT_API_BASE,
 ) -> str:
     """Return the deterministic, self-contained HTML string for Lichess Learning."""
     config_json = json.dumps(
         {
-            "defaultUser": default_user.strip() or DEFAULT_USER,
+            "apiBase": api_base.strip().rstrip("/"),
             "dataBase": data_base.rstrip("/") or ".",
+            "defaultUser": default_user.strip() or DEFAULT_USER,
             "tourneyHref": tourney_href.strip() or DEFAULT_TOURNEY_HREF,
         },
         separators=(",", ":"),
@@ -4065,6 +5814,7 @@ def build_page(
         '<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f"<title>{html.escape(title)}</title>\n"
+        '<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 32 32\'%3E%3Crect width=\'32\' height=\'32\' rx=\'6\' fill=\'%23171a1f\'/%3E%3Ctext x=\'16\' y=\'23\' text-anchor=\'middle\' font-size=\'20\' fill=\'%235b9dff\'%3E%E2%99%9E%3C/text%3E%3C/svg%3E">\n'
         '<meta name="description" content="Full-career Stockfish 19 Lichess game analyzer, interactive blunder trainer, opening tree, clock/tilt psychology, and Road to GM planner.">\n'
         "<style>\n"
         f"{CSS.strip()}\n"
@@ -4079,6 +5829,7 @@ def build_page(
         '      <a class="handle-badge" id="profileLink" href="#" target="_blank" rel="noopener"><span id="playerBadge"></span></a>\n'
         '      <span class="source-tag" id="sourceTag">Stockfish 19 Career Report</span>\n'
         f'      <a class="btn sm" id="tourneyLink" href="{html.escape(tourney_href)}">Live Tournament</a>\n'
+        '      <span class="sync-chip" id="syncStatusChip" hidden></span>\n'
         "    </div>\n"
         '    <form class="user-form" id="userForm" autocomplete="off">\n'
         '      <label class="sr-only" for="userInput">Lichess username</label>\n'
@@ -4119,12 +5870,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--default-user", default=DEFAULT_USER, help="Default pre-analyzed Lichess username")
     parser.add_argument("--data-base", default=DEFAULT_DATA_BASE, help="Base URL/path for <user>-analysis.json and <user>-games.json")
     parser.add_argument("--tourney-href", default=DEFAULT_TOURNEY_HREF, help="Href for the Live Tournament back-link")
+    parser.add_argument("--api-base", default=DEFAULT_API_BASE, help="Optional backend API base URL (e.g. /api/lichess-learning); empty disables backend calls")
     args = parser.parse_args(argv)
 
     page = build_page(
         default_user=args.default_user,
         data_base=args.data_base,
         tourney_href=args.tourney_href,
+        api_base=args.api_base,
     )
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
