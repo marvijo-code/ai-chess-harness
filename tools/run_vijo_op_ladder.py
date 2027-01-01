@@ -394,7 +394,7 @@ class Publisher:
         self.archives: deque = deque()
         self.closing = False
         self.ssh: subprocess.Popen | None = None
-        self.ssh_at = self.slot_at = self.sent_at = self.warned_at = -1e9
+        self.ssh_at = self.slot_at = self.warned_at = -1e9
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
@@ -460,7 +460,6 @@ class Publisher:
                 body, finished = match.encode(live=True)
                 self._post("/ingest/state", body)
                 match.closed_on_page = finished
-                self.sent_at = time.monotonic()
                 while self.thinking:
                     thought = self.thinking.popleft()
                     if thought["tournament_id"] == match.id:
