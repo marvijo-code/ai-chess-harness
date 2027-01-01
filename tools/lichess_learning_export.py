@@ -24,30 +24,68 @@ DEFAULT_TOURNEY_HREF = "/ai-chess/"
 DEFAULT_API_BASE = ""
 
 CSS = r"""
+:root, html[data-theme="salon"] {
+  color-scheme: dark;
+  --bg: #151210;
+  --panel: #1a1613;
+  --panel-2: #241f1a;
+  --line: #2f2923;
+  --line-strong: #52473c;
+  --text: #f2eadf;
+  --muted: #a89c8c;
+  --accent: #c68b59;
+  --on-accent: #1b1209;
+  --ok: #83c38e;
+  --warn: #e2b35c;
+  --bad: #e5735f;
+  --neutral: #7d7063;
+  --sq-light: #e4cda3;
+  --sq-dark: #91643a;
+  --sq-hl: rgba(214, 133, 45, 0.48);
+  --sq-sel: rgba(255, 224, 146, 0.58);
+  --coord-on-dark: #ead7b4;
+  --coord-on-light: #7a5130;
+  --eval-bg: #2b241e;
+  --eval-fill: #f3ebdf;
+  --series-blue: #85abd9;
+}
+html[data-theme="ivory"] {
+  color-scheme: light;
+  --bg: #faf8f4;
+  --panel: #f3f0e9;
+  --panel-2: #e9e4da;
+  --line: #e2dccf;
+  --line-strong: #c3b9a6;
+  --text: #1e1b17;
+  --muted: #6d665a;
+  --accent: #1f5e43;
+  --on-accent: #ffffff;
+  --ok: #1d7348;
+  --warn: #8f5c06;
+  --bad: #ae3527;
+  --neutral: #a59c8c;
+  --sq-light: #efe3ce;
+  --sq-dark: #b18459;
+  --sq-hl: rgba(226, 170, 40, 0.46);
+  --sq-sel: rgba(31, 94, 67, 0.42);
+  --coord-on-dark: #f6ecda;
+  --coord-on-light: #8a6038;
+  --eval-bg: #332e28;
+  --eval-fill: #fffdf9;
+  --series-blue: #2d5f9e;
+}
 :root {
-  --bg: #0e1013;
-  --panel: #171a1f;
-  --panel-2: #1e2229;
-  --line: #2a2f38;
-  --text: #eef1f5;
-  --muted: #9aa3af;
-  --accent: #5b9dff;
-  --ok: #34c77b;
-  --warn: #f5b942;
-  --bad: #ff5d5d;
-  --sq-light: #eef0f3;
-  --sq-dark: #a9afb9;
-  --sq-hl: rgba(245, 185, 66, 0.36);
-  --sq-sel: rgba(91, 157, 255, 0.45);
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --mono: ui-monospace, "Cascadia Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body {
   margin: 0;
   padding: 0;
   background: var(--bg);
   color: var(--text);
-  font: 14px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  font: 14px/1.5 "Segoe UI Variable Text", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 body { min-height: 100vh; overflow-x: hidden; }
@@ -64,13 +102,9 @@ button { cursor: pointer; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 
 /* ---- Topbar ---- */
-.topbar {
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
-  padding: 10px 16px;
-}
+.topbar { border-bottom: 1px solid var(--line); padding: 12px 28px; }
 .topbar-inner {
-  max-width: 1380px;
+  max-width: 1360px;
   margin: 0 auto;
   display: flex;
   flex-wrap: wrap;
@@ -78,76 +112,18 @@ button { cursor: pointer; }
   justify-content: space-between;
   gap: 10px 16px;
 }
-.brand-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  min-width: 0;
-}
-.brand-row h1 {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-}
-.handle-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--panel-2);
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-}
-.source-tag {
-  font-size: 12px;
-  color: var(--muted);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 2px 8px;
-  background: var(--bg);
-}
-.source-tag.live-api { color: var(--warn); border-color: rgba(245, 185, 66, 0.45); }
-.sync-chip {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 7px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg);
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.sync-chip[hidden] { display: none; }
-.db-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 4px;
-  border: 1px solid rgba(52, 199, 123, 0.45);
-  background: rgba(52, 199, 123, 0.12);
-  color: var(--ok);
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.sync-msg { font-size: 11.5px; }
+.brand { margin: 0; font: 500 26px/1.1 var(--serif); letter-spacing: -0.01em; white-space: nowrap; }
+.top-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 6px 11px;
-  border-radius: 6px;
+  gap: 8px;
+  min-height: 36px;
+  padding: 7px 14px;
+  border-radius: 9px;
   border: 1px solid var(--line);
-  background: var(--panel-2);
+  background: transparent;
   color: var(--text);
   font-size: 13px;
   font-weight: 500;
@@ -156,124 +132,92 @@ button { cursor: pointer; }
   white-space: nowrap;
   transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
 }
-.btn:hover { border-color: var(--accent); text-decoration: none; }
-.btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #09111d; font-weight: 600; }
-.btn.primary:hover { background: #74adff; border-color: #74adff; }
-.btn.subtle { background: transparent; }
-.btn.sm { padding: 4px 8px; font-size: 12px; }
-.btn.active { border-color: var(--accent); background: rgba(91, 157, 255, 0.14); color: var(--text); }
-.user-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
+.btn:hover { border-color: var(--line-strong); background: var(--panel-2); text-decoration: none; }
+.btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.primary:hover { background: color-mix(in srgb, var(--accent) 86%, var(--text)); }
+.btn.subtle { border-color: transparent; color: var(--muted); }
+.btn.subtle:hover { color: var(--text); }
+.btn.sm { min-height: 30px; padding: 4px 10px; font-size: 12.5px; }
+.btn.icon { width: 36px; padding: 0; }
+.btn.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.btn:focus-visible, .select:focus-visible, .input:focus-visible, summary:focus-visible, .tab-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .input, .select {
+  min-height: 36px;
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 5px 9px;
+  border-radius: 9px;
+  padding: 6px 10px;
   font-size: 13px;
   color: var(--text);
   min-width: 0;
-  outline: none;
+  max-width: 100%;
   transition: border-color 120ms ease;
 }
-.input:focus, .select:focus { border-color: var(--accent); }
-.input.user-in { width: 165px; }
-
-/* ---- Slice bar & Tabs ---- */
-.controls-shell {
-  background: var(--bg);
-  border-bottom: 1px solid var(--line);
-  padding: 0 16px;
-}
-.controls-inner {
-  max-width: 1380px;
-  margin: 0 auto;
-}
-.slice-bar {
+.input:hover, .select:hover { border-color: var(--line-strong); }
+.menu { position: relative; }
+.menu > summary { list-style: none; cursor: pointer; }
+.menu > summary::-webkit-details-marker { display: none; }
+.menu-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 40;
+  width: min(320px, calc(100vw - 32px));
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 0;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  border-bottom: 1px solid var(--line);
-}
-.slice-label {
-  font-size: 12px;
-  color: var(--muted);
-  margin-right: 4px;
-  white-space: nowrap;
-}
-.slice-btn {
-  padding: 4px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
   background: var(--panel);
-  color: var(--muted);
-  font-size: 12.5px;
-  white-space: nowrap;
-  flex: none;
-  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.3);
 }
-.slice-btn:hover { color: var(--text); border-color: #424a59; }
-.slice-btn.active {
-  color: var(--text);
-  border-color: var(--accent);
-  background: rgba(91, 157, 255, 0.14);
-  font-weight: 600;
-}
-.slice-count {
-  margin-left: auto;
-  font-size: 12.5px;
-  color: var(--muted);
-  white-space: nowrap;
-  padding-left: 8px;
-}
-.tab-bar {
-  display: flex;
-  align-items: stretch;
-  gap: 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
+.sync-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--neutral); flex: none; }
+.sync-dot.on { background: var(--ok); }
+.source-tag { font-size: 12px; color: var(--muted); }
+.source-tag.live-api { color: var(--warn); }
+.sync-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.sync-chip[hidden] { display: none; }
+.db-badge { color: var(--ok); font-weight: 600; white-space: nowrap; }
+.sync-msg { font-size: 12px; }
+.user-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
+.user-form .user-in { grid-column: 1 / -1; }
+.user-form #resetDefaultBtn { grid-column: 1 / -1; }
+
+/* ---- Tabs ---- */
+.tab-shell { border-bottom: 1px solid var(--line); padding: 0 28px; }
+.tab-inner { max-width: 1360px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.tab-bar { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; min-width: 0; }
 .tab-bar::-webkit-scrollbar { display: none; }
 .tab-btn {
   background: transparent;
   border: 0;
   border-bottom: 2px solid transparent;
-  padding: 10px 12px;
+  margin-bottom: -1px;
+  padding: 12px 10px 11px;
   color: var(--muted);
   font-size: 13.5px;
-  font-weight: 500;
   white-space: nowrap;
   flex: none;
-  transition: color 120ms ease, border-color 120ms ease;
 }
 .tab-btn:hover { color: var(--text); }
-.tab-btn.active {
-  color: var(--text);
-  border-bottom-color: var(--accent);
-  font-weight: 600;
-}
+.tab-btn.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.slice-count { font-size: 12px; color: var(--muted); white-space: nowrap; }
 
 /* ---- Main workspace ---- */
 .main-wrap {
-  max-width: 1380px;
+  max-width: 1416px;
   margin: 0 auto;
-  padding: 12px 16px;
+  padding: 18px 28px 32px;
 }
 .stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
 .panel {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 14px 16px;
+  border-radius: 14px;
+  padding: 18px 20px;
   min-width: 0;
 }
 .panel-head {
@@ -286,7 +230,8 @@ button { cursor: pointer; }
 }
 .panel-head h2 {
   margin: 0;
-  font-size: 15px;
+  font-family: var(--serif);
+  font-size: 18px;
   font-weight: 600;
   color: var(--text);
 }
@@ -341,9 +286,9 @@ th {
   white-space: nowrap;
 }
 tr:last-child td { border-bottom: 0; }
-tbody tr:hover { background: rgba(255, 255, 255, 0.025); }
+tbody tr:hover { background: color-mix(in srgb, var(--text) 3%, transparent); }
 tbody tr.clickable { cursor: pointer; }
-tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
+tbody tr.selected { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .r { text-align: right; }
 .c { text-align: center; }
 
@@ -357,7 +302,7 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   background: var(--panel-2);
 }
 .wdl-w { background: var(--ok); }
-.wdl-d { background: #6b7280; }
+.wdl-d { background: var(--neutral); }
 .wdl-l { background: var(--bad); }
 .hbar-track {
   height: 8px;
@@ -453,21 +398,43 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
 /* ---- Chessboard & Blunder Trainer ---- */
 .trainer-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 380px);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 420px);
+  gap: 32px;
   align-items: start;
 }
+.board-col { width: 100%; max-width: calc(max(340px, 100vh - 250px) + 30px); margin: 0 auto; min-width: 0; }
+.board-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.board-title { margin: 0; font: 500 20px/1.3 var(--serif); min-width: 0; }
+.board-title span { color: var(--muted); }
+.board-clock { font-family: var(--mono); font-size: 18px; white-space: nowrap; }
+.board-meta { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 2px 0 10px; font-size: 12.5px; color: var(--muted); }
+.board-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; padding-left: 30px; }
 .board-stage {
   display: grid;
-  grid-template-columns: 24px minmax(0, 444px);
+  grid-template-columns: 22px minmax(0, 1fr);
   gap: 8px;
   align-items: stretch;
-  max-width: 476px;
 }
+.side { display: flex; flex-direction: column; min-width: 0; border-left: 1px solid var(--line); padding-left: 28px; }
+.side-block { padding: 16px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.side-block:first-child { padding-top: 2px; }
+.side-block:last-child { border-bottom: 0; }
+.side-title { margin: 0 0 8px; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font: 500 18px/1.3 var(--serif); }
+.elo-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; color: var(--muted); }
+.elo-line strong { font: 600 26px/1.15 var(--serif); color: var(--text); font-variant-numeric: lining-nums tabular-nums; margin-left: 2px; }
+.elo-line strong.ok { color: var(--ok); }
+.elo-sub { margin: 4px 0 10px; font-size: 12.5px; color: var(--muted); }
+.disclosure > summary { cursor: pointer; font-size: 12.5px; color: var(--muted); width: fit-content; }
+.disclosure > summary:hover { color: var(--text); }
+.disclosure-body { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; }
+.focus-row { display: flex; gap: 8px; }
+.focus-row .select { flex: 1 1 auto; }
+.filter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.queue-list { display: flex; flex-direction: column; }
 .eval-bar {
   position: relative;
-  width: 24px;
-  background: #232730;
+  width: 22px;
+  background: var(--eval-bg);
   border: 1px solid var(--line);
   border-radius: 4px;
   overflow: hidden;
@@ -478,7 +445,7 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
 .eval-bar.flipped { justify-content: flex-start; }
 .eval-fill {
   width: 100%;
-  background: #e9edf2;
+  background: var(--eval-fill);
   transition: height 180ms ease;
 }
 .eval-num {
@@ -498,10 +465,10 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   position: relative;
   width: 100%;
   aspect-ratio: 1 / 1;
-  border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: 6px;
   overflow: hidden;
   user-select: none;
+  box-shadow: 0 18px 40px -22px rgba(0, 0, 0, 0.55);
   background: var(--sq-dark);
 }
 .chessboard-svg {
@@ -534,30 +501,10 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   justify-content: center;
 }
 .promo-btn:hover { border-color: var(--accent); }
-.drill-meta-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px 10px;
-  padding: 6px 10px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  margin-bottom: 8px;
-  font-size: 12.5px;
-}
 .feedback-box {
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg);
-  margin-top: 10px;
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 1.6;
 }
-.feedback-box.ok { border-color: rgba(52, 199, 123, 0.55); background: rgba(52, 199, 123, 0.08); }
-.feedback-box.bad { border-color: rgba(255, 93, 93, 0.55); background: rgba(255, 93, 93, 0.08); }
-.feedback-box.warn { border-color: rgba(245, 185, 66, 0.55); background: rgba(245, 185, 66, 0.08); }
 .pv-line {
   display: flex;
   flex-wrap: wrap;
@@ -584,150 +531,33 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   color: var(--text);
 }
 .pv-mv:hover { border-color: var(--line); background: var(--panel-2); }
-.pv-mv.active { border-color: var(--accent); background: rgba(91, 157, 255, 0.18); }
+.pv-mv.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .drill-item {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  gap: 4px 8px;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--line);
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  padding: 9px 10px;
+  margin: 0 -10px;
+  border-radius: 9px;
   cursor: pointer;
   align-items: center;
-  transition: background-color 100ms ease;
 }
-.drill-item:last-child { border-bottom: 0; }
 .drill-item:hover { background: var(--panel-2); }
-.drill-item.active { background: rgba(91, 157, 255, 0.14); }
+.drill-item.active { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.drill-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drill-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drill-loss { text-align: right; font-size: 12.5px; color: var(--muted); }
 .status-mark { font-family: var(--mono); font-size: 12px; font-weight: 700; text-align: center; }
 
-/* ---- Next Elo Jump focus bar & Coach feedback ---- */
-.jump-bar {
-  padding: 6px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.jump-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px 8px;
-}
-.jump-identity {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px 8px;
-  min-width: 0;
-}
-.jump-range {
-  font-family: var(--mono);
-  font-weight: 700;
-  font-size: 13px;
-  padding: 1px 7px;
-  border-radius: 5px;
-  border: 1px solid rgba(91, 157, 255, 0.5);
-  background: rgba(91, 157, 255, 0.12);
-  color: var(--text);
-  white-space: nowrap;
-}
-.jump-stage-title {
-  font-weight: 600;
-  font-size: 13px;
-  color: var(--text);
-}
-.jump-kpis {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px 7px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.jump-kpi {
-  padding: 1px 6px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: var(--bg);
-  white-space: nowrap;
-}
-.jump-right {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  margin-left: auto;
-  min-width: 0;
-}
-.jump-mastery {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.jump-meter {
-  width: 72px;
-  height: 7px;
-  border-radius: 3px;
-  background: var(--panel-2);
-  border: 1px solid var(--line);
-  overflow: hidden;
-}
-.jump-meter-fill {
-  height: 100%;
-  background: var(--ok);
-}
-.jump-session {
-  font-size: 11.5px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.focus-pills {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  padding-bottom: 2px;
-}
-.focus-pill {
-  flex: none;
-  padding: 4px 9px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
-}
-.focus-pill:hover { color: var(--text); border-color: #464f60; }
-.focus-pill.active {
-  color: var(--text);
-  border-color: var(--accent);
-  background: rgba(91, 157, 255, 0.16);
-  font-weight: 600;
-}
-.focus-pill .pill-elo { color: var(--warn); font-family: var(--mono); font-weight: 600; margin-left: 3px; }
-.focus-pill .pill-cnt { color: var(--muted); font-family: var(--mono); margin-left: 4px; }
+/* ---- Next Elo Jump plan details ---- */
+.jump-range { font-family: var(--mono); font-weight: 700; white-space: nowrap; }
+.jump-stage-title { font-weight: 600; font-size: 13px; }
+.jump-kpis { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--muted); }
+.jump-meter { height: 5px; border-radius: 3px; background: var(--panel-2); overflow: hidden; margin-bottom: 10px; }
+.jump-meter-fill { height: 100%; background: var(--accent); }
+.jump-session { font-size: 12px; color: var(--muted); }
 
-/* ---- Current Elo vs Expected New Elo Projection Card ---- */
-.elo-proj-card {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 6px 12px;
-  align-items: center;
-  padding: 5px 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg);
-  min-width: 0;
-}
-.elo-proj-card.no-spark { grid-template-columns: auto minmax(0, 1fr); }
+/* ---- Current Elo vs Expected New Elo ---- */
 .elo-kpis {
   display: flex;
   align-items: center;
@@ -760,8 +590,8 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   font-weight: 700;
   padding: 0 5px;
   border-radius: 4px;
-  border: 1px solid rgba(52, 199, 123, 0.5);
-  background: rgba(52, 199, 123, 0.14);
+  border: 1px solid color-mix(in srgb, var(--ok) 50%, transparent);
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
   color: var(--ok);
   white-space: nowrap;
 }
@@ -770,40 +600,6 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   background: var(--panel-2);
   color: var(--muted);
 }
-.elo-gauge-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.elo-dual-bars {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.elo-bar-row {
-  display: grid;
-  grid-template-columns: 68px minmax(0, 1fr) 40px;
-  gap: 6px;
-  align-items: center;
-  font-size: 10.5px;
-  line-height: 1.2;
-}
-.elo-bar-track {
-  position: relative;
-  height: 6px;
-  border-radius: 3px;
-  background: var(--panel-2);
-  border: 1px solid var(--line);
-  overflow: hidden;
-}
-.elo-bar-fill {
-  height: 100%;
-  border-radius: 2px;
-  transition: width 180ms ease;
-}
-.elo-bar-fill.cur { background: #6b7688; }
-.elo-bar-fill.exp { background: var(--ok); }
 .elo-leak-pills {
   display: flex;
   flex-wrap: wrap;
@@ -823,20 +619,14 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
 .elo-leak-pill:hover { border-color: var(--accent); color: var(--text); }
 .elo-leak-pill.active {
   border-color: var(--accent);
-  background: rgba(91, 157, 255, 0.16);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--text);
   font-weight: 600;
 }
 .elo-leak-pill .lk-earn { color: var(--ok); font-weight: 700; }
-.elo-spark-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
-  min-width: 152px;
-}
-.elo-spark-title { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
-.elo-spark-svg { width: 168px; height: 42px; display: block; }
+.elo-spark-wrap { display: flex; flex-direction: column; gap: 2px; }
+.elo-spark-title { font-size: 12px; color: var(--muted); }
+.elo-spark-svg { width: 100%; max-width: 260px; height: 48px; display: block; }
 .elo-summary-strip {
   display: flex;
   flex-wrap: wrap;
@@ -851,26 +641,25 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   gap: 6px;
   padding: 3px 8px;
   border-radius: 5px;
-  border: 1px solid rgba(52, 199, 123, 0.45);
-  background: rgba(52, 199, 123, 0.12);
+  border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
   color: var(--ok);
   font-size: 12px;
   font-weight: 600;
 }
 .coach-card {
-  padding: 12px 14px;
+  padding: 14px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 12px;
   background: var(--bg);
-  margin-top: 10px;
   font-size: 13px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-.coach-card.ok { border-color: rgba(52, 199, 123, 0.6); background: rgba(52, 199, 123, 0.08); }
-.coach-card.bad { border-color: rgba(255, 93, 93, 0.65); background: rgba(255, 93, 93, 0.09); }
-.coach-card.warn { border-color: rgba(245, 185, 66, 0.6); background: rgba(245, 185, 66, 0.08); }
+.coach-card.ok { border-color: color-mix(in srgb, var(--ok) 60%, transparent); background: color-mix(in srgb, var(--ok) 8%, transparent); }
+.coach-card.bad { border-color: color-mix(in srgb, var(--bad) 65%, transparent); background: color-mix(in srgb, var(--bad) 9%, transparent); }
+.coach-card.warn { border-color: color-mix(in srgb, var(--warn) 60%, transparent); background: color-mix(in srgb, var(--warn) 8%, transparent); }
 .coach-head {
   display: flex;
   flex-wrap: wrap;
@@ -962,8 +751,8 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
   background: var(--bg);
   transition: border-color 120ms ease, background-color 120ms ease;
 }
-.stage-tab:hover { border-color: #464f60; }
-.stage-tab.active { border-color: var(--accent); background: rgba(91, 157, 255, 0.12); }
+.stage-tab:hover { border-color: var(--line-strong); }
+.stage-tab.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .stage-tab-num { font-size: 11.5px; color: var(--muted); }
 .stage-tab-range { font-size: 14px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
 .stage-tab-name { font-size: 12px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1015,32 +804,40 @@ tbody tr.selected { background: rgba(91, 157, 255, 0.12); }
 @media (max-width: 1080px) {
   .stat-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .stat-cell { border-bottom: 1px solid var(--line); }
-  .trainer-layout { grid-template-columns: minmax(0, 1fr); }
+  .trainer-layout { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .board-col { max-width: 640px; }
+  .side { border-left: 0; padding-left: 0; max-width: 640px; width: 100%; margin: 0 auto; }
+  .side #coachBlock { order: -1; padding-top: 2px; }
+  .slice-count { display: none; }
   .grid-2 { grid-template-columns: minmax(0, 1fr); }
   .stage-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .elo-proj-card, .elo-proj-card.no-spark { grid-template-columns: minmax(0, 1fr); }
-  .elo-spark-wrap { align-items: flex-start; }
 }
 @media (max-width: 720px) {
-  .topbar { padding: 8px 12px; }
-  .controls-shell { padding: 0 12px; }
-  .main-wrap { padding: 12px; }
+  .topbar { padding: 10px 14px; }
+  .brand { font-size: 22px; }
+  .topbar-inner { position: relative; }
+  .menu { position: static; }
+  #themeToggleBtn { position: absolute; right: 0; top: -4px; }
+  .top-actions { width: 100%; flex-wrap: nowrap; gap: 8px; }
+  .top-actions #sliceSel { flex: 1 1 auto; }
+  .wide-only { display: none; }
+  .menu-pop { left: 0; right: auto; }
+  .top-actions #tourneyLink { padding: 7px 8px; }
+  .tab-shell { padding: 0 8px; }
+  .main-wrap { padding: 14px; }
   .stat-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tree-layout { grid-template-columns: minmax(0, 1fr); }
   .tree-layout .mini-board-col { max-width: 260px; margin: 0 auto; width: 100%; }
   .leak-row { grid-template-columns: minmax(0, 1fr) 68px 80px; }
   .leak-row .leak-bar-cell { grid-column: 1 / -1; }
-  .board-stage { grid-template-columns: 18px minmax(0, 1fr); max-width: 100%; }
-  .eval-bar { width: 18px; }
-  .input.user-in { width: 135px; }
+  .board-stage { grid-template-columns: 16px minmax(0, 1fr); gap: 6px; }
+  .eval-bar { width: 16px; }
+  .eval-num { display: none; }
+  .board-actions { padding-left: 22px; }
+  .board-title { font-size: 17px; }
   .stage-tabs { grid-template-columns: minmax(0, 1fr); }
-  .jump-right { margin-left: 0; width: 100%; justify-content: space-between; }
-  .jump-session { white-space: normal; }
-  .jump-kpi { white-space: normal; }
   .elo-kpis { gap: 6px 10px; }
   .elo-kpi-box { border-right: 0; padding-right: 4px; }
-  .elo-bar-row { grid-template-columns: 62px minmax(0, 1fr) 38px; }
-  .elo-spark-svg { width: 100%; max-width: 220px; }
 }
 """
 
@@ -1757,7 +1554,7 @@ APP_JS = r"""
           refutationPvSan: refPvSan,
           refutationFirstUci: refFirstUci,
           arrowUci: bestUci,
-          arrowColor: "#34c77b"
+          arrowColor: "var(--ok)"
         };
       }
 
@@ -1786,7 +1583,7 @@ APP_JS = r"""
               refutationPvSan: refPvSan,
               refutationFirstUci: refFirstUci,
               arrowUci: bestUci,
-              arrowColor: "#34c77b"
+              arrowColor: "var(--ok)"
             };
           }
         } else if (bestCp != null && mCpTop != null && !(mMateTop != null && mMateTop < 0)) {
@@ -1805,7 +1602,7 @@ APP_JS = r"""
               refutationPvSan: refPvSan,
               refutationFirstUci: refFirstUci,
               arrowUci: bestUci,
-              arrowColor: "#34c77b"
+              arrowColor: "var(--ok)"
             };
           }
         }
@@ -1826,7 +1623,7 @@ APP_JS = r"""
           refutationPvSan: refPvSan,
           refutationFirstUci: refFirstUci,
           arrowUci: refFirstUci,
-          arrowColor: "#ff5d5d"
+          arrowColor: "var(--bad)"
         };
       }
 
@@ -1875,7 +1672,7 @@ APP_JS = r"""
           refutationPvSan: refPvSan,
           refutationFirstUci: refFirstUci,
           arrowUci: oppReplyUci,
-          arrowColor: "#ff5d5d"
+          arrowColor: "var(--bad)"
         };
       }
 
@@ -1928,7 +1725,7 @@ APP_JS = r"""
           refutationPvSan: refPvSan,
           refutationFirstUci: refFirstUci,
           arrowUci: mateMove.uci.toLowerCase(),
-          arrowColor: "#ff5d5d"
+          arrowColor: "var(--bad)"
         };
       }
 
@@ -1964,7 +1761,7 @@ APP_JS = r"""
           refutationPvSan: refPvSan,
           refutationFirstUci: refFirstUci,
           arrowUci: cmv.uci.toLowerCase(),
-          arrowColor: "#ff5d5d"
+          arrowColor: "var(--bad)"
         };
       }
 
@@ -1983,7 +1780,7 @@ APP_JS = r"""
           refutationPvSan: refPvSan,
           refutationFirstUci: refFirstUci,
           arrowUci: bestFork.uci.toLowerCase(),
-          arrowColor: "#ff5d5d"
+          arrowColor: "var(--bad)"
         };
       }
 
@@ -2239,9 +2036,9 @@ APP_JS = r"""
     return '<div class="elo-spark-wrap" title="Training Elo trajectory (dashed: current Lichess Elo, green: expected new Elo)">' +
       '<span class="elo-spark-title">Training Elo Trajectory (' + pts.length + " pts)</span>" +
       '<svg class="elo-spark-svg" id="eloSparklineSvg" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Training Elo trajectory sparkline">' +
-        '<line x1="' + padL + '" y1="' + baseY.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + baseY.toFixed(1) + '" stroke="#6b7688" stroke-width="1.2" stroke-dasharray="3,2"/>' +
-        '<polyline fill="none" stroke="#34c77b" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="' + linePts + '"/>' +
-        '<circle cx="' + lastX.toFixed(1) + '" cy="' + lastY.toFixed(1) + '" r="3" fill="#34c77b" stroke="#0e1013" stroke-width="1"/>' +
+        '<line x1="' + padL + '" y1="' + baseY.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + baseY.toFixed(1) + '" stroke="var(--neutral)" stroke-width="1.2" stroke-dasharray="3,2"/>' +
+        '<polyline fill="none" stroke="var(--ok)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="' + linePts + '"/>' +
+        '<circle cx="' + lastX.toFixed(1) + '" cy="' + lastY.toFixed(1) + '" r="3" fill="var(--ok)" stroke="var(--panel)" stroke-width="1"/>' +
       "</svg></div>";
   }
 
@@ -2257,7 +2054,7 @@ APP_JS = r"""
       "</div>" +
       '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">' +
         '<span class="muted mono" style="font-size:12px;">' + fmtInt(proj.solvedCount) + "/" + fmtInt(proj.totalDrills) + " drills solved (" + fmtPct(proj.progressPct, 0) + " of jump)</span>" +
-        '<button type="button" class="btn sm primary" data-jump-tab="trainer">Train Next Elo Jump -></button>' +
+        '<button type="button" class="btn sm primary" data-jump-tab="trainer">Train Next Elo Jump &rarr;</button>' +
       "</div>" +
     "</section>";
   }
@@ -2321,6 +2118,7 @@ APP_JS = r"""
   const state = {
     user: initQ.user,
     mode: initQ.liveMode ? "live" : "static",
+    openPanels: { elo: false, filters: false },
     loading: true,
     initialized: false,
     progressText: "",
@@ -3800,11 +3598,11 @@ APP_JS = r"""
       "</div>" +
       (showNav
         ? '<div class="pager-right">' +
-            '<button type="button" class="btn sm" data-pager-go="' + esc(idPrefix) + ':1"' + (pg.page <= 1 ? " disabled" : "") + ">First</button>" +
-            '<button type="button" class="btn sm" data-pager-go="' + esc(idPrefix) + ":" + (pg.page - 1) + '"' + (pg.page <= 1 ? " disabled" : "") + ">Prev</button>" +
-            '<span class="mono">Page ' + pg.page + " / " + pg.totalPages + "</span>" +
-            '<button type="button" class="btn sm" data-pager-go="' + esc(idPrefix) + ":" + (pg.page + 1) + '"' + (pg.page >= pg.totalPages ? " disabled" : "") + ">Next</button>" +
-            '<button type="button" class="btn sm" data-pager-go="' + esc(idPrefix) + ":" + pg.totalPages + '"' + (pg.page >= pg.totalPages ? " disabled" : "") + ">Last</button>" +
+            '<button type="button" class="btn sm subtle" aria-label="First page" data-pager-go="' + esc(idPrefix) + ':1"' + (pg.page <= 1 ? " disabled" : "") + ">&laquo;</button>" +
+            '<button type="button" class="btn sm subtle" aria-label="Previous page" data-pager-go="' + esc(idPrefix) + ":" + (pg.page - 1) + '"' + (pg.page <= 1 ? " disabled" : "") + ">&lsaquo;</button>" +
+            '<span class="mono">' + pg.page + " / " + pg.totalPages + "</span>" +
+            '<button type="button" class="btn sm subtle" aria-label="Next page" data-pager-go="' + esc(idPrefix) + ":" + (pg.page + 1) + '"' + (pg.page >= pg.totalPages ? " disabled" : "") + ">&rsaquo;</button>" +
+            '<button type="button" class="btn sm subtle" aria-label="Last page" data-pager-go="' + esc(idPrefix) + ":" + pg.totalPages + '"' + (pg.page >= pg.totalPages ? " disabled" : "") + ">&raquo;</button>" +
           "</div>"
         : "") +
       "</div>";
@@ -3875,8 +3673,8 @@ APP_JS = r"""
       const rankCh = flipped ? String(i + 1) : String(8 - i);
       const darkBottom = ((7 + i) % 2) === 1;
       const darkLeft = (i % 2) === 1;
-      coords += '<text x="' + (i * sq + sq - 4) + '" y="' + (size - 4) + '" text-anchor="end" font-size="11" font-weight="700" fill="' + (darkBottom ? "#eef0f3" : "#4b5260") + '" pointer-events="none">' + fileCh + "</text>";
-      coords += '<text x="4" y="' + (i * sq + 13) + '" text-anchor="start" font-size="11" font-weight="700" fill="' + (darkLeft ? "#eef0f3" : "#4b5260") + '" pointer-events="none">' + rankCh + "</text>";
+      coords += '<text x="' + (i * sq + sq - 4) + '" y="' + (size - 4) + '" text-anchor="end" font-size="11" font-weight="700" fill="' + (darkBottom ? "var(--coord-on-dark)" : "var(--coord-on-light)") + '" pointer-events="none">' + fileCh + "</text>";
+      coords += '<text x="4" y="' + (i * sq + 13) + '" text-anchor="start" font-size="11" font-weight="700" fill="' + (darkLeft ? "var(--coord-on-dark)" : "var(--coord-on-light)") + '" pointer-events="none">' + rankCh + "</text>";
     }
 
     // Arrows using SVG <marker> arrowheads (supports { from, to, color } or { uci, color })
@@ -3903,7 +3701,7 @@ APP_JS = r"""
         const ux = dx / len, uy = dy / len;
         const sx = x1 + ux * 10, sy = y1 + uy * 10;
         const ex = x2 - ux * 16, ey = y2 - uy * 16;
-        const col = ar.color || "#34c77b";
+        const col = ar.color || "var(--ok)";
         const mkId = "arr-" + col.replace(/[^a-zA-Z0-9]/g, "");
         if (!seenMarkers.has(mkId)) {
           seenMarkers.add(mkId);
@@ -4023,9 +3821,9 @@ APP_JS = r"""
 
   function renderRatingTrajectoryPanel(rh, yearly) {
     const seriesMeta = [
-      { key: "Blitz", color: "#5b9dff" },
-      { key: "Rapid", color: "#34c77b" },
-      { key: "Bullet", color: "#f5b942" }
+      { key: "Blitz", color: "var(--series-blue)" },
+      { key: "Rapid", color: "var(--ok)" },
+      { key: "Bullet", color: "var(--warn)" }
     ];
     const activeSeries = seriesMeta.filter(s => state.ratingSeries[s.key] && Array.isArray(rh[s.key]) && rh[s.key].length);
     let minT = Infinity, maxT = -Infinity, minR = Infinity, maxR = -Infinity;
@@ -4058,8 +3856,8 @@ APP_JS = r"""
       for (let i = 0; i <= steps; i++) {
         const rv = rLo + ((rHi - rLo) * i) / steps;
         const y = yOf(rv);
-        grid += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="#252a33" stroke-width="1"/>';
-        grid += '<text x="' + (padL - 8) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end" font-size="11" fill="#9aa3af">' + Math.round(rv) + "</text>";
+        grid += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--line)" stroke-width="1"/>';
+        grid += '<text x="' + (padL - 8) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end" font-size="11" fill="var(--muted)">' + Math.round(rv) + "</text>";
       }
 
       const startYear = new Date(minT).getUTCFullYear();
@@ -4068,8 +3866,8 @@ APP_JS = r"""
         const yt = Date.UTC(yr, 0, 1);
         if (yt >= minT && yt <= maxT) {
           const x = xOf(yt);
-          grid += '<line x1="' + x.toFixed(1) + '" y1="' + padT + '" x2="' + x.toFixed(1) + '" y2="' + (H - padB) + '" stroke="#1e232c" stroke-width="1"/>';
-          grid += '<text x="' + x.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="11" fill="#9aa3af">' + yr + "</text>";
+          grid += '<line x1="' + x.toFixed(1) + '" y1="' + padT + '" x2="' + x.toFixed(1) + '" y2="' + (H - padB) + '" stroke="var(--line)" stroke-width="1"/>';
+          grid += '<text x="' + x.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="11" fill="var(--muted)">' + yr + "</text>";
         }
       }
 
@@ -4087,14 +3885,14 @@ APP_JS = r"""
         }
         lines += '<polyline fill="none" stroke="' + s.color + '" stroke-width="2" points="' + dPts.join(" ") + '"/>';
         const px = xOf(peak.t), py = yOf(peak.r);
-        lines += '<circle cx="' + px.toFixed(1) + '" cy="' + py.toFixed(1) + '" r="4" fill="' + s.color + '" stroke="#0e1013" stroke-width="1.5"/>';
+        lines += '<circle cx="' + px.toFixed(1) + '" cy="' + py.toFixed(1) + '" r="4" fill="' + s.color + '" stroke="var(--panel)" stroke-width="1.5"/>';
         lines += '<text x="' + Math.min(W - padR - 4, px + 6).toFixed(1) + '" y="' + Math.max(padT + 11, py - 6).toFixed(1) + '" font-size="11" font-weight="600" fill="' + s.color + '">' + peak.r + "</text>";
       });
 
       chartHtml = '<div class="chart-box" id="ratingChartBox">' +
         '<svg class="chart-svg" id="ratingChartSvg" viewBox="0 0 ' + W + " " + H + '" data-min-t="' + minT + '" data-max-t="' + maxT + '" data-pad-l="' + padL + '" data-pad-r="' + padR + '">' +
         grid + lines +
-        '<line id="ratingCrosshair" x1="0" y1="' + padT + '" x2="0" y2="' + (H - padB) + '" stroke="#eef1f5" stroke-width="1" stroke-dasharray="3,3" visibility="hidden"/>' +
+        '<line id="ratingCrosshair" x1="0" y1="' + padT + '" x2="0" y2="' + (H - padB) + '" stroke="var(--text)" stroke-width="1" stroke-dasharray="3,3" visibility="hidden"/>' +
         "</svg>" +
         '<div class="chart-tooltip" id="ratingTooltip" hidden></div>' +
         "</div>";
@@ -4432,67 +4230,40 @@ APP_JS = r"""
         esc(b.label) + ' <span class="lk-earn">' + esc(earnStr) + "</span>/+" + fmtInt(b.cost) + "</button>";
     }).join("");
 
-    const expectedEloCard = '<div class="elo-proj-card' + (sparkHtml ? "" : " no-spark") + '" id="expectedEloCard">' +
-      '<div class="elo-kpis">' +
-        '<div class="elo-kpi-box">' +
-          '<span class="elo-kpi-lbl">Current Lichess Elo</span>' +
-          '<span class="elo-kpi-val" id="currentEloVal">' + fmtInt(eloProj.currentElo) + "</span>" +
-        "</div>" +
-        '<div class="elo-kpi-box">' +
-          '<span class="elo-kpi-lbl">Expected New Elo (training)</span>' +
-          '<span class="elo-kpi-val ok" id="expectedEloVal">' + fmtInt(eloProj.expectedElo) +
-            ' <span class="elo-gain-pill' + (eloProj.gainedExact < 0.05 ? " flat" : "") + '" id="expectedEloGainPill">' + esc(gainPillTxt) + "</span></span>" +
-        "</div>" +
-        '<div class="elo-kpi-box">' +
-          '<span class="elo-kpi-lbl">Next Jump Target</span>' +
-          '<span class="elo-kpi-val" id="targetEloVal">' + fmtInt(eloProj.targetElo) + "</span>" +
-        "</div>" +
+    const eloBlock = '<section class="side-block" id="expectedEloCard">' +
+      '<div class="elo-line">' +
+        '<span>Current <strong id="currentEloVal">' + fmtInt(eloProj.currentElo) + "</strong></span>" +
+        "<span>&rarr;</span>" +
+        '<span>Expected <strong class="ok" id="expectedEloVal">' + fmtInt(eloProj.expectedElo) + "</strong></span>" +
+        '<span class="elo-gain-pill' + (eloProj.gainedExact < 0.05 ? " flat" : "") + '" id="expectedEloGainPill">' + esc(gainPillTxt) + "</span>" +
       "</div>" +
-      '<div class="elo-gauge-wrap">' +
-        '<div class="elo-dual-bars">' +
-          '<div class="elo-bar-row"><span class="muted">Current Elo</span><div class="elo-bar-track"><div class="elo-bar-fill cur" style="width:' + baseRatio.toFixed(1) + '%"></div></div><span class="r mono muted">' + fmtInt(eloProj.currentElo) + "</span></div>" +
-          '<div class="elo-bar-row"><span class="ok">Expected</span><div class="elo-bar-track"><div class="elo-bar-fill exp" style="width:' + expRatio.toFixed(1) + '%"></div></div><span class="r mono ok">' + fmtInt(eloProj.expectedElo) + "</span></div>" +
+      '<div class="elo-sub">Target <span id="targetEloVal">' + fmtInt(eloProj.targetElo) + "</span> &middot; " + jumpMastered + "/" + jumpPool.length + " mastered" +
+        (jumpDue ? ' &middot; <span class="warn">' + jumpDue + " due</span>" : "") + "</div>" +
+      '<div class="jump-meter" title="Stage 1 jump drills mastered"><div class="jump-meter-fill" style="width:' + jumpPct + '%"></div></div>' +
+      '<details class="disclosure" id="eloDetails" data-panel="elo"' + (state.openPanels.elo ? " open" : "") + "><summary>Plan details</summary>" +
+        '<div class="disclosure-body" id="nextJumpBanner">' +
+          '<div><span class="jump-range">' + esc(fromR) + " &rarr; " + esc(toR) + '</span> <span class="jump-stage-title">' + esc(stageTitle) + "</span></div>" +
+          '<div class="jump-kpis">' +
+            kpiPicked.map(k => "<span>" + esc(k.label) + ': <strong class="mono">' + esc(k.cur) + '</strong> &rarr; <strong class="ok mono">' + esc(k.tgt) + "</strong></span>").join("") +
+          "</div>" +
+          '<div class="elo-leak-pills" id="leakEloPills" aria-label="Expected Elo breakdown by leak">' + leakEloPillsHtml + "</div>" +
+          sparkHtml +
+          '<span class="jump-session" id="sessionSummary">This session: <strong class="ok">' + sess.solved + '</strong> solved &middot; <strong class="warn">' + sess.missedBest + '</strong> missed best &middot; <strong class="bad">' + sess.repeatedBlunders + "</strong> repeated blunders</span>" +
+          '<button type="button" class="btn sm" data-jump-tab="roadmap">Full Road to GM</button>' +
         "</div>" +
-        '<div class="elo-leak-pills" id="leakEloPills" aria-label="Expected Elo breakdown by leak">' + leakEloPillsHtml + "</div>" +
-      "</div>" +
-      sparkHtml +
-    "</div>";
+      "</details>" +
+    "</section>";
 
-    // Count drills per focus pill (using shared matchesActiveSlice helper)
+    // Drill focus options (counts use the shared matchesActiveSlice helper)
     const anchorMs = getDrillAnchorMs();
     const sliceDrills = allDrills.filter(d => matchesActiveSlice(d, anchorMs));
 
-    const focusPillsHtml = FOCUS_DEFS.map(fd => {
+    const focusOptionsHtml = FOCUS_DEFS.map(fd => {
       const cnt = sliceDrills.filter(d => matchesDrillFocus(d, fd.key)).length;
       const eloGain = fd.leakKey && leakCostMap[fd.leakKey] > 0 ? leakCostMap[fd.leakKey] : 0;
-      const isAct = state.drillFocus === fd.key;
-      return '<button type="button" class="focus-pill' + (isAct ? " active" : "") + '" data-focus="' + fd.key + '">' +
-        esc(fd.label) +
-        (eloGain ? ' <span class="pill-elo">(+' + fmtInt(eloGain) + " Elo)</span>" : "") +
-        ' <span class="pill-cnt">' + fmtInt(cnt) + "</span></button>";
+      return '<option value="' + fd.key + '"' + (state.drillFocus === fd.key ? " selected" : "") + ">" +
+        esc(fd.label) + " (" + fmtInt(cnt) + (eloGain ? ", +" + fmtInt(eloGain) + " Elo" : "") + ")</option>";
     }).join("");
-
-    const jumpBar = '<section class="panel jump-bar" id="nextJumpBanner">' +
-      '<div class="jump-top">' +
-        '<div class="jump-identity">' +
-          '<span class="jump-range">' + esc(fromR) + " -> " + esc(toR) + "</span>" +
-          '<span class="jump-stage-title">Stage 1: ' + esc(stageTitle) + "</span>" +
-          '<div class="jump-kpis">' +
-            kpiPicked.map(k => '<span class="jump-kpi">' + esc(k.label) + ': <strong class="mono">' + esc(k.cur) + '</strong> -> <strong class="ok mono">' + esc(k.tgt) + "</strong></span>").join("") +
-          "</div>" +
-        "</div>" +
-        '<div class="jump-right">' +
-          '<div class="jump-mastery" title="Stage 1 jump drills mastered">' +
-            '<div class="jump-meter"><div class="jump-meter-fill" style="width:' + jumpPct + '%"></div></div>' +
-            '<span class="mono"><strong>' + jumpMastered + "/" + jumpPool.length + "</strong> mastered" + (jumpDue ? ' - <span class="warn">' + jumpDue + " due</span>" : "") + "</span>" +
-          "</div>" +
-          '<span class="jump-session mono" id="sessionSummary">Session: <strong class="ok">' + sess.solved + '</strong> solved | <strong class="warn">' + sess.missedBest + '</strong> missed best | <strong class="bad">' + sess.repeatedBlunders + "</strong> repeated blunders</span>" +
-          '<button type="button" class="btn sm" data-jump-tab="roadmap">Full Road to GM -></button>' +
-        "</div>" +
-      "</div>" +
-      expectedEloCard +
-      '<div class="focus-pills" id="focusPills" aria-label="Next Elo Jump drill focus">' + focusPillsHtml + "</div>" +
-    "</section>";
 
     let active = list.find(d => d.id === state.activeDrillId) || list[0] || null;
     if (active && active.id !== state.activeDrillId) selectDrill(active);
@@ -4516,29 +4287,39 @@ APP_JS = r"""
       ["endgame", "Endgame"]
     ];
 
-    const filterBar = '<div class="panel" style="padding:8px 12px;">' +
-      '<div class="filter-bar" style="margin-bottom:0;">' +
-        '<select class="select" id="drillThemeSel" aria-label="Filter by tactical theme">' +
-          themeOptions.map(o => '<option value="' + o[0] + '"' + (state.drillFilters.theme === o[0] ? " selected" : "") + ">" + o[1] + "</option>").join("") +
-        "</select>" +
-        '<select class="select" id="drillColorSel" aria-label="Filter by color">' +
-          [["both", "Both Colors"], ["white", "As White"], ["black", "As Black"]].map(o => '<option value="' + o[0] + '"' + (state.drillFilters.color === o[0] ? " selected" : "") + ">" + o[1] + "</option>").join("") +
-        "</select>" +
-        '<select class="select" id="drillPhaseSel" aria-label="Filter by game phase">' +
-          phaseOptions.map(p => '<option value="' + p[0] + '"' + (state.drillFilters.phase === p[0] ? " selected" : "") + ">" + p[1] + "</option>").join("") +
-        "</select>" +
-        '<select class="select" id="drillStatusSel" aria-label="Filter by mastery status">' +
-          [["all", "All Status"], ["unsolved", "Unsolved"], ["review", "Needs Review"], ["solved", "Solved"]].map(o => '<option value="' + o[0] + '"' + (state.drillFilters.status === o[0] ? " selected" : "") + ">" + o[1] + "</option>").join("") +
-        "</select>" +
-        '<button type="button" class="btn sm primary" id="nextUnsolvedBtn" style="margin-left:auto;">Next Jump Drill -></button>' +
-        '<button type="button" class="btn sm subtle" id="resetDrillsBtn">Reset Progress</button>' +
-      "</div></div>";
+    const activeFilters = ["theme", "phase", "status"].filter(k => state.drillFilters[k] !== "all").length + (state.drillFilters.color !== "both" ? 1 : 0);
+    const filterBar = '<section class="side-block">' +
+      '<div class="focus-row">' +
+        '<select class="select" id="drillFocusSel" aria-label="Drill focus">' + focusOptionsHtml + "</select>" +
+        '<button type="button" class="btn primary" id="nextUnsolvedBtn">Next drill</button>' +
+      "</div>" +
+      '<details class="disclosure" id="filterDetails" data-panel="filters"' + (state.openPanels.filters ? " open" : "") + ' style="margin-top:10px;">' +
+        "<summary>Filters" + (activeFilters ? " (" + activeFilters + " on)" : "") + "</summary>" +
+        '<div class="disclosure-body">' +
+          '<div class="filter-grid">' +
+            '<select class="select" id="drillThemeSel" aria-label="Filter by tactical theme">' +
+              themeOptions.map(o => '<option value="' + o[0] + '"' + (state.drillFilters.theme === o[0] ? " selected" : "") + ">" + o[1] + "</option>").join("") +
+            "</select>" +
+            '<select class="select" id="drillColorSel" aria-label="Filter by color">' +
+              [["both", "Both Colors"], ["white", "As White"], ["black", "As Black"]].map(o => '<option value="' + o[0] + '"' + (state.drillFilters.color === o[0] ? " selected" : "") + ">" + o[1] + "</option>").join("") +
+            "</select>" +
+            '<select class="select" id="drillPhaseSel" aria-label="Filter by game phase">' +
+              phaseOptions.map(p => '<option value="' + p[0] + '"' + (state.drillFilters.phase === p[0] ? " selected" : "") + ">" + p[1] + "</option>").join("") +
+            "</select>" +
+            '<select class="select" id="drillStatusSel" aria-label="Filter by mastery status">' +
+              [["all", "All Status"], ["unsolved", "Unsolved"], ["review", "Needs Review"], ["solved", "Solved"]].map(o => '<option value="' + o[0] + '"' + (state.drillFilters.status === o[0] ? " selected" : "") + ">" + o[1] + "</option>").join("") +
+            "</select>" +
+          "</div>" +
+          '<button type="button" class="btn sm subtle" id="resetDrillsBtn">Reset progress</button>' +
+        "</div>" +
+      "</details></section>";
 
     if (!active) {
-      return '<div class="stack">' + jumpBar + filterBar +
+      return '<div class="trainer-layout">' +
         '<div class="state-box"><strong>No drills match the current focus and filters.</strong>' +
-        '<span class="muted">Switch focus pill or clear the filters below to load your next training position.</span>' +
-        '<button type="button" class="btn sm" id="clearDrillFiltersBtn">Reset Jump Filters</button></div></div>';
+        '<span class="muted">Pick another focus or clear the filters to load your next position.</span>' +
+        '<button type="button" class="btn sm" id="clearDrillFiltersBtn">Reset Jump Filters</button></div>' +
+        '<aside class="side">' + eloBlock + filterBar + "</aside></div>";
     }
 
     const displayFen = state.drillPvView ? state.drillPvView.fen : active.fen;
@@ -4556,15 +4337,15 @@ APP_JS = r"""
       if (state.drillAttempt && (state.drillAttempt.verdict === "blunder" || state.drillAttempt.verdict === "suboptimal")) {
         const refUci = state.drillAttempt.arrowUci || "";
         if (refUci.length >= 4) {
-          arrows.push({ from: refUci.slice(0, 2), to: refUci.slice(2, 4), color: "#ff5d5d" });
+          arrows.push({ from: refUci.slice(0, 2), to: refUci.slice(2, 4), color: "var(--bad)" });
         }
       }
       if (state.drillRevealed) {
         if (!arrows.length && active.playedUci && active.playedUci.length >= 4) {
-          arrows.push({ from: active.playedUci.slice(0, 2), to: active.playedUci.slice(2, 4), color: "#ff5d5d" });
+          arrows.push({ from: active.playedUci.slice(0, 2), to: active.playedUci.slice(2, 4), color: "var(--bad)" });
         }
         if (active.bestUci && active.bestUci.length >= 4) {
-          arrows.push({ from: active.bestUci.slice(0, 2), to: active.bestUci.slice(2, 4), color: "#34c77b" });
+          arrows.push({ from: active.bestUci.slice(0, 2), to: active.bestUci.slice(2, 4), color: "var(--ok)" });
         }
       }
     }
@@ -4607,22 +4388,22 @@ APP_JS = r"""
       "</div></div>";
 
     const clkTxt = active.clockSec != null ? (Number(active.clockSec) < 60 ? Number(active.clockSec).toFixed(1) + "s" : fmtClock(active.clockSec)) : "-";
-    const metaBar = '<div class="drill-meta-bar">' +
-      '<div><strong>' + (isWhiteTurn ? "White" : "Black") + " to move (Move " + fmtInt(active.moveNumber) + ")</strong>" +
-      ' - vs <span class="mono">' + esc(active.oppName) + " (" + fmtInt(active.oppRating) + ")</span>" +
-      ' <span class="muted">| ' + esc(active.opening) + " (" + esc(active.perf) + ", " + esc(active.date) + ")</span></div>" +
-      '<div style="display:flex;align-items:center;gap:8px;">' +
-        '<span class="mono ' + (active.clockSec != null && Number(active.clockSec) < 15 ? "bad" : "muted") + '">Clock ' + esc(clkTxt) + "</span>" +
-        '<span class="source-tag">' + esc(active.themeLabel || active.theme) + "</span>" +
-        '<a class="btn sm" href="' + esc(active.url || ("https://lichess.org/" + active.gameId + "#" + active.ply)) + '" target="_blank" rel="noopener">Open on Lichess</a>' +
-      "</div></div>";
+    const boardHead = '<div class="board-head">' +
+        '<h2 class="board-title">' + (isWhiteTurn ? "White" : "Black") + " to move (Move " + fmtInt(active.moveNumber) + ") <span>vs " + esc(active.oppName) + " (" + fmtInt(active.oppRating) + ")</span></h2>" +
+        '<span class="board-clock ' + (active.clockSec != null && Number(active.clockSec) < 15 ? "bad" : "muted") + '" title="Your clock in this game">' + esc(clkTxt) + "</span>" +
+      "</div>" +
+      '<div class="board-meta">' +
+        "<span>" + esc(active.themeLabel || active.theme) + "</span>" +
+        "<span>" + esc(active.opening) + " (" + esc(active.perf) + ", " + esc(active.date) + ")</span>" +
+        '<a href="' + esc(active.url || ("https://lichess.org/" + active.gameId + "#" + active.ply)) + '" target="_blank" rel="noopener">Open on Lichess</a>' +
+      "</div>";
 
-    const actionRow = '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;align-items:center;">' +
-      '<button type="button" class="btn sm" id="flipBoardBtn">Flip Board</button>' +
-      '<button type="button" class="btn sm" id="hintDrillBtn"' + (state.drillRevealed ? " disabled" : "") + ">Hint (Piece)</button>" +
-      '<button type="button" class="btn sm" id="revealDrillBtn"' + (state.drillRevealed ? " disabled" : "") + ">Show Best Move & Why</button>" +
-      '<button type="button" class="btn sm" id="retryDrillBtn">Reset Position</button>' +
-      (state.drillPvView ? '<button type="button" class="btn sm primary exit-pv-btn" data-action="exit-pv">Back to Drill Position</button>' : "") +
+    const actionRow = '<div class="board-actions">' +
+      '<button type="button" class="btn" id="flipBoardBtn">Flip</button>' +
+      '<button type="button" class="btn" id="hintDrillBtn"' + (state.drillRevealed ? " disabled" : "") + ">Hint</button>" +
+      '<button type="button" class="btn" id="revealDrillBtn"' + (state.drillRevealed ? " disabled" : "") + ">Show best move</button>" +
+      '<button type="button" class="btn" id="retryDrillBtn">Reset</button>' +
+      (state.drillPvView ? '<button type="button" class="btn primary exit-pv-btn" data-action="exit-pv">Back to drill</button>' : "") +
       "</div>";
 
     const refSeq = getRefutationSequence(active);
@@ -4652,7 +4433,7 @@ APP_JS = r"""
         feedbackHtml = '<div class="coach-card ok" id="coachFeedbackCard">' +
           '<div class="coach-head">' +
             '<span class="coach-title ok">' + esc(att.title) + "</span>" +
-            '<button type="button" class="btn sm primary" id="coachNextBtn">Next Jump Drill -></button>' +
+            '<button type="button" class="btn sm primary" id="coachNextBtn">Next Jump Drill &rarr;</button>' +
           "</div>" +
           eloUnlockHtml +
           (att.detail ? '<div class="coach-row">' + esc(att.detail) + "</div>" : "") +
@@ -4676,7 +4457,7 @@ APP_JS = r"""
             (refSeq.length > 1 ? '<button type="button" class="btn sm" id="seeRefutationBtn">See Refutation</button>' : "") +
             (!state.drillRevealed ? '<button type="button" class="btn sm" id="coachHintBtn">Hint (Piece)</button>' : "") +
             (!state.drillRevealed ? '<button type="button" class="btn sm" id="coachRevealBtn">Show Best Move & Why</button>' : "") +
-            '<button type="button" class="btn sm primary" id="coachNextBtn">Next Drill -></button>' +
+            '<button type="button" class="btn sm primary" id="coachNextBtn">Next Drill &rarr;</button>' +
             '<span class="muted" style="font-size:12px;align-self:center;margin-left:auto;">Click another piece on the board to retry</span>' +
           "</div>" +
           "</div>";
@@ -4692,7 +4473,7 @@ APP_JS = r"""
           '<div class="coach-actions">' +
             (!state.drillRevealed ? '<button type="button" class="btn sm" id="coachHintBtn">Hint (Piece)</button>' : "") +
             (!state.drillRevealed ? '<button type="button" class="btn sm" id="coachRevealBtn">Show Best Move & Why</button>' : "") +
-            '<button type="button" class="btn sm primary" id="coachNextBtn">Next Drill -></button>' +
+            '<button type="button" class="btn sm primary" id="coachNextBtn">Next Drill &rarr;</button>' +
           "</div>" +
           "</div>";
       }
@@ -4718,7 +4499,7 @@ APP_JS = r"""
       const blunderWhyTxt = active.whyBlunderFails || (att && att.whyBlunderFails) || "";
       const playedMate = resolvePlayedMate(active);
 
-      solutionHtml = '<div class="panel" id="bestMovePanel" style="margin-top:10px;background:var(--bg);">' +
+      solutionHtml = '<div id="bestMovePanel" style="margin-top:14px;">' +
         '<div style="display:flex;flex-wrap:wrap;gap:10px 18px;margin-bottom:8px;font-size:13px;">' +
           '<span>Played: <strong class="bad mono">' + esc(active.playedSan) + "</strong> (" + esc(fmtEvalCp(active.evalAfterCp, playedMate)) + ")</span>" +
           '<span>Best: <strong class="ok mono">' + esc(active.bestSan) + "</strong> (" + esc(fmtEvalCp(active.evalBeforeCp, bestLine0 ? bestLine0.mate : null)) + ")</span>" +
@@ -4745,34 +4526,31 @@ APP_JS = r"""
     // Right column: Paginated Drill Queue (default 10/page, URL-synced, compact leak tags)
     const pg = paginate(list, state.drillPage, state.drillPageSize);
     state.drillPage = pg.page;
-    const queueHtml = '<div class="panel">' +
-      '<div class="panel-head"><h2>Drill Queue</h2><span class="panel-sub">' + fmtInt(list.length) + " matching</span></div>" +
-      '<div style="border:1px solid var(--line);border-radius:6px;background:var(--bg);">' +
+    const queueHtml = '<section class="side-block" id="drillQueue">' +
+      '<h2 class="side-title">Drill Queue <span class="panel-sub">' + fmtInt(list.length) + " drills</span></h2>" +
+      '<div class="queue-list">' +
       pg.items.map(d => {
         const p = prog[d.id];
-        const mark = !p ? '<span class="status-mark muted">-</span>'
-          : p.status === "solved" ? '<span class="status-mark ok">OK</span>'
-          : '<span class="status-mark warn">RV</span>';
-        const dLeaks = drillJumpLeaks(d).slice(0, 2);
-        return '<div class="drill-item' + (d.id === active.id ? " active" : "") + '" data-drill-id="' + esc(d.id) + '">' +
-          mark +
+        const mark = !p ? "" : p.status === "solved" ? ' <span class="status-mark ok">solved</span>' : ' <span class="status-mark warn">review</span>';
+        const leaks = drillJumpLeaks(d).map(lk => LEAK_SHORT_LABELS[lk] || lk).join(", ");
+        return '<div class="drill-item' + (d.id === active.id ? " active" : "") + '" data-drill-id="' + esc(d.id) + '"' + (leaks ? ' title="' + esc(leaks) + '"' : "") + ">" +
           '<div style="min-width:0;">' +
-            '<div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(d.themeLabel || d.theme) + ' <span class="mono bad">' + fmtInt(d.moveNumber) + (d.color === "white" ? ". " : "... ") + esc(d.playedSan) + "</span></div>" +
-            '<div class="muted" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(d.opening) + " - " + esc(d.date) + "</div>" +
-            '<div class="leak-tag-row">' + dLeaks.map(lk => '<span class="leak-tag">' + esc(LEAK_SHORT_LABELS[lk] || lk) + "</span>").join("") + "</div>" +
+            '<div class="drill-line">' + esc(d.themeLabel || d.theme) + ' <span class="mono muted">' + fmtInt(d.moveNumber) + (d.color === "white" ? ". " : "... ") + esc(d.playedSan) + "</span>" + mark + "</div>" +
+            '<div class="drill-sub">' + esc(d.opening) + " &middot; " + esc(d.date) + "</div>" +
           "</div>" +
-          '<div class="mono bad" style="font-size:12px;font-weight:600;">-' + fmtInt(d.cpLoss) + "</div>" +
+          '<div class="mono drill-loss">-' + fmtInt(d.cpLoss) + "</div>" +
           "</div>";
       }).join("") +
       "</div>" +
       renderPagerHtml("drills", pg) +
-      "</div>";
+      "</section>";
 
-    return '<div class="stack">' + jumpBar +
-      '<div class="trainer-layout">' +
-        '<div class="panel">' + metaBar + boardHtml + actionRow + feedbackHtml + solutionHtml + "</div>" +
-        '<div class="stack">' + filterBar + queueHtml + "</div>" +
-      "</div></div>";
+    return '<div class="trainer-layout">' +
+      '<div class="board-col">' + boardHead + boardHtml + actionRow + "</div>" +
+      '<aside class="side">' + eloBlock +
+        '<section class="side-block" id="coachBlock">' + feedbackHtml + solutionHtml + "</section>" +
+        filterBar + queueHtml +
+      "</aside></div>";
   }
 
   // =========================================================================
@@ -4995,7 +4773,7 @@ APP_JS = r"""
     for (let i = 0; i <= 4; i++) {
       const y = padT + ((H - padT - padB) * i) / 4;
       const vA = maxA * (1 - i / 4);
-      grid += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="#252a33" stroke-width="1"/>';
+      grid += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--line)" stroke-width="1"/>';
       grid += '<text x="' + (padL - 6) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end" font-size="10.5" fill="' + seriesA.color + '">' + vA.toFixed(0) + (seriesA.suffix || "") + "</text>";
       if (seriesB) {
         const vB = maxB * (1 - i / 4);
@@ -5016,7 +4794,7 @@ APP_JS = r"""
       if (seriesB) {
         body += '<circle cx="' + x.toFixed(1) + '" cy="' + yB(d[seriesB.key]).toFixed(1) + '" r="3.5" fill="' + seriesB.color + '"><title>' + esc(d[xKey]) + ": " + seriesB.label + " " + fmtNum(d[seriesB.key], 1) + (seriesB.suffix || "") + "</title></circle>";
       }
-      body += '<text x="' + x.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10.5" fill="#9aa3af">' + esc(d[xKey]) + "</text>";
+      body += '<text x="' + x.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10.5" fill="var(--muted)">' + esc(d[xKey]) + "</text>";
     });
 
     const leg = '<div class="chart-legend" style="margin-bottom:6px;">' +
@@ -5034,8 +4812,8 @@ APP_JS = r"""
     const clockPanel = '<section class="panel">' +
       '<div class="panel-head"><h2>Clock Pressure Curve</h2><span class="panel-sub">Blunder% and ACPL as remaining time drops</span></div>' +
       renderSimpleLineChart(clk, "bucket",
-        { key: "blunderPct", label: "Blunder%", color: "#ff5d5d", suffix: "%" },
-        { key: "acpl", label: "ACPL", color: "#5b9dff", suffix: "" },
+        { key: "blunderPct", label: "Blunder%", color: "var(--bad)", suffix: "%" },
+        { key: "acpl", label: "ACPL", color: "var(--accent)", suffix: "" },
         { width: 760, height: 210 }
       ) +
       '<div class="table-wrap" style="margin-top:10px;"><table><thead><tr><th>Clock Left</th><th class="r">Moves</th><th class="r">Blunder%</th><th class="r">ACPL</th><th class="r">Avg Think</th></tr></thead><tbody>' +
@@ -5056,7 +4834,7 @@ APP_JS = r"""
       '<div class="wdl-bar" style="height:14px;margin-bottom:10px;">' +
         '<div style="width:' + flWinPct.toFixed(1) + '%;background:var(--bad);" title="Flagged while winning >= +2.0"></div>' +
         '<div style="width:' + flEqPct.toFixed(1) + '%;background:var(--warn);" title="Flagged while equal"></div>' +
-        '<div style="width:' + flLosPct.toFixed(1) + '%;background:#525a69;" title="Flagged while losing"></div>' +
+        '<div style="width:' + flLosPct.toFixed(1) + '%;background:var(--neutral);" title="Flagged while losing"></div>' +
       "</div>" +
       '<div class="table-wrap"><table><thead><tr><th>State at Flag</th><th class="r">Games</th><th class="r">Share of Flags</th></tr></thead><tbody>' +
         '<tr><td><strong class="bad">Winning (&gt;= +2.0)</strong></td><td class="r mono bad">' + fmtInt(fl.flaggedWhileWinning) + '</td><td class="r mono bad">' + fmtPct(flWinPct, 1) + "</td></tr>" +
@@ -5069,8 +4847,8 @@ APP_JS = r"""
     const sessPanel = '<section class="panel">' +
       '<div class="panel-head"><h2>Session Fatigue Curve</h2><span class="panel-sub">Win% and Blunders/100 by game # in session</span></div>' +
       renderSimpleLineChart(sess, "gameNum",
-        { key: "winPct", label: "Win%", color: "#34c77b", suffix: "%" },
-        { key: "blundersPer100", label: "Blunders/100", color: "#ff5d5d", suffix: "" }
+        { key: "winPct", label: "Win%", color: "var(--ok)", suffix: "%" },
+        { key: "blundersPer100", label: "Blunders/100", color: "var(--bad)", suffix: "" }
       ) +
       '<div class="table-wrap" style="margin-top:8px;"><table><thead><tr><th>Session Game</th><th class="r">Games</th><th class="r">Win%</th><th class="r">Blunders/100</th></tr></thead><tbody>' +
       sess.map(s =>
@@ -5085,8 +4863,8 @@ APP_JS = r"""
     const tiltPanel = '<section class="panel">' +
       '<div class="panel-head"><h2>Tilt Cascade & Rematch Effect</h2><span class="panel-sub">After 0, 1, 2, 3+ consecutive losses</span></div>' +
       renderSimpleLineChart(tilt, "streak",
-        { key: "winPct", label: "Win%", color: "#5b9dff", suffix: "%" },
-        { key: "blundersPer100", label: "Blunders/100", color: "#f5b942", suffix: "" }
+        { key: "winPct", label: "Win%", color: "var(--accent)", suffix: "%" },
+        { key: "blundersPer100", label: "Blunders/100", color: "var(--warn)", suffix: "" }
       ) +
       '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);font-size:12.5px;">' +
         '<div><div class="muted">Fresh Opponent</div><div class="mono" style="font-size:15px;font-weight:700;">' + fmtPct(rem.freshWinPct, 1) + '</div><div class="muted">' + fmtInt(rem.freshGames) + " games</div></div>" +
@@ -5100,11 +4878,11 @@ APP_JS = r"""
     const hrBars = hrs.map((h, i) => {
       const bx = 26 + i * 32;
       const bh = Math.max(4, Math.round(((h.games || 0) / maxHrG) * 110));
-      const col = h.games < 5 ? "#38404d" : (h.winPct >= 52 ? "#34c77b" : h.winPct <= 46 ? "#ff5d5d" : "#5b9dff");
+      const col = h.games < 5 ? "var(--line-strong)" : (h.winPct >= 52 ? "var(--ok)" : h.winPct <= 46 ? "var(--bad)" : "var(--accent)");
       const hh = (h.hour < 10 ? "0" : "") + h.hour;
       return '<g><rect x="' + bx + '" y="' + (126 - bh) + '" width="24" height="' + bh + '" rx="2" fill="' + col + '"><title>' +
         hh + ":00 SAST - " + h.games + " games, Win " + fmtPct(h.winPct, 1) + ", ACPL " + fmtNum(h.acpl, 1) + "</title></rect>" +
-        '<text x="' + (bx + 12) + '" y="144" text-anchor="middle" font-size="10" fill="#9aa3af">' + hh + "</text></g>";
+        '<text x="' + (bx + 12) + '" y="144" text-anchor="middle" font-size="10" fill="var(--muted)">' + hh + "</text></g>";
     }).join("");
 
     const dows = Array.isArray(sl.dayOfWeekSast) ? sl.dayOfWeekSast : [];
@@ -5155,7 +4933,7 @@ APP_JS = r"""
     if (!stages.length) return '<div class="stack">' + eloStrip + diagPanel + "</div>";
 
     const st = stages[state.roadmapStage];
-    const splitColors = ["#5b9dff", "#34c77b", "#f5b942", "#c084fc", "#ff5d5d"];
+    const splitColors = ["var(--accent)", "var(--ok)", "var(--warn)", "#c084fc", "var(--bad)"];
     const splits = Array.isArray(st.focusSplit) ? st.focusSplit : [];
     const habits = Array.isArray(st.dailyHabits) ? st.dailyHabits : [];
     const hProg = getHabitProgress();
@@ -5360,6 +5138,10 @@ APP_JS = r"""
     const isDefaultStatic = state.mode === "static" && uname.toLowerCase() === (CFG.defaultUser || "marvijochess").toLowerCase();
     resetBtn.hidden = isDefaultStatic;
 
+    const syncDot = document.getElementById("syncDot");
+    syncDot.className = "sync-dot" + (state.dbSynced ? " on" : "");
+    syncDot.title = state.dbSynced ? "Synced" : "Not synced";
+
     const syncChip = document.getElementById("syncStatusChip");
     if (syncChip) {
       if (API_BASE) {
@@ -5378,17 +5160,17 @@ APP_JS = r"""
       }
     }
 
-    // Slice bar
-    const sliceBar = document.getElementById("sliceBar");
+    // Slice filter
+    const sliceSel = document.getElementById("sliceSel");
     const slices = (a && a.slices) || {};
     const activeSl = slices[state.slice] || slices.all;
-    sliceBar.innerHTML = '<span class="slice-label">Slice:</span>' +
-      SLICE_DEFS.map(sd => {
-        const cnt = slices[sd.key] ? slices[sd.key].games : null;
-        return '<button type="button" class="slice-btn' + (state.slice === sd.key ? " active" : "") + '" data-slice="' + sd.key + '">' +
-          esc(sd.label) + (cnt != null ? ' <span class="mono muted">(' + fmtInt(cnt) + ")</span>" : "") + "</button>";
-      }).join("") +
-      (activeSl ? '<span class="slice-count mono">' + fmtInt(activeSl.games) + " games | " + fmtPct(activeSl.scorePct, 1) + " score</span>" : "");
+    sliceSel.innerHTML = SLICE_DEFS.map(sd => {
+      const cnt = slices[sd.key] ? slices[sd.key].games : null;
+      return '<option value="' + sd.key + '"' + (state.slice === sd.key ? " selected" : "") + ">" +
+        esc(sd.label) + (cnt != null ? " (" + fmtInt(cnt) + ")" : "") + "</option>";
+    }).join("");
+    document.getElementById("sliceCount").textContent = activeSl
+      ? fmtInt(activeSl.games) + " games, " + fmtPct(activeSl.scorePct, 1) + " score" : "";
 
     // Tabs
     const tabBar = document.getElementById("tabBar");
@@ -5453,6 +5235,7 @@ APP_JS = r"""
     const u = (document.getElementById("userInput").value || "").trim();
     const cap = document.getElementById("maxGamesSelect").value;
     if (!u) return;
+    document.getElementById("playerMenu").open = false;
     loadLiveLichessUser(u, cap);
   });
 
@@ -5467,10 +5250,8 @@ APP_JS = r"""
     }
   });
 
-  document.getElementById("sliceBar").addEventListener("click", ev => {
-    const btn = ev.target.closest("[data-slice]");
-    if (!btn) return;
-    state.slice = btn.dataset.slice;
+  document.getElementById("sliceSel").addEventListener("change", ev => {
+    state.slice = ev.target.value;
     state.drillPage = 1;
     state.openPage = 1;
     state.gamesPage = 1;
@@ -5478,6 +5259,35 @@ APP_JS = r"""
     syncUrl();
     renderAll();
   });
+
+  const playerMenu = document.getElementById("playerMenu");
+  document.addEventListener("click", ev => {
+    if (playerMenu.open && !ev.composedPath().includes(playerMenu)) playerMenu.open = false;
+  });
+  document.addEventListener("keydown", ev => {
+    if (ev.key === "Escape") playerMenu.open = false;
+  });
+
+  const THEME_KEY = "lichessLearning:theme";
+  const themeBtn = document.getElementById("themeToggleBtn");
+  function applyTheme(theme) {
+    const next = theme === "ivory" ? "ivory" : "salon";
+    document.documentElement.dataset.theme = next;
+    const label = next === "ivory" ? "Switch to the dark Salon theme" : "Switch to the light Ivory theme";
+    themeBtn.setAttribute("aria-label", label);
+    themeBtn.title = label;
+  }
+  applyTheme(document.documentElement.dataset.theme);
+  themeBtn.addEventListener("click", () => {
+    applyTheme(document.documentElement.dataset.theme === "ivory" ? "salon" : "ivory");
+    try { localStorage.setItem(THEME_KEY, document.documentElement.dataset.theme); } catch (e) { /* ignore */ }
+  });
+
+  // <details> toggle does not bubble, so capture it to survive re-renders.
+  document.getElementById("appMain").addEventListener("toggle", ev => {
+    const key = ev.target.dataset && ev.target.dataset.panel;
+    if (key) state.openPanels[key] = ev.target.open;
+  }, true);
 
   document.getElementById("tabBar").addEventListener("click", ev => {
     const btn = ev.target.closest("[data-tab]");
@@ -5542,15 +5352,6 @@ APP_JS = r"""
     const leakEloBtn = t.closest("[data-leak-elo-filter]");
     if (leakEloBtn) {
       state.drillFocus = leakEloBtn.dataset.leakEloFilter;
-      state.drillPage = 1;
-      state.activeDrillId = null;
-      syncUrl();
-      renderMainOnly();
-      return;
-    }
-    const focusBtn = t.closest("[data-focus]");
-    if (focusBtn) {
-      state.drillFocus = focusBtn.dataset.focus;
       state.drillPage = 1;
       state.activeDrillId = null;
       syncUrl();
@@ -5780,6 +5581,7 @@ APP_JS = r"""
       renderMainOnly();
       return;
     }
+    if (t.id === "drillFocusSel") { state.drillFocus = t.value; state.drillPage = 1; state.activeDrillId = null; syncUrl(); renderMainOnly(); return; }
     if (t.id === "drillThemeSel") { state.drillFilters.theme = t.value; state.drillPage = 1; state.activeDrillId = null; syncUrl(); renderMainOnly(); return; }
     if (t.id === "drillColorSel") { state.drillFilters.color = t.value; state.drillPage = 1; state.activeDrillId = null; renderMainOnly(); return; }
     if (t.id === "drillPhaseSel") { state.drillFilters.phase = t.value; state.drillPage = 1; state.activeDrillId = null; renderMainOnly(); return; }
@@ -5851,13 +5653,14 @@ def build_page(
     title = f"Lichess Learning - {default_user}"
     return (
         "<!DOCTYPE html>\n"
-        '<html lang="en">\n'
+        '<html lang="en" data-theme="salon">\n'
         "<head>\n"
         '<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f"<title>{html.escape(title)}</title>\n"
         '<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 32 32\'%3E%3Crect width=\'32\' height=\'32\' rx=\'6\' fill=\'%23171a1f\'/%3E%3Ctext x=\'16\' y=\'23\' text-anchor=\'middle\' font-size=\'20\' fill=\'%235b9dff\'%3E%E2%99%9E%3C/text%3E%3C/svg%3E">\n'
         '<meta name="description" content="Full-career Stockfish 19 Lichess game analyzer, interactive blunder trainer, opening tree, clock/tilt psychology, and Road to GM planner.">\n'
+        "<script>try{if(localStorage.getItem('lichessLearning:theme')==='ivory')document.documentElement.dataset.theme='ivory'}catch(e){}</script>\n"
         "<style>\n"
         f"{CSS.strip()}\n"
         "</style>\n"
@@ -5866,33 +5669,40 @@ def build_page(
         f"{PIECE_SPRITE_SVG}\n"
         '<header class="topbar" id="topbar">\n'
         '  <div class="topbar-inner">\n'
-        '    <div class="brand-row">\n'
-        "      <h1>Lichess Learning</h1>\n"
-        '      <a class="handle-badge" id="profileLink" href="#" target="_blank" rel="noopener"><span id="playerBadge"></span></a>\n'
-        '      <span class="source-tag" id="sourceTag">Stockfish 19 Career Report</span>\n'
-        f'      <a class="btn sm" id="tourneyLink" href="{html.escape(tourney_href)}">Live Tournament</a>\n'
-        '      <span class="sync-chip" id="syncStatusChip" hidden></span>\n'
+        '    <h1 class="brand">Lichess Learning</h1>\n'
+        '    <div class="top-actions">\n'
+        '      <select class="select" id="sliceSel" aria-label="Global game slice filter"></select>\n'
+        '      <details class="menu" id="playerMenu">\n'
+        '        <summary class="btn"><span class="sync-dot" id="syncDot"></span><span id="playerBadge"></span></summary>\n'
+        '        <div class="menu-pop">\n'
+        '          <a id="profileLink" href="#" target="_blank" rel="noopener">Open Lichess profile</a>\n'
+        '          <span class="source-tag" id="sourceTag">Stockfish 19 Career Report</span>\n'
+        '          <span class="sync-chip" id="syncStatusChip" hidden></span>\n'
+        '          <form class="user-form" id="userForm" autocomplete="off">\n'
+        '            <label class="sr-only" for="userInput">Lichess username</label>\n'
+        '            <input class="input user-in" id="userInput" type="text" placeholder="Any Lichess user..." aria-label="Lichess username">\n'
+        '            <select class="select" id="maxGamesSelect" aria-label="Max games to fetch live">\n'
+        '              <option value="200">200 games</option>\n'
+        '              <option value="500" selected>500 games</option>\n'
+        '              <option value="1000">1,000 games</option>\n'
+        '              <option value="0">All games</option>\n'
+        "            </select>\n"
+        '            <button type="submit" class="btn primary" id="liveFetchBtn">Analyze</button>\n'
+        f'            <button type="button" class="btn sm" id="resetDefaultBtn" hidden>Back to {html.escape(default_user)}</button>\n'
+        "          </form>\n"
+        "        </div>\n"
+        "      </details>\n"
+        f'      <a class="btn subtle" id="tourneyLink" href="{html.escape(tourney_href)}"><span>Live<span class="wide-only"> Tournament</span></span></a>\n'
+        '      <button type="button" class="btn icon" id="themeToggleBtn" aria-label="Switch theme"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg></button>\n'
         "    </div>\n"
-        '    <form class="user-form" id="userForm" autocomplete="off">\n'
-        '      <label class="sr-only" for="userInput">Lichess username</label>\n'
-        '      <input class="input user-in" id="userInput" type="text" placeholder="Any Lichess user..." aria-label="Lichess username">\n'
-        '      <select class="select" id="maxGamesSelect" aria-label="Max games to fetch live">\n'
-        '        <option value="200">200 games</option>\n'
-        '        <option value="500" selected>500 games</option>\n'
-        '        <option value="1000">1,000 games</option>\n'
-        '        <option value="0">All games</option>\n'
-        "      </select>\n"
-        '      <button type="submit" class="btn sm primary" id="liveFetchBtn">Analyze Live</button>\n'
-        f'      <button type="button" class="btn sm" id="resetDefaultBtn" hidden>{html.escape(default_user)} SF19</button>\n'
-        "    </form>\n"
         "  </div>\n"
         "</header>\n"
-        '<div class="controls-shell">\n'
-        '  <div class="controls-inner">\n'
-        '    <div class="slice-bar" id="sliceBar" aria-label="Global game slice filter"></div>\n'
-        '    <nav class="tab-bar" id="tabBar" role="tablist" aria-label="Lichess Learning workspaces"></nav>\n'
+        '<nav class="tab-shell" aria-label="Lichess Learning workspaces">\n'
+        '  <div class="tab-inner">\n'
+        '    <div class="tab-bar" id="tabBar" role="tablist"></div>\n'
+        '    <span class="slice-count mono" id="sliceCount"></span>\n'
         "  </div>\n"
-        "</div>\n"
+        "</nav>\n"
         '<main class="main-wrap" id="appMain"></main>\n'
         f"<script>window.LICHESS_LEARNING_CONFIG={config_json};</script>\n"
         "<script>\n"
