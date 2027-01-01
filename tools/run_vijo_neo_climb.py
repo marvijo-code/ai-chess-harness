@@ -49,7 +49,7 @@ DEFAULT_RUNG_GAMES = 3
 DEFAULT_BASE_MS = 60_000
 DEFAULT_INC_MS = 1_000
 DEFAULT_MAX_PLIES = 300
-DEFAULT_EVAL_DEPTH = 8
+DEFAULT_EVAL_DEPTH = 0
 DEFAULT_NEO_THREADS = 1
 DEFAULT_NEO_HASH = 16
 DEFAULT_SF_THREADS = 1
@@ -212,9 +212,11 @@ def _pid_is_this_runner(pid: int) -> bool:
                     "-Command",
                     f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine",
                 ],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             return proc.returncode == 0 and marker in (proc.stdout or "")
         proc_cmd = Path(f"/proc/{pid}/cmdline")
@@ -483,19 +485,15 @@ class RelayStreamer:
         if not self.enabled:
             return 0
         candidates: list[str] = [self.ingest_url + "/api/tournaments"]
-        is_local = False
         try:
             parsed = urllib.parse.urlparse(self.ingest_url)
-            host = (parsed.hostname or "").lower()
-            is_local = host in ("127.0.0.1", "localhost", "::1")
             if parsed.port == 18781 and parsed.hostname:
                 candidates.append(f"{parsed.scheme}://{parsed.hostname}:18780/api/tournaments")
             elif parsed.port == 8781 and parsed.hostname:
                 candidates.append(f"{parsed.scheme}://{parsed.hostname}:8780/api/tournaments")
         except Exception:
             pass
-        if not is_local:
-            candidates.append("https://marvijo.com/ai-chess/api/tournaments")
+        candidates.append("https://marvijo.com/ai-chess/api/tournaments")
 
         best = 0
         for url in candidates:
@@ -610,7 +608,7 @@ class UciClient:
         popen_kwargs: dict[str, Any] = {
             "stdin": subprocess.PIPE,
             "stdout": subprocess.PIPE,
-            "stderr": subprocess.PIPE,
+            "stderr": subprocess.DEVNULL,
             "text": True,
             "encoding": "utf-8",
             "errors": "replace",
@@ -1252,6 +1250,8 @@ def run_rung(
 
     neo: UciClient | None = None
     sf: UciClient | None = None
+    eval_sf: UciClient | None = None
+    eval_depth = max(0, int(args.eval_depth))
     wins = draws = losses = 0
     gate_status = "IN_PROGRESS"
     pgn_chunks: list[str] = []
@@ -1272,6 +1272,14 @@ def run_rung(
             threads=args.sf_threads,
             hash_mb=args.sf_hash,
         )
+        if eval_depth > 0:
+            eval_sf = UciClient(
+                [sf_path],
+                SF_NAME + " (eval)",
+                is_sf=True,
+                threads=1,
+                hash_mb=16,
+            )
 
         append_climb_log(
             out_dir,
@@ -1324,16 +1332,17 @@ def run_rung(
 
             neo.new_game()
             sf.new_game()
+            if eval_sf is not None:
+                eval_sf.new_game()
 
-            eval_depth = max(0, int(args.eval_depth))
             if isinstance(depth, int) and eval_depth > 0:
                 init_eval_depth = min(eval_depth, max(1, depth))
             else:
                 init_eval_depth = eval_depth
 
-            if init_eval_depth > 0:
+            if eval_sf is not None and init_eval_depth > 0:
                 try:
-                    cp0, mate0, best0, pv0, d0 = _evaluate_position_sf(sf, chess.Board(), init_eval_depth)
+                    cp0, mate0, best0, pv0, d0 = _evaluate_position_sf(eval_sf, chess.Board(), init_eval_depth)
                 except Exception as eval_exc:
                     append_climb_log(
                         out_dir,
@@ -1343,8 +1352,8 @@ def run_rung(
                         ply=0,
                         error=f"{type(eval_exc).__name__}: {eval_exc}",
                     )
-                    sf = _reset_sf_after_eval_error(
-                        sf, sf_path, sf_threads=args.sf_threads, sf_hash=args.sf_hash
+                    eval_sf = _reset_sf_after_eval_error(
+                        eval_sf, sf_path, sf_threads=1, sf_hash=16
                     )
                     cp0, mate0, best0, pv0, d0 = None, None, "", "", init_eval_depth
                 state["eval_track"][gid] = {
@@ -1514,11 +1523,11 @@ def run_rung(
                 board.push(move)
                 moves_uci.append(best_uci)
 
-                if is_neo_turn and eval_depth > 0:
+                if is_neo_turn and eval_sf is not None and eval_depth > 0:
                     post_depth = min(eval_depth, max(4, int(depth))) if isinstance(depth, int) else eval_depth
                     try:
                         white_cp, white_mate, best_san, pv_san, used_depth = _evaluate_position_sf(
-                            sf, board, post_depth
+                            eval_sf, board, post_depth
                         )
                     except Exception as eval_exc:
                         append_climb_log(
@@ -1529,8 +1538,8 @@ def run_rung(
                             ply=ply,
                             error=f"{type(eval_exc).__name__}: {eval_exc}",
                         )
-                        sf = _reset_sf_after_eval_error(
-                            sf, sf_path, sf_threads=args.sf_threads, sf_hash=args.sf_hash
+                        eval_sf = _reset_sf_after_eval_error(
+                            eval_sf, sf_path, sf_threads=1, sf_hash=16
                         )
 
                 if relay is not None:
@@ -1745,6 +1754,8 @@ def run_rung(
             neo.close()
         if sf is not None:
             sf.close()
+        if eval_sf is not None:
+            eval_sf.close()
 
 
 def _load_or_init_climb_state(
@@ -2015,7 +2026,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--eval-depth",
         type=int,
         default=DEFAULT_EVAL_DEPTH,
-        help="Shallow SF19 eval bar depth after neo moves (0 disables).",
+        help="Optional separate SF19 eval process depth after neo moves (0 disables, default 0).",
     )
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--relay-ingest", default=DEFAULT_RELAY_URL)
