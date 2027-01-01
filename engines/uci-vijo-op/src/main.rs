@@ -40,7 +40,7 @@ fn main() -> ExitCode {
         None => uci::Engine::new().repl(),
         Some("bench") => bench::run(),
         Some("selftest") => {
-            if !selftest::run() {
+            if !selftest::run(args.get(1).map(String::as_str)) {
                 return ExitCode::FAILURE;
             }
         }

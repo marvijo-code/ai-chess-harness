@@ -83,11 +83,11 @@ fn random_games(net: &Arc<Network>, rng: &mut Rng, games: usize) -> Result<u64, 
     Ok(checked)
 }
 
-/// Checks the trainer's list: each line holds a FEN and, last, the expected
-/// evaluation. Lines starting with # are notes.
-fn reference_file(path: &str) -> Result<Option<usize>, String> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Ok(None) };
-    let net = match std::fs::read(path.replace("reference.txt", "vijo-op.nnue")) {
+/// Checks the trainer's list `reference.txt` in `dir`: each line holds a FEN
+/// and, last, the expected evaluation. Lines starting with # are notes.
+fn reference_file(dir: &str) -> Result<Option<usize>, String> {
+    let Ok(text) = std::fs::read_to_string(format!("{dir}/reference.txt")) else { return Ok(None) };
+    let net = match std::fs::read(format!("{dir}/vijo-op.nnue")) {
         Ok(data) => Arc::from(Network::from_bytes(&data)?),
         Err(_) => embedded_net().ok_or("reference.txt is there but no net to check")?,
     };
@@ -109,7 +109,7 @@ fn reference_file(path: &str) -> Result<Option<usize>, String> {
     Ok(Some(count))
 }
 
-fn checks() -> Result<(), String> {
+fn checks(net_dir: &str) -> Result<(), String> {
     for (fen, depth, want) in COUNTS {
         let got = perft(&Board::from_fen(fen)?, depth);
         if got != want {
@@ -123,17 +123,17 @@ fn checks() -> Result<(), String> {
         let n = random_games(&net, &mut rng, 200)?;
         println!("ok net ({name} output weights): incremental == rebuild on {n} positions");
     }
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/net/reference.txt");
-    match reference_file(path)? {
+    match reference_file(net_dir)? {
         Some(n) => println!("ok net matches the trainer on {n} reference positions"),
-        None => println!("skipped: no net/reference.txt"),
+        None => println!("skipped: no reference.txt in {net_dir}"),
     }
     Ok(())
 }
 
-/// Returns true when everything holds.
-pub fn run() -> bool {
-    match checks() {
+/// Returns true when everything holds. `net_dir` is where the net and its
+/// reference values are, by default the crate's own net folder.
+pub fn run(net_dir: Option<&str>) -> bool {
+    match checks(net_dir.unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/net"))) {
         Ok(()) => println!("selftest passed"),
         Err(e) => {
             println!("selftest FAILED: {e}");
