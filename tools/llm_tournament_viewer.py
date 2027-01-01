@@ -4393,8 +4393,9 @@ function renderLinks() {
 // CLIMBS-START
 const CLIMB_ENGINES = [["vijo-op-", "uci-vijo-op"], ["vijo-neo-", "uci-vijo-neo"]];   // id prefix, engine name
 // The newest match of every climbing engine. list = /api/tournaments (it names the current match only by id);
-// live = the state of the current match, or null while it is not known.
-function climbRows(list, live) {
+// live = the state of the current match, or null while it is not known. nowMs = the server's clock.
+// A match without news for 5 minutes is not called LIVE: its runner may have stopped.
+function climbRows(list, live, nowMs) {
   const cur = (live && live.id) || (list && list.current) || "";
   const rows = ((list && list.tournaments) || []).filter(t => t && t.id);
   return CLIMB_ENGINES.map(([prefix, engine]) => {
@@ -4404,7 +4405,7 @@ function climbRows(list, live) {
         || (Number(b.updated_epoch_ms) || 0) - (Number(a.updated_epoch_ms) || 0))[0];
     if (!t) return null;
     const hit = /\bdepth (\d+)/i.exec(t.title || "") || /-d(\d+)-/.exec(t.id), champ = String(t.champion || t.winner || "");
-    const isLive = isCur && t.finished === false;
+    const isLive = isCur && t.finished === false && nowMs - (Number(t.updated_epoch_ms) || 0) < 300000;
     const result = isLive ? "LIVE" : t.finished && t.abandoned ? "stopped" : t.finished ? (champ ? (champ.startsWith(engine) ? "match won" : "match lost") : "finished")
       : t.finished === false ? "not finished" : "";
     return { id: t.id, engine, title: t.title || t.id, current: isCur, live: isLive, status: [result, hit ? `depth ${hit[1]}` : ""].filter(Boolean).join(", ") };
@@ -4415,7 +4416,7 @@ let climbLive = null;         // the current match when it was last seen: the li
 function renderClimbs() {
   const el = document.getElementById("climbs");
   if (data && data.id && !data.archived && (!archiveId || (tourList && data.id === tourList.current))) climbLive = data;
-  const rows = climbRows(tourList, climbLive);
+  const rows = climbRows(tourList, climbLive, Date.now() + serverSkewMs);
   const shown = (data && data.id) || archiveId;
   setHTML(el, rows.length ? `<span>Engine climbs</span>` + rows.map(r =>
     `<a class="chip btn${r.live ? " live" : ""}" href="?id=${encodeURIComponent(r.id)}" data-climb="${esc(r.id)}"${r.current ? " data-climb-current" : ""}${r.id === shown ? ` aria-current="page"` : ""} title="Open the newest match: ${esc(r.title)}">${esc(r.engine)}${r.status ? `: <b>${esc(r.status)}</b>` : ""}</a>`).join("") : "");

@@ -985,18 +985,20 @@ class EngineMatchWordingTest(unittest.TestCase):
         src = page[page.index("// CLIMBS-START"):page.index("// CLIMBS-END")]
 
         def rows(tours, live=None):
-            script = f"{src}\nconsole.log(JSON.stringify(climbRows({json.dumps(tours)}, {json.dumps(live)})));"
+            script = f"{src}\nconsole.log(JSON.stringify(climbRows({json.dumps(tours)}, {json.dumps(live)}, 1000000)));"
             out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60, check=True)
             return [(r["id"], r["engine"], r["status"], r["live"]) for r in json.loads(out.stdout)]
 
         op = {"id": "vijo-op-d1-a1-x", "title": "ladder depth 1", "finished": True, "champion": "uci-vijo-op v0.1.0", "created_at": "2027-01-01"}
         newer = {"id": "vijo-op-d2-a1-x", "title": "ladder depth 2", "finished": True, "champion": "Stockfish 19", "created_at": "2027-01-02"}
         ai = {"id": "ai-1", "title": "AI", "finished": True}
-        neo = {"id": "vijo-neo-sf19-d3-a2-x", "title": "Depth 3", "finished": False}
+        neo = {"id": "vijo-neo-sf19-d3-a2-x", "title": "Depth 3", "finished": False, "updated_epoch_ms": 900000}
         self.assertEqual(rows({"current": "ai-2", "tournaments": [ai]}), [], "no engine match: no row")
         self.assertEqual(rows({"current": "ai-2", "tournaments": [op, ai, newer]}), [(newer["id"], "uci-vijo-op", "match lost, depth 2", False)])
         self.assertEqual(rows({"current": neo["id"], "tournaments": [op]}, neo),
                          [(op["id"], "uci-vijo-op", "match won, depth 1", False), (neo["id"], "uci-vijo-neo", "LIVE, depth 3", True)])
+        self.assertEqual(rows({"current": neo["id"], "tournaments": []}, {**neo, "updated_epoch_ms": 600000}),
+                         [(neo["id"], "uci-vijo-neo", "not finished, depth 3", False)], "a silent runner is not LIVE")
         self.assertEqual(rows({"current": neo["id"], "tournaments": []}), [(neo["id"], "uci-vijo-neo", "depth 3", False)],
                          "the list has only the id of the current match: LIVE needs its state")
 
