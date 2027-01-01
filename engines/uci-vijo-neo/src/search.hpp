@@ -1,0 +1,111 @@
+#pragma once
+
+#include "eval.hpp"
+#include "movegen.hpp"
+#include "position.hpp"
+#include "tt.hpp"
+#include "types.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace vijo {
+
+struct SearchLimits {
+    int wtime = -1;
+    int btime = -1;
+    int winc = 0;
+    int binc = 0;
+    int movestogo = 0;
+    int movetime = -1;
+    int depth = MAX_PLY - 1;
+    uint64_t nodes = 0;
+    bool infinite = false;
+    int move_overhead = 20;
+};
+
+struct SearchResult {
+    Move best_move = MOVE_NONE;
+    int score = 0;
+    int depth = 0;
+    int seldepth = 0;
+    uint64_t nodes = 0;
+    uint64_t time_ms = 0;
+};
+
+double get_rss_mb();
+
+class Searcher {
+public:
+    Searcher(TranspositionTable& tt, std::atomic<bool>& stop_flag);
+
+    void clear();
+    void set_threads(int threads);
+    int threads() const { return threads_; }
+    bool set_eval_file(const std::string& path);
+
+    SearchResult go(Position pos, const SearchLimits& limits, bool silent = false);
+
+private:
+    struct StackEntry {
+        int static_eval = SCORE_NONE;
+        Move excluded = MOVE_NONE;
+        Move current_move = MOVE_NONE;
+        int moved_piece = -1;
+        Square moved_to = SQ_NONE;
+    };
+
+    struct WorkerState {
+        Evaluator eval;
+        int16_t history[COLOR_NB][SQ_NB][SQ_NB] = {};
+        int16_t cap_hist[12][SQ_NB][PIECE_TYPE_NB] = {};
+        std::unique_ptr<int16_t[]> cont_hist;
+        Move killers[MAX_PLY + 4][2] = {};
+        Move countermoves[12][SQ_NB] = {};
+        Move pv_table[MAX_PLY + 1][MAX_PLY + 1] = {};
+        int pv_length[MAX_PLY + 1] = {};
+        StackEntry stack_buf[MAX_PLY + 10] = {};
+        uint64_t nodes = 0;
+        int seldepth = 0;
+        int completed_depth = 0;
+        bool is_main = true;
+
+        WorkerState();
+        void clear();
+        int16_t& cont_entry(int p1, Square to1, int p2, Square to2);
+        int16_t cont_value(int p1, Square to1, int p2, Square to2) const;
+    };
+
+    static void init_lmr_table();
+
+    void check_time(WorkerState& w);
+    int elapsed_ms() const;
+
+    int qsearch(WorkerState& w, Position& pos, int alpha, int beta, int ply, StackEntry* ss);
+    int negamax(WorkerState& w, Position& pos, int depth, int alpha, int beta, int ply, bool pv_node, StackEntry* ss, bool cut_node);
+
+    void score_moves(WorkerState& w, const Position& pos, const MoveList& list, int* scores, Move tt_move, int ply, const StackEntry* ss) const;
+    static void pick_next_move(MoveList& list, int* scores, int idx);
+
+    static void update_history_entry(int16_t& entry, int bonus);
+    void update_capture_histories(WorkerState& w, const Position& pos, Move best, const Move* caps, int cap_cnt, int depth);
+
+    TranspositionTable& tt_;
+    std::atomic<bool>& stop_flag_;
+    WorkerState main_worker_;
+    int threads_ = 1;
+    std::string eval_file_;
+
+    std::chrono::steady_clock::time_point start_time_;
+    int64_t soft_limit_ms_ = 0;
+    int64_t hard_limit_ms_ = 0;
+    uint64_t max_nodes_ = 0;
+    bool use_time_limit_ = false;
+    bool use_soft_limit_ = false;
+    std::atomic<uint64_t> total_helper_nodes_{0};
+};
+
+} // namespace vijo
