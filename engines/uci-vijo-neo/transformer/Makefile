@@ -1,5 +1,5 @@
 CXX := g++
-CXXFLAGS := -O3 -std=c++20 -march=native -flto=2 -pthread -Wall -Wextra -Isrc -I../src
+CXXFLAGS := -O3 -std=c++20 -march=native -flto=2 -pthread -Wall -Wextra -Isrc -I../src -I../explainer/slm/cpp
 LDFLAGS := -O3 -flto=2 -pthread -s
 
 TARGET := bin/uci-vijo-neo-tf
@@ -12,7 +12,11 @@ BASE_SRCS := \
 	../src/tt.cpp \
 	../src/eval.cpp \
 	../src/nnue.cpp \
-	../src/search.cpp
+	../src/search.cpp \
+	../src/explain_facts.cpp
+
+SLM_SRCS := \
+	../explainer/slm/cpp/slm_runtime.cpp
 
 TF_SRCS := \
 	src/transformer.cpp \
@@ -21,8 +25,9 @@ TF_SRCS := \
 	src/main.cpp
 
 BASE_OBJS := $(patsubst ../src/%.cpp,obj/base_%.o,$(BASE_SRCS))
+SLM_OBJS := $(patsubst ../explainer/slm/cpp/%.cpp,obj/slm_%.o,$(SLM_SRCS))
 TF_OBJS := $(patsubst src/%.cpp,obj/tf_%.o,$(TF_SRCS))
-OBJS := $(BASE_OBJS) $(TF_OBJS)
+OBJS := $(BASE_OBJS) $(SLM_OBJS) $(TF_OBJS)
 
 .PHONY: all clean
 
@@ -33,6 +38,10 @@ $(TARGET): $(OBJS)
 	$(CXX) $(OBJS) -o $(TARGET) $(LDFLAGS)
 
 obj/base_%.o: ../src/%.cpp
+	@mkdir -p obj
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+obj/slm_%.o: ../explainer/slm/cpp/%.cpp
 	@mkdir -p obj
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 

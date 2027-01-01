@@ -1,4 +1,5 @@
 #include "puct.hpp"
+#include "explain_facts.hpp"
 #include "movegen.hpp"
 
 #include <algorithm>
@@ -114,6 +115,106 @@ bool PuctSearcher::auto_load_model(const std::string& argv0) {
         }
     }
     return false;
+}
+
+bool PuctSearcher::load_explainer_model(const std::string& path, std::string* error_out) {
+    if (path.empty()) {
+        slm_runtime_.reset();
+        explainer_model_path_.clear();
+        return true;
+    }
+    try {
+        auto rt = std::make_unique<vijo_slm::SlmRuntime>();
+        if (!rt->load(path, "", error_out)) {
+            return false;
+        }
+        slm_runtime_ = std::move(rt);
+        explainer_model_path_ = path;
+        return true;
+    } catch (const std::exception& ex) {
+        if (error_out) *error_out = ex.what();
+        return false;
+    } catch (...) {
+        if (error_out) *error_out = "unknown error loading vslm";
+        return false;
+    }
+}
+
+bool PuctSearcher::auto_load_explainer_model(const std::string& argv0) {
+    std::vector<std::filesystem::path> candidates;
+    if (!argv0.empty()) {
+        std::error_code ec;
+        auto exe_dir = std::filesystem::weakly_canonical(argv0, ec).parent_path();
+        if (!exe_dir.empty()) {
+            candidates.push_back(exe_dir / "vijo-neo-explainer-v1.vslm");
+            candidates.push_back(exe_dir / ".." / "vijo-neo-explainer-v1.vslm");
+            candidates.push_back(exe_dir / ".." / ".." / "nets" / "vijo-neo-explainer-v1.vslm");
+            candidates.push_back(exe_dir / ".." / ".." / "explainer" / "slm" / "vijo-neo-explainer-v1.vslm");
+        }
+    }
+    candidates.push_back("vijo-neo-explainer-v1.vslm");
+    candidates.push_back("nets/vijo-neo-explainer-v1.vslm");
+    candidates.push_back("../../nets/vijo-neo-explainer-v1.vslm");
+    for (const auto& cand : candidates) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(cand, ec)) {
+            if (load_explainer_model(cand.string(), nullptr)) return true;
+        }
+    }
+    return false;
+}
+
+void PuctSearcher::emit_move_explanation(const Position& pos, const PuctResult& res) {
+    if (res.best_move == MOVE_NONE) return;
+    try {
+        vijo::ExplainContext ctx;
+        ctx.best_move = res.best_move;
+        ctx.score = res.score_cp;
+        ctx.pv = res.pv;
+        ctx.runner_up_move = res.runner_up_move;
+        ctx.runner_up_score = res.runner_up_score;
+        ctx.wdl = res.wdl_permille;
+        if (res.chosen_policy_prob >= 0.0f) {
+            ctx.policy_prob = static_cast<double>(res.chosen_policy_prob);
+        }
+
+        vijo::ExplainFacts facts = vijo::extract_explain_facts(pos, ctx);
+        std::string facts_json = vijo::format_explain_facts_json(facts);
+        std::cout << "info string EXPLAIN_FACTS " << facts_json << "\n";
+
+        std::string comment;
+        std::string thinking;
+        if (slm_runtime_) {
+            vijo_slm::ExplainOutput out = slm_runtime_->explain_facts_json(facts_json, 45, 0.0f, 42);
+            comment = vijo_slm::sanitize_ascii_comment(out.comment);
+            thinking = out.thinking;
+        } else {
+            const std::string fallback = facts.plain_template.empty()
+                                             ? (facts.move_san + " is the selected move.")
+                                             : facts.plain_template;
+            comment = vijo_slm::sanitize_ascii_comment(fallback);
+            std::ostringstream think;
+            think << "MOVE: " << facts.move_san << " (" << facts.move_uci << ")\n";
+            think << "EXPLANATION: " << comment << "\n";
+            think << "WDL: " << res.wdl_permille[0] << "/" << res.wdl_permille[1] << "/" << res.wdl_permille[2] << "\n";
+            think << "TOP_POLICY: " << format_top_policy(res.top_policy) << "\n";
+            if (!facts.pv_san.empty()) {
+                think << "PV:";
+                for (const auto& pm : facts.pv_san) think << " " << pm;
+                think << "\n";
+            }
+            think << "SOURCE: plain_template_v1\n";
+            thinking = think.str();
+        }
+
+        if (comment.empty()) {
+            comment = facts.move_san + " is the selected move.";
+        }
+        std::cout << "info string COMMENT " << comment << "\n";
+        std::cout << "info string THINKING_B64 " << vijo_slm::base64_encode(thinking) << "\n";
+    } catch (...) {
+        // Post-search explanation must never block or crash UCI output.
+    }
 }
 
 Move PuctSearcher::find_mate_in_1(Position& pos) const {
@@ -360,6 +461,7 @@ PuctResult PuctSearcher::search(
             res.nodes = 1;
             res.pv = {m1};
             res.top_policy = {{m1, 1.0f, 1, 1.0f}};
+            res.chosen_policy_prob = 1.0f;
             res.tactical_override = true;
             auto t1 = std::chrono::steady_clock::now();
             res.time_ms = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count());
@@ -370,6 +472,9 @@ PuctResult PuctSearcher::search(
                           << std::fixed << std::setprecision(1) << get_rss_mb()
                           << " top_policy=" << move_to_uci(m1) << ":1.00 wdl=1000/0/0 mlh=1.0"
                           << " model=" << res.model_label << " guard=mate1 simd=" << simd_backend_name() << "\n";
+                if (cfg.explain_moves) {
+                    emit_move_explanation(pos, res);
+                }
                 std::cout << "bestmove " << move_to_uci(m1) << std::endl;
             }
             return res;
@@ -396,6 +501,7 @@ PuctResult PuctSearcher::search(
             res.nodes = 1;
             res.pv = {gres.best_move};
             res.top_policy = {{gres.best_move, 1.0f, 1, 1.0f}};
+            res.chosen_policy_prob = 1.0f;
             res.tactical_override = true;
             auto t1 = std::chrono::steady_clock::now();
             res.time_ms = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count());
@@ -408,6 +514,9 @@ PuctResult PuctSearcher::search(
                           << " top_policy=" << move_to_uci(res.best_move) << ":1.00 wdl=1000/0/0 mlh="
                           << std::fixed << std::setprecision(1) << res.mlh
                           << " model=" << res.model_label << " guard=forced_mate simd=" << simd_backend_name() << "\n";
+                if (cfg.explain_moves) {
+                    emit_move_explanation(pos, res);
+                }
                 std::cout << "bestmove " << move_to_uci(res.best_move) << std::endl;
             }
             return res;
@@ -555,9 +664,11 @@ PuctResult PuctSearcher::search(
 
     // Tactical Safety Net Stage 3: verify top candidates do not blunder into a forced tactical loss
     uint16_t chosen_rel = order[0];
+    int top_tac_cp[4] = {0, 0, 0, 0};
+    bool has_top_tac = false;
     if (cfg.tactical_guard_depth >= 2 && order.size() > 1 && !stop_flag_.load(std::memory_order_relaxed)) {
         const size_t check_k = std::min<size_t>(order.size(), zero_mode ? 3 : 4);
-        int top_tac_cp[4] = {0, 0, 0, 0};
+        has_top_tac = true;
         for (size_t k = 0; k < check_k; ++k) {
             const Edge& e = edges_[root.first_edge + order[k]];
             pos.make_move(e.move);
@@ -583,6 +694,25 @@ PuctResult PuctSearcher::search(
 
     const Edge& chosen_edge = edges_[root.first_edge + chosen_rel];
     res.best_move = chosen_edge.move;
+    res.chosen_policy_prob = chosen_edge.prior;
+
+    // Identify runner-up root move and score from second-ranked root edge
+    for (uint16_t rel : order) {
+        if (rel == chosen_rel) continue;
+        const Edge& ru_edge = edges_[root.first_edge + rel];
+        res.runner_up_move = ru_edge.move;
+        if (ru_edge.child >= 0 && nodes_[ru_edge.child].visits > 0) {
+            res.runner_up_score = value_to_cp(-nodes_[ru_edge.child].mean_q());
+        } else if (ru_edge.allows_mate1) {
+            res.runner_up_score = -(SCORE_MATE - 2);
+        }
+        if (res.tactical_override && has_top_tac && rel == order[0]) {
+            if (res.runner_up_score == SCORE_NONE || top_tac_cp[0] < res.runner_up_score) {
+                res.runner_up_score = top_tac_cp[0];
+            }
+        }
+        break;
+    }
 
     float final_val = root.mean_q();
     float final_mlh = root.mean_mlh();
@@ -651,6 +781,10 @@ PuctResult PuctSearcher::search(
                   << " guard_override=" << (res.tactical_override ? "1" : "0")
                   << " simd=" << simd_backend_name()
                   << "\n";
+
+        if (cfg.explain_moves) {
+            emit_move_explanation(pos, res);
+        }
 
         std::cout << "bestmove " << move_to_uci(res.best_move) << std::endl;
     }
