@@ -67,7 +67,7 @@ h1 { font-size: 20px; line-height: 1.2; margin: 0; letter-spacing: .2px; }
 .chips { grid-area: chips; display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .climbs { grid-area: climbs; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; min-width: 0; font-size: 12.5px; color: var(--muted); }
 .climbs[hidden] { display: none; }
-.trophies { display: flex; align-items: center; gap: 6px 18px; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
+.trophies { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }
 .trophies:empty { display: none; }
 .trophies .trophy-label { color: var(--muted); font-size: 12.5px; }
 .trophies .trophy-model { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 14px; }
@@ -76,7 +76,7 @@ h1 { font-size: 20px; line-height: 1.2; margin: 0; letter-spacing: .2px; }
 .trophies .trophy-count { color: #ffd479; font-size: 16px; font-variant-numeric: tabular-nums; }
 .trophies .runner-icon { color: #c5cdd8; margin-left: 3px; }
 .trophies .runner-count { color: #c5cdd8; }
-@media (max-width: 700px) { .trophies { gap: 16px; } .trophies .trophy-model { font-size: 13px; } }
+@media (max-width: 700px) { .trophies { gap: 4px 10px; } .trophies .trophy-model { font-size: 13px; } }
 .chip { background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 .chip b { color: var(--text); font-weight: 600; }
 .chip.live { color: var(--ok); border-color: rgba(52, 199, 123, .45); }
@@ -428,6 +428,24 @@ body.stream .card.focused .lb-side, body.stream .card.focused .lb-under { displa
 .side.ko-first > #bracketCard { order: 0; }
 .side > #standingsCard { order: 0; }
 .side.ko-first > #standingsCard { order: 1; }
+.side > #engineLeaderboardCard { order: 0; }
+.side.ko-first > #engineLeaderboardCard { order: 1; }
+#engineLeaderboardCard .elb-wrap { overflow-x: auto; max-width: 100%; }
+#engineLeaderboardCard table { width: 100%; border-collapse: collapse; font-size: 13px; }
+#engineLeaderboardCard th, #engineLeaderboardCard td { padding: 5px 5px; border-bottom: 1px solid var(--line); text-align: left; }
+#engineLeaderboardCard th { color: var(--muted); font-weight: 600; font-size: 11.5px; white-space: nowrap; }
+#engineLeaderboardCard td.num, #engineLeaderboardCard th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#engineLeaderboardCard td.elb-model { font-weight: 600; min-width: 0; }
+#engineLeaderboardCard td.elb-model .elb-name { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+#engineLeaderboardCard td.elb-model .plogo { margin: 0; flex: none; }
+#engineLeaderboardCard td.elb-model a { color: inherit; text-decoration: none; }
+#engineLeaderboardCard tr.elb-row[data-climb] { cursor: pointer; }
+#engineLeaderboardCard tr.elb-row[data-climb]:hover { background: rgba(91, 157, 255, .1); }
+#engineLeaderboardCard tr.elb-row[aria-current="page"] { background: rgba(91, 157, 255, .14); }
+#engineLeaderboardCard .elb-st { font-size: 11.5px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+#engineLeaderboardCard .elb-st.live { color: var(--ok); }
+#engineLeaderboardCard .elb-st.won { color: #ffd479; }
+#engineLeaderboardCard .elb-st.stopped { color: #ff9c9c; }
 .bk-note { font-size: 12px; color: var(--muted); margin: -4px 0 10px; }
 .bk-semis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .bk-match { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 8px 7px; min-width: 0; }
@@ -905,6 +923,7 @@ body.stream #lichessLearningLink { display: none !important; }
   <section class="boards" id="boards"><div class="empty card">Waiting for the tournament to start...</div></section>
   <aside class="side" id="side">
     <div class="card" id="standingsCard"><h2 id="standingsTitle">Standings (Elo)</h2><div id="standings"></div></div>
+    <div class="card" id="engineLeaderboardCard" hidden><h2>Engine Leaderboard (vs Stockfish 19)</h2><div id="engineLeaderboard"></div></div>
     <div class="card" id="agentsCard" style="display:none"><h2>Notes and input cache</h2><div id="agents"></div></div>
     <div class="card" id="bracketCard" hidden><h2 id="bracketTitle">Bracket</h2><div id="bracket"></div></div>
     <div class="card"><h2>Rounds</h2><div id="rounds"></div></div>
@@ -2912,7 +2931,7 @@ function renderTrophies() {
   const totals = data && data.tournament_wins;
   const el = document.getElementById("trophies");
   if (!totals || !Array.isArray(totals.players)) { setHTML(el, ""); return; }
-  const winners = totals.players.filter(p => p.wins > 0);
+  const winners = groupTrophies(totals.players);
   if (!winners.length) { setHTML(el, ""); return; }
   const trophy = '<svg class="trophy-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 2h10v2h4v3a5 5 0 0 1-5 5h-.1A5 5 0 0 1 13 14.9V19h4v3H7v-3h4v-4.1A5 5 0 0 1 8.1 12H8a5 5 0 0 1-5-5V4h4V2zm10 4v4a3 3 0 0 0 2-3V6h-2zM5 6v1a3 3 0 0 0 2 3V6H5z"/></svg>';
   const medal = '<svg class="trophy-icon runner-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5 2h5l2 6-4 2-3-8zm9 0h5l-3 8-4-2 2-6z"/><circle cx="12" cy="15" r="7" fill="currentColor"/><text x="12" y="19" text-anchor="middle" font-size="11" font-weight="700" fill="#171a1f">2</text></svg>';
@@ -3192,11 +3211,11 @@ function renderRibbon() {
 // ---- round preview and round results ---------------------------------------------------------
 // Every round robin round opens with a preview card (pairings, the match of the round, the table)
 // and closes with a results card (results, the new table, the next round's headline match). The
-// card waits up to 25 s for the host's matching line (round-N / recap-N) and stays while it plays.
+// card closes automatically after 2 s.
 const roundCardForced = (location.hash.match(/(?:^#|[#&])round-(intro|results)\b/) || [])[1] || "";
 const roundCardsShown = new Set();
 let rcardEl = null, rcardKey = "", rcardTimer = null, rcardShownAt = 0, rcardMode = "", rcardRound = 0;
-const RCARD_MIN_MS = 11000, RCARD_WAIT_MS = 25000, RCARD_MAX_MS = 55000;
+const RCARD_MIN_MS = 2000, RCARD_WAIT_MS = 2000, RCARD_MAX_MS = 2000;
 const heardEvents = new Set();   // host lines (event keys) that started playing on this page
 let serverSkewMs = 0;         // server clock minus this page's clock
 function rrRounds() { return (data.rounds || []).filter(r => !r.stage); }
@@ -4388,44 +4407,330 @@ function renderLinks() {
   if (url && link.getAttribute("href") !== url) link.setAttribute("href", url);
   if (url || data) link.hidden = !url;
   renderTourPick();
+  if (data && data.id && data.ladder) ladderArchiveCache[data.id] = data;
   renderClimbs();
+  renderEngineLeaderboard();
 }
 // CLIMBS-START
-const CLIMB_ENGINES = [["vijo-op-", "uci-vijo-op"], ["vijo-neo-", "uci-vijo-neo"]];   // id prefix, engine name
+function canonicalModelName(name) {
+  const s = String(name || "").trim();
+  if (!s) return "";
+  if (/^uci[_ -]?vijo[_ -]?neo\b/i.test(s)) return "uci-vijo-neo";
+  if (/^uci[_ -]?vijo[_ -]?op\b/i.test(s)) return "uci-vijo-op";
+  if (/^uci[_ -]?carlsen[_ -]?mind\b/i.test(s)) return "uci_carlsen_mind";
+  if (/^uci[_ -]?natural[_ -]?theory\b/i.test(s)) return "uci_natural_theory";
+  if (/^queen\b/i.test(s)) return "Queen (pawn-8 4-bit)";
+  if (/^ai[_ -]?natural[_ -]?neon\b/i.test(s)) return "ai_natural_neon";
+  return s;
+}
+function groupTrophies(players) {
+  if (!Array.isArray(players)) return [];
+  const byModel = new Map();
+  for (const p of players) {
+    if (!p || !p.name) continue;
+    const canon = canonicalModelName(p.name);
+    if (!canon) continue;
+    let entry = byModel.get(canon);
+    if (!entry) { entry = { name: canon, wins: 0, runners_up: 0 }; byModel.set(canon, entry); }
+    entry.wins += Number(p.wins) || 0;
+    entry.runners_up += Number(p.runners_up) || 0;
+  }
+  return Array.from(byModel.values())
+    .filter(p => p.wins > 0 || p.runners_up > 0)
+    .sort((a, b) => (b.wins - a.wins) || (b.runners_up - a.runners_up) || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+}
+const CLIMB_ENGINES = [
+  { engine: "uci-vijo-op", prefixes: ["vijo-op-"], dedicated: true },
+  { engine: "uci-vijo-neo", prefixes: ["vijo-neo-"], dedicated: true },
+  { engine: "uci_carlsen_mind", prefixes: ["carlsen-mind-"], dedicated: false },
+  { engine: "uci_natural_theory", prefixes: ["natural-theory-", "carlsen-mind-"], dedicated: false },
+  { engine: "Queen (pawn-8 4-bit)", prefixes: ["aichess-queen-sf19-", "queen-"], dedicated: true },
+  { engine: "ai_natural_neon", prefixes: ["aichess-neon-"], dedicated: true },
+];
+function tourNewestFirst(a, b) {
+  return String((b && b.created_at) || "").localeCompare(String((a && a.created_at) || ""))
+    || (Number((b && b.updated_epoch_ms) || 0) - Number((a && a.updated_epoch_ms) || 0));
+}
+function depthRankValue(d) {
+  if (d === "unlimited") return 999;
+  const n = Number(d);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+function pickHigherDepth(a, b) {
+  const va = depthRankValue(a), vb = depthRankValue(b);
+  if (va === 0 && vb === 0) return null;
+  return vb > va ? b : a;
+}
+function parseDepthValue(v) {
+  if (v === null || v === undefined) return null;
+  if (typeof v === "string" && /^unlimited$/i.test(v.trim())) return "unlimited";
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+function playerNamesOf(t, cached) {
+  const out = [];
+  const addList = arr => {
+    if (!Array.isArray(arr)) return;
+    for (const p of arr) {
+      if (typeof p === "string" && p.trim()) out.push(p.trim());
+      else if (p && typeof p === "object" && p.name && p.provider !== "human") out.push(String(p.name).trim());
+    }
+  };
+  const addLadder = obj => {
+    const lp = obj && obj.ladder && obj.ladder.players;
+    if (lp && typeof lp === "object") {
+      for (const k of Object.keys(lp)) if (k) out.push(k);
+    }
+  };
+  if (t) {
+    addList(t.players);
+    addLadder(t);
+    if (t.champion) out.push(String(t.champion));
+    if (t.winner) out.push(String(t.winner));
+    if (t.runner_up) out.push(String(t.runner_up));
+  }
+  if (cached) {
+    addList(cached.players);
+    addLadder(cached);
+  }
+  return out;
+}
+function tourHasSpec(t, spec, ladderCache) {
+  if (!t || !t.id) return false;
+  const id = String(t.id);
+  if (spec.dedicated && spec.prefixes.some(p => id.startsWith(p))) return true;
+  const cached = ladderCache && ladderCache[id];
+  const names = playerNamesOf(t, cached);
+  if (names.some(n => canonicalModelName(n) === spec.engine)) return true;
+  if (!spec.dedicated && !names.length && spec.prefixes.some(p => id.startsWith(p))) return true;
+  return false;
+}
+function extractEngineDepth(t, engineName, isDedicatedMatch, ladderCache) {
+  let best = null;
+  const cached = t && t.id && ladderCache ? ladderCache[t.id] : null;
+  const scanLadder = obj => {
+    const lp = obj && obj.ladder && obj.ladder.players;
+    if (lp && typeof lp === "object") {
+      for (const [k, info] of Object.entries(lp)) {
+        if (canonicalModelName(k) === engineName && info && typeof info === "object") {
+          best = pickHigherDepth(best, parseDepthValue(info.depth));
+        }
+      }
+    }
+  };
+  if (t) scanLadder(t);
+  if (cached) scanLadder(cached);
+  if (best !== null) return best;
+  if (isDedicatedMatch && t) {
+    best = pickHigherDepth(best, parseDepthValue(t.depth));
+    if (t.ladder) best = pickHigherDepth(best, parseDepthValue(t.ladder.depth));
+    if (cached && cached.ladder) best = pickHigherDepth(best, parseDepthValue(cached.ladder.depth));
+    const hit = /\bdepth (\d+)/i.exec(t.title || "") || /-d(\d+)(?:-|$)/i.exec(String(t.id || ""));
+    if (hit) best = pickHigherDepth(best, Number(hit[1]));
+    if (/\bunlimited\b/i.test(t.title || "") || /-unlimited(?:-|$)/i.test(String(t.id || ""))) {
+      best = pickHigherDepth(best, "unlimited");
+    }
+  }
+  return best;
+}
 // The newest match of every climbing engine. list = /api/tournaments (it names the current match only by id);
 // live = the state of the current match, or null while it is not known. nowMs = the server's clock.
+// ladderCache = optional map of tournament id -> full state (for multi-player archive ladder depths).
 // A match without news for 5 minutes is not called LIVE: its runner may have stopped.
-function climbRows(list, live, nowMs) {
+function climbRows(list, live, nowMs, ladderCache) {
   const cur = (live && live.id) || (list && list.current) || "";
   const rows = ((list && list.tournaments) || []).filter(t => t && t.id);
-  return CLIMB_ENGINES.map(([prefix, engine]) => {
-    const isCur = String(cur).startsWith(prefix);
-    const t = isCur ? ((live && live.id === cur ? live : null) || rows.find(x => x.id === cur) || { id: cur })
-      : rows.filter(x => String(x.id).startsWith(prefix)).sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || ""))
-        || (Number(b.updated_epoch_ms) || 0) - (Number(a.updated_epoch_ms) || 0))[0];
+  const curObj = cur ? ((live && live.id === cur ? live : null) || rows.find(x => x.id === cur) || { id: cur }) : null;
+  return CLIMB_ENGINES.map(spec => {
+    const isCur = !!(curObj && tourHasSpec(curObj, spec, ladderCache));
+    const t = isCur ? curObj
+      : rows.filter(x => tourHasSpec(x, spec, ladderCache)).sort(tourNewestFirst)[0];
     if (!t) return null;
-    const hit = /\bdepth (\d+)/i.exec(t.title || "") || /-d(\d+)-/.exec(t.id), champ = String(t.champion || t.winner || "");
+    const isDedicatedMatch = spec.dedicated && spec.prefixes.some(p => String(t.id || "").startsWith(p));
+    const depth = extractEngineDepth(t, spec.engine, isDedicatedMatch, ladderCache);
+    const champ = String(t.champion || t.winner || "");
+    const champCanon = canonicalModelName(champ);
     const isLive = isCur && t.finished === false && nowMs - (Number(t.updated_epoch_ms) || 0) < 300000;
-    const result = isLive ? "LIVE" : t.finished && t.abandoned ? "stopped" : t.finished ? (champ ? (champ.startsWith(engine) ? "match won" : "match lost") : "finished")
+    const result = isLive ? "LIVE"
+      : t.finished && t.abandoned ? "stopped"
+      : t.finished ? (isDedicatedMatch
+          ? (champ ? (champCanon === spec.engine || champ.startsWith(spec.engine) ? "match won" : "match lost") : "finished")
+          : (champ && champCanon === spec.engine ? "won" : "finished"))
       : t.finished === false ? "not finished" : "";
-    return { id: t.id, engine, title: t.title || t.id, current: isCur, live: isLive, status: [result, hit ? `depth ${hit[1]}` : ""].filter(Boolean).join(", ") };
+    const depthText = depth === "unlimited" ? "unlimited" : (depth > 0 ? `depth ${depth}` : "");
+    return {
+      id: t.id,
+      engine: spec.engine,
+      title: t.title || t.id,
+      current: isCur,
+      live: isLive,
+      depth: depth || null,
+      status: [result, depthText].filter(Boolean).join(", "),
+    };
   }).filter(Boolean);
+}
+function isStockfishModel(name) { return /^stockfish\b/i.test(String(name || "").trim()); }
+function engineLeaderboardRows(list, live, winsTotals, ladderCache, nowMs) {
+  const cur = (live && live.id) || (list && list.current) || "";
+  const rawRows = ((list && list.tournaments) || []).filter(t => t && t.id);
+  const byId = new Map();
+  for (const t of rawRows) byId.set(t.id, t);
+  if (cur) {
+    const curObj = (live && live.id === cur ? live : null) || byId.get(cur) || { id: cur };
+    byId.set(cur, curObj);
+  }
+  const allTours = Array.from(byId.values()).sort(tourNewestFirst);
+  const totalsArr = Array.isArray(winsTotals) ? winsTotals
+    : (winsTotals && Array.isArray(winsTotals.players) ? winsTotals.players : []);
+  const groupedTotals = new Map(groupTrophies(totalsArr).map(p => [p.name, p]));
+  const listTallies = new Map();
+  const bumpTally = (canon, field) => {
+    if (!canon || isStockfishModel(canon)) return;
+    let e = listTallies.get(canon);
+    if (!e) { e = { wins: 0, runners_up: 0 }; listTallies.set(canon, e); }
+    e[field]++;
+  };
+  for (const t of allTours) {
+    if (!t.finished) continue;
+    const champ = canonicalModelName(t.champion || t.winner || "");
+    if (champ) bumpTally(champ, "wins");
+    const runner = canonicalModelName(t.runner_up || "");
+    if (runner && runner !== champ) bumpTally(runner, "runners_up");
+  }
+  const climbs = climbRows(list, live, nowMs, ladderCache);
+  const climbByEngine = new Map(climbs.map(r => [r.engine, r]));
+  const specByEngine = new Map(CLIMB_ENGINES.map(s => [s.engine, s]));
+  const models = new Set();
+  for (const r of climbs) if (!isStockfishModel(r.engine)) models.add(r.engine);
+  for (const [name, p] of groupedTotals.entries()) {
+    if (!isStockfishModel(name) && (p.wins > 0 || p.runners_up > 0)) models.add(name);
+  }
+  for (const t of allTours) {
+    const cached = ladderCache && ladderCache[t.id];
+    for (const rawName of playerNamesOf(t, cached)) {
+      const canon = canonicalModelName(rawName);
+      if (canon && !isStockfishModel(canon)) models.add(canon);
+    }
+  }
+  if (ladderCache && typeof ladderCache === "object") {
+    for (const state of Object.values(ladderCache)) {
+      if (!state || typeof state !== "object") continue;
+      for (const rawName of playerNamesOf(state, null)) {
+        const canon = canonicalModelName(rawName);
+        if (canon && !isStockfishModel(canon)) models.add(canon);
+      }
+    }
+  }
+  const out = [];
+  for (const model of models) {
+    const spec = specByEngine.get(model) || null;
+    const climb = climbByEngine.get(model) || null;
+    let bestDepth = climb ? climb.depth : null;
+    let latest = climb ? byId.get(climb.id) || null : null;
+    for (const t of allTours) {
+      const cached = ladderCache && ladderCache[t.id];
+      const isDed = !!(spec && spec.dedicated && spec.prefixes.some(p => String(t.id || "").startsWith(p)));
+      const matches = isDed || (spec ? tourHasSpec(t, spec, ladderCache)
+        : playerNamesOf(t, cached).some(n => canonicalModelName(n) === model));
+      if (!matches) continue;
+      if (!latest || t.id === cur) latest = t;
+      bestDepth = pickHigherDepth(bestDepth, extractEngineDepth(t, model, isDed, ladderCache));
+    }
+    if (ladderCache && typeof ladderCache === "object") {
+      for (const state of Object.values(ladderCache)) {
+        if (!state || typeof state !== "object") continue;
+        bestDepth = pickHigherDepth(bestDepth, extractEngineDepth(state, model, false, null));
+      }
+    }
+    const tot = groupedTotals.get(model) || { wins: 0, runners_up: 0 };
+    const lt = listTallies.get(model) || { wins: 0, runners_up: 0 };
+    const wins = Math.max(tot.wins, lt.wins);
+    const runners_up = Math.max(tot.runners_up, lt.runners_up);
+    const isCur = !!(latest && latest.id === cur) || !!(climb && climb.current);
+    const isLive = !!(climb && climb.live) || !!(isCur && latest && latest.finished === false && nowMs - (Number(latest.updated_epoch_ms) || 0) < 300000);
+    const champ = latest ? canonicalModelName(latest.champion || latest.winner || "") : "";
+    const status = isLive ? "LIVE"
+      : latest && latest.finished && latest.abandoned ? "stopped"
+      : latest && latest.finished ? (champ === model ? "won" : "finished")
+      : latest && latest.finished === false ? "not finished"
+      : "-";
+    const depthLabel = bestDepth === "unlimited" ? "Unlimited" : (bestDepth > 0 ? `Depth ${bestDepth}` : "-");
+    out.push({
+      model,
+      depth: bestDepth || null,
+      depthLabel,
+      wins,
+      runners_up,
+      status,
+      live: isLive,
+      id: (climb && climb.id) || (latest && latest.id) || "",
+      current: isCur,
+      title: (climb && climb.title) || (latest && (latest.title || latest.id)) || model,
+    });
+  }
+  out.sort((a, b) =>
+    (depthRankValue(b.depth) - depthRankValue(a.depth))
+    || (b.wins - a.wins)
+    || (b.runners_up - a.runners_up)
+    || (Number(b.live) - Number(a.live))
+    || a.model.toLowerCase().localeCompare(b.model.toLowerCase())
+  );
+  return out.map((r, i) => ({ rank: i + 1, ...r }));
+}
+function ladderArchiveIdsToFetch(list, live, ladderCache) {
+  const rows = ((list && list.tournaments) || []).filter(t => t && t.id);
+  const cur = (live && live.id) || (list && list.current) || "";
+  const curObj = cur ? ((live && live.id === cur ? live : null) || rows.find(x => x.id === cur) || { id: cur }) : null;
+  const ids = [];
+  const seen = new Set();
+  for (const spec of CLIMB_ENGINES) {
+    const isCur = !!(curObj && tourHasSpec(curObj, spec, ladderCache));
+    const t = isCur ? curObj
+      : rows.filter(x => tourHasSpec(x, spec, ladderCache)).sort(tourNewestFirst)[0];
+    if (!t || !t.id) continue;
+    if (ladderCache && Object.prototype.hasOwnProperty.call(ladderCache, t.id)) continue;
+    const isDedicatedMatch = spec.dedicated && spec.prefixes.some(p => String(t.id || "").startsWith(p));
+    if (extractEngineDepth(t, spec.engine, isDedicatedMatch, ladderCache) !== null) continue;
+    if (!seen.has(t.id)) { seen.add(t.id); ids.push(t.id); }
+  }
+  return ids;
 }
 // CLIMBS-END
 let climbLive = null;         // the current match when it was last seen: the list has only its id
+const ladderArchiveCache = {};        // archive id -> fetched full state (cached once per id)
+const ladderArchiveInFlight = new Set();
 function renderClimbs() {
   const el = document.getElementById("climbs");
   if (data && data.id && !data.archived && (!archiveId || (tourList && data.id === tourList.current))) climbLive = data;
-  const rows = climbRows(tourList, climbLive, Date.now() + serverSkewMs);
+  const rows = climbRows(tourList, climbLive, Date.now() + serverSkewMs, ladderArchiveCache);
   const shown = (data && data.id) || archiveId;
   setHTML(el, rows.length ? `<span>Engine climbs</span>` + rows.map(r =>
     `<a class="chip btn${r.live ? " live" : ""}" href="?id=${encodeURIComponent(r.id)}" data-climb="${esc(r.id)}"${r.current ? " data-climb-current" : ""}${r.id === shown ? ` aria-current="page"` : ""} title="Open the newest match: ${esc(r.title)}">${esc(r.engine)}${r.status ? `: <b>${esc(r.status)}</b>` : ""}</a>`).join("") : "");
   el.hidden = !rows.length;
 }
+function renderEngineLeaderboard() {
+  const card = document.getElementById("engineLeaderboardCard");
+  const el = document.getElementById("engineLeaderboard");
+  if (!card || !el) return;
+  const totals = data && data.tournament_wins;
+  const rows = engineLeaderboardRows(tourList, climbLive || (data && data.id && !data.archived ? data : null), totals, ladderArchiveCache, Date.now() + serverSkewMs);
+  card.hidden = !rows.length;
+  if (!rows.length) { setHTML(el, ""); return; }
+  const shown = (data && data.id) || archiveId;
+  const body = rows.map(r => {
+    const cls = r.live ? "live" : (r.status === "won" ? "won" : (r.status === "stopped" ? "stopped" : ""));
+    const linkAttrs = r.id ? ` data-climb="${esc(r.id)}"${r.current ? " data-climb-current" : ""}${r.id === shown ? ` aria-current="page"` : ""} title="Open latest match: ${esc(r.title)}"` : "";
+    const label = r.id
+      ? `<a href="?id=${encodeURIComponent(r.id)}" class="elb-name">${logo(r.model)}<span>${esc(r.model)}</span></a>`
+      : `<span class="elb-name">${logo(r.model)}<span>${esc(r.model)}</span></span>`;
+    return `<tr class="elb-row"${linkAttrs}><td class="num">${r.rank}</td><td class="elb-model">${label}</td><td class="num">${esc(r.depthLabel)}</td><td class="num"><b>${r.wins}</b></td><td class="num">${r.runners_up}</td><td><span class="elb-st ${cls}">${esc(r.status)}</span></td></tr>`;
+  }).join("");
+  setHTML(el, `<div class="elb-wrap"><table><thead><tr><th class="num">#</th><th>Model</th><th class="num">SF19 Depth</th><th class="num">Wins</th><th class="num">2nd</th><th>Status</th></tr></thead><tbody>${body}</tbody></table></div>`);
+}
 // While an earlier match is on the page, the state of the current one is not loaded. Fetch it only when it is an engine climb.
 async function pollClimbLive() {
   const cur = tourList && tourList.current;
-  if (!archiveId || archiveId === cur || !cur || !CLIMB_ENGINES.some(([prefix]) => cur.startsWith(prefix))) {
+  if (!archiveId || archiveId === cur || !cur || !CLIMB_ENGINES.some(e => e.prefixes.some(p => cur.startsWith(p)))) {
     if (archiveId && climbLive && climbLive.id !== cur) climbLive = null;
     return;
   }
@@ -4433,6 +4738,37 @@ async function pollClimbLive() {
   const res = await fetch(`${API_BASE}/api/tournament${since}`, { cache: "no-store" });
   const got = res.ok ? await res.json() : null;
   if (got && got.id) climbLive = got;
+}
+// Fetch the latest archive per engine lacking inline depth (deduped, cached on valid response only).
+async function pollLadderArchives() {
+  if (!tourList || !Array.isArray(tourList.tournaments)) return;
+  const cur = tourList.current || "";
+  const ids = ladderArchiveIdsToFetch(tourList, climbLive, ladderArchiveCache);
+  let changed = false;
+  for (const id of ids) {
+    if (Object.prototype.hasOwnProperty.call(ladderArchiveCache, id) || ladderArchiveInFlight.has(id)) continue;
+    if (id === cur && climbLive && climbLive.id === id && climbLive.ladder) {
+      ladderArchiveCache[id] = climbLive;
+      changed = true;
+      continue;
+    }
+    ladderArchiveInFlight.add(id);
+    try {
+      const res = await fetch(`${API_BASE}/api/tournament?id=${encodeURIComponent(id)}`, { cache: "no-store" });
+      if (res.ok) {
+        const got = await res.json();
+        if (got && typeof got === "object" && got.id) {
+          ladderArchiveCache[id] = got;
+          changed = true;
+        }
+      }
+    } catch (e) {
+      /* transient error: leave uncached so a later poll can retry */
+    } finally {
+      ladderArchiveInFlight.delete(id);
+    }
+  }
+  if (changed) { renderClimbs(); renderEngineLeaderboard(); }
 }
 function tourLabel(t) {
   const n = t.number ? `#${t.number}` : (t.title || t.id);
@@ -4503,7 +4839,16 @@ async function pollTournaments() {
     const res = await fetch(`${API_BASE}/api/tournaments`, { cache: "no-store" });
     if (!res.ok) return;
     const j = await res.json();
-    if (j && Array.isArray(j.tournaments)) { tourList = j; renderTourPick(); renderClimbs(); await pollClimbLive(); renderClimbs(); }
+    if (j && Array.isArray(j.tournaments)) {
+      tourList = j;
+      renderTourPick();
+      renderClimbs();
+      renderEngineLeaderboard();
+      await pollClimbLive();
+      renderClimbs();
+      renderEngineLeaderboard();
+      await pollLadderArchives();
+    }
   } catch (e) { /* the list is a bonus: keep the last one */ }
 }
 // MEMORY-MD-START
@@ -4585,6 +4930,12 @@ if (!STREAM) {
   document.getElementById("climbs").addEventListener("click", ev => {
     const link = ev.target.closest("[data-climb]");
     if (!link || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;   // a new tab or window: the browser's own way
+    ev.preventDefault();
+    setArchive(link.hasAttribute("data-climb-current") ? null : link.dataset.climb, true);
+  });
+  document.getElementById("engineLeaderboard").addEventListener("click", ev => {
+    const link = ev.target.closest("[data-climb]");
+    if (!link || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
     ev.preventDefault();
     setArchive(link.hasAttribute("data-climb-current") ? null : link.dataset.climb, true);
   });

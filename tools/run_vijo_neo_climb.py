@@ -47,8 +47,8 @@ DEFAULT_TOKEN_FILE = Path.home() / ".aichess-ingest-token"
 DEFAULT_START_DEPTH = 1
 DEFAULT_MAX_FIXED_DEPTH = 18
 DEFAULT_RUNG_GAMES = 3
-DEFAULT_BASE_MS = 60_000
-DEFAULT_INC_MS = 1_000
+DEFAULT_BASE_MS = 180_000
+DEFAULT_INC_MS = 0
 DEFAULT_MAX_PLIES = 300
 DEFAULT_EVAL_DEPTH = 0
 DEFAULT_NEO_THREADS = 1
@@ -2205,8 +2205,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Max attempts per depth (0 = retry indefinitely).",
     )
     parser.add_argument("--max-rungs", type=int, default=0, help="Stop after N rungs (0 = no cap).")
-    parser.add_argument("--base-ms", type=int, default=DEFAULT_BASE_MS)
-    parser.add_argument("--inc-ms", type=int, default=DEFAULT_INC_MS)
+    parser.add_argument(
+        "--base-ms",
+        type=int,
+        default=DEFAULT_BASE_MS,
+        help="Base clock per player in ms (default 180000 = 3 min).",
+    )
+    parser.add_argument(
+        "--inc-ms",
+        type=int,
+        default=DEFAULT_INC_MS,
+        help="Per-move increment in ms (default 0 = 3+0).",
+    )
     parser.add_argument(
         "--movetime-ms",
         type=int,
