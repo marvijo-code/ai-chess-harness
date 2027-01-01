@@ -1,0 +1,668 @@
+#!/usr/bin/env python3
+"""Google Colab Pro+ L4 GPU launcher for uci-vijo-neo NNUE v1 datagen and training.
+
+Packages engines/uci-vijo-neo/{src,nnue_train} plus optional local datagen shards
+and optional prior .vnnue / .pt checkpoint into a self-contained tar bundle, then
+dispatches it to Colab Pro+ GPU (L4 default, T4 fallback) via render_colab_pro.py.
+
+On Colab Pro+:
+  1. Verifies real CUDA GPU availability (refuses CPU fallback).
+  2. Optionally compiles vijo_datagen natively and runs multi-threaded C++20 self-play
+     data generation (supporting --eval-file for Wave 3 iterative RL).
+  3. Trains the (768 -> 512)x2 -> 1 SCReLU NNUE on CUDA GPU via train_nnue_v1.py.
+  4. Runs verify_parity.py to prove exact 0 cp Python <-> C++ integer parity and
+     exact 789,538-byte .vnnue v1 layout before returning artifacts.
+
+On the host:
+  Enforces a strict promotion gate (CUDA verified, 0 cp parity, exact 789,538 bytes,
+  strictly improved validation loss) before atomically updating --out-dir.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+ENGINE_DIR = REPO_ROOT / "engines" / "uci-vijo-neo"
+DEFAULT_OUT_DIR = ENGINE_DIR / "nets"
+EXPECTED_VNNUE_BYTES = 789_538
+_NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _default_colab_runner() -> Path:
+    env_runner = os.environ.get("COLAB_RUNNER", "").strip()
+    if env_runner:
+        return Path(env_runner)
+    candidates = [
+        Path.home() / "dev" / "ai-tools" / "agent-skills" / "yt-create-vid" / "scripts" / "render_colab_pro.py",
+        Path.home() / "dev" / "ai-tools" / "scripts" / "render_colab_pro.py",
+        Path(r"C:\dev\ai-tools\agent-skills\yt-create-vid\scripts\render_colab_pro.py"),
+        Path(r"C:\dev\ai-tools\scripts\render_colab_pro.py"),
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return candidates[0] if sys.platform != "win32" else candidates[2]
+
+
+DEFAULT_COLAB_RUNNER = _default_colab_runner()
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _atomic_copy(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f"{dst.name}.{os.getpid()}.tmp")
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _colab_render_job_source() -> str:
+    """Return the self-contained render_job.py executed inside Colab Pro+ GPU."""
+    return r'''#!/usr/bin/env python3
+"""Colab Pro+ GPU datagen + NNUE v1 training + parity check job for uci-vijo-neo."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+WORK = Path("/content/work")
+OUT = Path("/content/out")
+OUT.mkdir(parents=True, exist_ok=True)
+
+
+def run_step(cmd: list[str], cwd: Path | None = None) -> tuple[int, str]:
+    print("[vijo-colab] Running:", " ".join(cmd), flush=True)
+    proc = subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    out_txt = proc.stdout or ""
+    if out_txt.strip():
+        for line in out_txt.strip().splitlines()[-30:]:
+            print("  ", line, flush=True)
+    return proc.returncode, out_txt
+
+
+def parse_json_tail(raw: str) -> dict:
+    txt = raw.strip()
+    start = txt.find("{")
+    end = txt.rfind("}")
+    if start >= 0 and end > start:
+        return json.loads(txt[start : end + 1])
+    raise ValueError(f"Could not parse JSON output: {txt[-500:]}")
+
+
+def main() -> int:
+    t0 = time.time()
+    import torch
+
+    cuda_ok = bool(torch.cuda.is_available())
+    gpu_name = str(torch.cuda.get_device_name(0)) if cuda_ok else ""
+    cpu_count = os.cpu_count() or 2
+    print(
+        f"[vijo-colab] torch={torch.__version__} cuda={cuda_ok} gpu={gpu_name!r} cpus={cpu_count}",
+        flush=True,
+    )
+    if not cuda_ok:
+        summary = {
+            "ok": False,
+            "error": "cuda_unavailable_on_colab_runtime",
+            "cuda_available": False,
+            "gpu_name": "",
+        }
+        (OUT / "colab_nnue_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        return 2
+
+    cfg_path = WORK / "job_config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
+
+    engine_dir = WORK / "engines" / "uci-vijo-neo"
+    nnue_dir = engine_dir / "nnue_train"
+    shards_dir = WORK / "shards"
+    shards_dir.mkdir(parents=True, exist_ok=True)
+
+    summary: dict = {
+        "ok": True,
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "cuda_available": True,
+        "gpu_name": gpu_name,
+        "torch_version": str(torch.__version__),
+        "cpu_count": cpu_count,
+        "datagen": None,
+        "training": None,
+        "parity": None,
+    }
+
+    datagen_games = int(cfg.get("datagen_games", 0))
+    if datagen_games > 0:
+        build_jobs = max(1, min(cpu_count, 8))
+        rc, raw = run_step(["make", "-C", str(nnue_dir), f"-j{build_jobs}"])
+        if rc != 0:
+            summary["ok"] = False
+            summary["error"] = f"datagen_build_failed_rc_{rc}"
+            summary["datagen"] = {"ok": False, "output_tail": raw[-800:]}
+            (OUT / "colab_nnue_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+            return 1
+
+        dg_threads = int(cfg.get("datagen_threads", 0))
+        if dg_threads <= 0:
+            dg_threads = max(1, cpu_count)
+
+        colab_shard = shards_dir / "colab_selfplay.bin"
+        dg_cmd = [
+            str(nnue_dir / "bin" / "vijo_datagen"),
+            "--games",
+            str(datagen_games),
+            "--threads",
+            str(dg_threads),
+            "--hash-mb",
+            str(int(cfg.get("datagen_hash_mb", 8))),
+            "--seed",
+            str(int(cfg.get("datagen_seed", 42))),
+            "--out",
+            str(colab_shard),
+        ]
+        if int(cfg.get("datagen_depth", 0)) > 0:
+            dg_cmd.extend(["--depth", str(int(cfg["datagen_depth"]))])
+        if int(cfg.get("datagen_nodes", 0)) > 0:
+            dg_cmd.extend(["--nodes", str(int(cfg["datagen_nodes"]))])
+        eval_rel = cfg.get("bundled_eval_file")
+        if eval_rel:
+            eval_p = WORK / eval_rel
+            if eval_p.is_file():
+                dg_cmd.extend(["--eval-file", str(eval_p)])
+
+        t_dg = time.time()
+        rc, raw = run_step(dg_cmd, cwd=nnue_dir)
+        if rc != 0 or not colab_shard.is_file():
+            summary["ok"] = False
+            summary["error"] = f"datagen_run_failed_rc_{rc}"
+            summary["datagen"] = {"ok": False, "output_tail": raw[-800:]}
+            (OUT / "colab_nnue_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+            return 1
+
+        dg_bytes = colab_shard.stat().st_size
+        summary["datagen"] = {
+            "ok": True,
+            "games": datagen_games,
+            "threads": dg_threads,
+            "records": dg_bytes // 32,
+            "bytes": dg_bytes,
+            "elapsed_seconds": round(time.time() - t_dg, 2),
+        }
+
+    shard_files = sorted(str(p) for p in shards_dir.glob("*.bin") if p.is_file() and p.stat().st_size >= 32)
+    if not shard_files:
+        summary["ok"] = False
+        summary["error"] = "no_datagen_shards_available"
+        (OUT / "colab_nnue_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        return 1
+
+    net_name = str(cfg.get("net_name", "vijo-neo-v1.vnnue"))
+    net_out = OUT / net_name
+    manifest_out = OUT / f"{net_name}.manifest.json"
+    ckpt_out = OUT / f"{Path(net_name).stem}.pt"
+
+    train_cmd = [
+        sys.executable,
+        str(nnue_dir / "train_nnue_v1.py"),
+        "--data",
+        *shard_files,
+        "--out",
+        str(net_out),
+        "--manifest",
+        str(manifest_out),
+        "--checkpoint",
+        str(ckpt_out),
+        "--epochs",
+        str(int(cfg.get("epochs", 25))),
+        "--batch-size",
+        str(int(cfg.get("batch_size", 16384))),
+        "--lr",
+        str(float(cfg.get("lr", 1e-3))),
+        "--weight-decay",
+        str(float(cfg.get("weight_decay", 1e-4))),
+        "--wdl-lambda",
+        str(float(cfg.get("wdl_lambda", 0.75))),
+        "--val-split",
+        str(float(cfg.get("val_split", 0.1))),
+        "--seed",
+        str(int(cfg.get("seed", 42))),
+        "--json",
+    ]
+    if cfg.get("baseline_val_loss") is not None:
+        train_cmd.extend(["--baseline-val-loss", str(float(cfg["baseline_val_loss"]))])
+    resume_rel = cfg.get("bundled_resume_checkpoint")
+    if resume_rel and (WORK / resume_rel).is_file():
+        train_cmd.extend(["--resume", str(WORK / resume_rel)])
+
+    rc, raw = run_step(train_cmd, cwd=nnue_dir)
+    if rc != 0 or not net_out.is_file():
+        summary["ok"] = False
+        summary["error"] = f"training_failed_rc_{rc}"
+        summary["training"] = {"ok": False, "output_tail": raw[-800:]}
+        (OUT / "colab_nnue_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        return 1
+
+    train_res = parse_json_tail(raw)
+    summary["training"] = train_res
+
+    parity_cmd = [
+        sys.executable,
+        str(nnue_dir / "verify_parity.py"),
+        "--net",
+        str(net_out),
+        "--data",
+        shard_files[0],
+        "--limit",
+        str(int(cfg.get("parity_limit", 1000))),
+        "--json",
+    ]
+    rc, raw = run_step(parity_cmd, cwd=nnue_dir)
+    if rc != 0:
+        summary["ok"] = False
+        summary["error"] = f"parity_check_failed_rc_{rc}"
+        summary["parity"] = {"ok": False, "output_tail": raw[-800:]}
+    else:
+        parity_res = parse_json_tail(raw)
+        summary["parity"] = parity_res
+        if not parity_res.get("ok") or int(parity_res.get("max_abs_diff_cp", 999)) != 0:
+            summary["ok"] = False
+            summary["error"] = "parity_mismatch"
+
+    summary["net_name"] = net_name
+    summary["elapsed_seconds"] = round(time.time() - t0, 2)
+    (OUT / "colab_nnue_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print("[vijo-colab] Summary written:", json.dumps(summary, indent=2), flush=True)
+    return 0 if summary["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+
+def pack_colab_bundle(
+    tar_path: Path,
+    engine_dir: Path = ENGINE_DIR,
+    shards: list[Path] | None = None,
+    eval_file: Path | None = None,
+    resume_checkpoint: Path | None = None,
+    job_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Pack uci-vijo-neo C++ sources, nnue_train scripts, and optional shards into tar_path."""
+    tar_path.parent.mkdir(parents=True, exist_ok=True)
+    src_dir = engine_dir / "src"
+    nnue_dir = engine_dir / "nnue_train"
+    if not src_dir.is_dir():
+        raise FileNotFoundError(f"Engine src directory missing: {src_dir}")
+    if not nnue_dir.is_dir():
+        raise FileNotFoundError(f"NNUE trainer directory missing: {nnue_dir}")
+
+    cfg = dict(job_config or {})
+    included: list[str] = []
+
+    with tempfile.TemporaryDirectory(prefix="vijo-colab-stage-") as stage_raw:
+        stage = Path(stage_raw)
+        job_py = stage / "render_job.py"
+        job_py.write_text(_colab_render_job_source(), encoding="utf-8")
+
+        if eval_file is not None and eval_file.is_file():
+            cfg["bundled_eval_file"] = f"inputs/{eval_file.name}"
+        if resume_checkpoint is not None and resume_checkpoint.is_file():
+            cfg["bundled_resume_checkpoint"] = f"inputs/{resume_checkpoint.name}"
+
+        cfg_json = stage / "job_config.json"
+        cfg_json.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+        with tarfile.open(tar_path, "w") as tf:
+            tf.add(job_py, arcname="render_job.py")
+            included.append("render_job.py")
+            tf.add(cfg_json, arcname="job_config.json")
+            included.append("job_config.json")
+
+            for p in sorted(src_dir.iterdir()):
+                if p.is_file() and p.suffix in (".cpp", ".hpp"):
+                    arc = f"engines/uci-vijo-neo/src/{p.name}"
+                    tf.add(p, arcname=arc)
+                    included.append(arc)
+
+            for fname in ("Makefile", "datagen.cpp", "format.py", "train_nnue_v1.py", "verify_parity.py"):
+                p = nnue_dir / fname
+                if p.is_file():
+                    arc = f"engines/uci-vijo-neo/nnue_train/{fname}"
+                    tf.add(p, arcname=arc)
+                    included.append(arc)
+
+            for idx, shard in enumerate(shards or []):
+                if shard.is_file() and shard.stat().st_size >= 32:
+                    arc = f"shards/local_{idx:03d}_{shard.name}"
+                    tf.add(shard, arcname=arc)
+                    included.append(arc)
+
+            if eval_file is not None and eval_file.is_file():
+                arc = f"inputs/{eval_file.name}"
+                tf.add(eval_file, arcname=arc)
+                included.append(arc)
+
+            if resume_checkpoint is not None and resume_checkpoint.is_file():
+                arc = f"inputs/{resume_checkpoint.name}"
+                tf.add(resume_checkpoint, arcname=arc)
+                included.append(arc)
+
+    return {
+        "tar_path": str(tar_path),
+        "bytes": tar_path.stat().st_size,
+        "files": len(included),
+        "included": included,
+    }
+
+
+def evaluate_and_promote(
+    summary: dict[str, Any],
+    colab_out_dir: Path,
+    dest_dir: Path,
+    net_name: str,
+    force_promote: bool = False,
+) -> dict[str, Any]:
+    """Enforce CUDA + parity + size + loss gate before promoting returned .vnnue artifacts."""
+    if not summary.get("cuda_available"):
+        return {"promoted": False, "reason": "cuda_unavailable_on_colab"}
+
+    training = summary.get("training") or {}
+    parity = summary.get("parity") or {}
+
+    if not training.get("ok"):
+        return {"promoted": False, "reason": "training_failed", "training": training}
+    if not parity.get("ok") or int(parity.get("max_abs_diff_cp", 999)) != 0:
+        return {"promoted": False, "reason": "parity_check_failed", "parity": parity}
+
+    new_net = colab_out_dir / net_name
+    new_manifest = colab_out_dir / f"{net_name}.manifest.json"
+    if not new_net.is_file():
+        return {"promoted": False, "reason": f"missing_output_net:{net_name}"}
+    net_size = new_net.stat().st_size
+    if net_size != EXPECTED_VNNUE_BYTES:
+        return {
+            "promoted": False,
+            "reason": f"invalid_vnnue_size:{net_size}_expected_{EXPECTED_VNNUE_BYTES}",
+        }
+
+    val_before = float(training.get("val_loss_before_raw", training.get("val_loss_before", 999.0)))
+    val_after = float(training.get("val_loss_after_raw", training.get("val_loss_after", 999.0)))
+    if not force_promote and not (val_after < val_before):
+        return {
+            "promoted": False,
+            "reason": "val_loss_not_improved_vs_init",
+            "val_loss_before": val_before,
+            "val_loss_after": val_after,
+        }
+
+    existing_manifest_path = dest_dir / f"{net_name}.manifest.json"
+    prev_val: float | None = None
+    if existing_manifest_path.is_file():
+        prev_m = _read_json(existing_manifest_path)
+        prev_t = prev_m.get("training") if isinstance(prev_m.get("training"), dict) else {}
+        if prev_t.get("val_loss_after_raw") is not None:
+            prev_val = float(prev_t["val_loss_after_raw"])
+        elif prev_t.get("val_loss_after") is not None:
+            prev_val = float(prev_t["val_loss_after"])
+
+    if not force_promote and prev_val is not None and not (val_after < prev_val):
+        return {
+            "promoted": False,
+            "reason": "val_loss_not_improved_vs_previous_net",
+            "previous_val_loss": prev_val,
+            "new_val_loss": val_after,
+        }
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_net = dest_dir / net_name
+    _atomic_copy(new_net, dest_net)
+    if new_manifest.is_file():
+        _atomic_copy(new_manifest, dest_dir / f"{net_name}.manifest.json")
+
+    ckpt_name = f"{Path(net_name).stem}.pt"
+    new_ckpt = colab_out_dir / ckpt_name
+    if new_ckpt.is_file():
+        _atomic_copy(new_ckpt, dest_dir / ckpt_name)
+
+    report_path = dest_dir / f"{Path(net_name).stem}.colab_report.json"
+    _atomic_write_text(report_path, json.dumps(summary, indent=2) + "\n")
+
+    return {
+        "promoted": True,
+        "net_path": str(dest_net),
+        "manifest_path": str(dest_dir / f"{net_name}.manifest.json"),
+        "report_path": str(report_path),
+        "file_size": net_size,
+        "sha256": training.get("sha256", ""),
+        "gpu_name": summary.get("gpu_name", ""),
+        "val_loss_before": val_before,
+        "val_loss_after": val_after,
+        "previous_val_loss": prev_val,
+        "parity_max_abs_diff_cp": int(parity.get("max_abs_diff_cp", 0)),
+    }
+
+
+def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
+    """Bundle and dispatch uci-vijo-neo NNUE v1 training to Colab Pro+ GPU."""
+    shard_paths = [Path(s) for s in (args.shards or [])]
+    if args.datagen_games <= 0 and not shard_paths:
+        return {
+            "ok": False,
+            "error": "Must provide either --datagen-games > 0 or at least one --shards .bin file",
+        }
+
+    existing_manifest = args.out_dir / f"{args.net_name}.manifest.json"
+    baseline_val_loss: float | None = args.baseline_val_loss
+    if baseline_val_loss is None and existing_manifest.is_file() and not args.force_promote:
+        prev_m = _read_json(existing_manifest)
+        prev_t = prev_m.get("training") if isinstance(prev_m.get("training"), dict) else {}
+        if prev_t.get("val_loss_after_raw") is not None:
+            baseline_val_loss = float(prev_t["val_loss_after_raw"])
+
+    job_config = {
+        "datagen_games": int(args.datagen_games),
+        "datagen_threads": int(args.datagen_threads),
+        "datagen_depth": int(args.datagen_depth),
+        "datagen_nodes": int(args.datagen_nodes),
+        "datagen_hash_mb": int(args.datagen_hash_mb),
+        "datagen_seed": int(args.datagen_seed),
+        "epochs": int(args.epochs),
+        "batch_size": int(args.batch_size),
+        "lr": float(args.lr),
+        "weight_decay": float(args.weight_decay),
+        "wdl_lambda": float(args.wdl_lambda),
+        "val_split": float(args.val_split),
+        "seed": int(args.seed),
+        "net_name": str(args.net_name),
+        "parity_limit": int(args.parity_limit),
+        "baseline_val_loss": baseline_val_loss,
+    }
+
+    if args.pack_only is not None:
+        info = pack_colab_bundle(
+            tar_path=args.pack_only,
+            engine_dir=args.engine_dir,
+            shards=shard_paths,
+            eval_file=args.eval_file,
+            resume_checkpoint=args.resume_checkpoint,
+            job_config=job_config,
+        )
+        return {"ok": True, "mode": "pack_only", "bundle": info}
+
+    if not args.colab_runner.is_file():
+        return {
+            "ok": False,
+            "error": f"colab_runner_missing: {args.colab_runner}",
+            "hint": "Set --colab-runner or COLAB_RUNNER, or pass --pack-only <path.tar> to build the bundle offline.",
+        }
+
+    slug = f"vijo-neo-nnue-{time.strftime('%Y%m%d-%H%M%S')}"
+    with tempfile.TemporaryDirectory(prefix="vijo-colab-run-") as run_raw:
+        run_dir = Path(run_raw)
+        tar_path = run_dir / "bundle.tar"
+        out_dir = run_dir / "out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        bundle_info = pack_colab_bundle(
+            tar_path=tar_path,
+            engine_dir=args.engine_dir,
+            shards=shard_paths,
+            eval_file=args.eval_file,
+            resume_checkpoint=args.resume_checkpoint,
+            job_config=job_config,
+        )
+
+        cmd = [
+            sys.executable,
+            str(args.colab_runner),
+            "--bundle",
+            str(tar_path),
+            "--slug",
+            slug,
+            "--out-dir",
+            str(out_dir),
+            "--gpu-type",
+            args.gpu_type,
+            "--fallback-gpu",
+            args.fallback_gpu,
+            "--timeout-min",
+            str(max(5, int(args.timeout_min))),
+        ]
+        print(
+            f"[vijo-colab] Dispatching NNUE v1 bundle ({bundle_info['bytes']:,} bytes, "
+            f"{bundle_info['files']} files) to Colab Pro+ ({args.gpu_type}, fallback {args.fallback_gpu})...",
+            flush=True,
+        )
+        proc = subprocess.run(
+            cmd,
+            cwd=str(REPO_ROOT),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=max(600, int(args.timeout_min) * 60 + 180),
+            creationflags=_NO_WIN,
+        )
+
+        summary_path = out_dir / "colab_nnue_summary.json"
+        if not summary_path.is_file():
+            return {
+                "ok": False,
+                "error": f"colab_summary_missing_rc_{proc.returncode}",
+                "stdout_tail": (proc.stdout or "")[-800:],
+                "stderr_tail": (proc.stderr or "")[-800:],
+                "bundle_bytes": bundle_info["bytes"],
+            }
+
+        summary = _read_json(summary_path)
+        promo = evaluate_and_promote(
+            summary=summary,
+            colab_out_dir=out_dir,
+            dest_dir=args.out_dir,
+            net_name=args.net_name,
+            force_promote=args.force_promote,
+        )
+        return {
+            "ok": bool(summary.get("ok")),
+            "bundle_bytes": bundle_info["bytes"],
+            "gpu_name": summary.get("gpu_name", ""),
+            "elapsed_seconds": summary.get("elapsed_seconds"),
+            "datagen": summary.get("datagen"),
+            "promotion": promo,
+        }
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(
+        description="Launch uci-vijo-neo NNUE v1 self-play datagen + CUDA training on Colab Pro+ L4 GPU"
+    )
+    p.add_argument("--engine-dir", type=Path, default=ENGINE_DIR, help="Path to engines/uci-vijo-neo")
+    p.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Destination dir for promoted .vnnue + manifest")
+    p.add_argument("--net-name", type=str, default="vijo-neo-v1.vnnue", help="Output .vnnue filename")
+    p.add_argument("--shards", nargs="*", default=[], help="Optional pre-generated local .bin datagen shards to bundle")
+    p.add_argument("--eval-file", type=Path, default=None, help="Optional .vnnue eval file for Wave 3 iterative self-play")
+    p.add_argument("--resume-checkpoint", type=Path, default=None, help="Optional PyTorch .pt checkpoint to resume")
+
+    # Colab datagen controls
+    p.add_argument("--datagen-games", type=int, default=2000, help="Self-play games to generate on Colab VM (0 to skip)")
+    p.add_argument("--datagen-threads", type=int, default=0, help="Datagen threads on Colab VM (0 = auto nproc)")
+    p.add_argument("--datagen-depth", type=int, default=6, help="Datagen search depth (default: 6)")
+    p.add_argument("--datagen-nodes", type=int, default=8000, help="Datagen node cap per move (default: 8000)")
+    p.add_argument("--datagen-hash-mb", type=int, default=8, help="Datagen TT MB per thread (default: 8)")
+    p.add_argument("--datagen-seed", type=int, default=42, help="Datagen RNG seed (default: 42)")
+
+    # Training hyperparameters
+    p.add_argument("--epochs", type=int, default=25, help="Training epochs (default: 25)")
+    p.add_argument("--batch-size", type=int, default=16384, help="Batch size on GPU (default: 16384)")
+    p.add_argument("--lr", type=float, default=1e-3, help="Initial AdamW learning rate (default: 1e-3)")
+    p.add_argument("--weight-decay", type=float, default=1e-4, help="AdamW weight decay (default: 1e-4)")
+    p.add_argument("--wdl-lambda", type=float, default=0.75, help="WDL blend weight on search eval (default: 0.75)")
+    p.add_argument("--val-split", type=float, default=0.1, help="Held-out validation fraction (default: 0.1)")
+    p.add_argument("--seed", type=int, default=42, help="Training seed (default: 42)")
+    p.add_argument("--parity-limit", type=int, default=1000, help="Positions to check for Python <-> C++ parity")
+    p.add_argument("--baseline-val-loss", type=float, default=None, help="Optional explicit baseline val loss gate")
+    p.add_argument("--force-promote", action="store_true", help="Promote valid .vnnue even if previous net exists")
+
+    # Colab runner options
+    p.add_argument("--colab-runner", type=Path, default=DEFAULT_COLAB_RUNNER, help="Path to render_colab_pro.py")
+    p.add_argument("--gpu-type", type=str, default="L4 GPU", help="Primary Colab GPU runtime (default: L4 GPU)")
+    p.add_argument("--fallback-gpu", type=str, default="T4 GPU", help="Fallback Colab GPU runtime (default: T4 GPU)")
+    p.add_argument("--timeout-min", type=int, default=45, help="Colab execution timeout in minutes (default: 45)")
+    p.add_argument(
+        "--pack-only",
+        type=Path,
+        default=None,
+        help="Build the Colab .tar bundle locally at this path without dispatching",
+    )
+    return p.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    report = run_colab_nnue_cycle(args)
+    print(json.dumps(report, indent=2))
+    return 0 if report.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
