@@ -2,7 +2,9 @@
 """uci-vijo-op against Stockfish 19 at fixed depth 1, 2, 3 ... shown on https://marvijo.com/ai-chess.
 
 Rung rule (issue #161): colour-swapped pairs from tools/vijo_op_openings.txt, 8 to 60 games.
-Pass = score over 50% and likelihood of superiority 95% or more. The rule is checked after whole pairs only.
+Pass = score over 50% and likelihood of superiority 99% or more, checked after whole pairs only.
+Why 99%: the rule is checked up to 27 times. At 95% an equal engine passes by luck in about 20% of rungs, at 99% in
+about 5% (simulated, 40,000 rungs).
 Budget on every rung: uci-vijo-op 200,000 nodes per move, Stockfish fixed depth, both 1 thread and 16 MB hash.
 
 Both engines are deterministic at these limits, so the same build replays the same games. A decided rung is
@@ -54,7 +56,7 @@ SF_NAME = "Stockfish 19"
 NODES = 200_000
 HASH_MB = 16
 MIN_GAMES, MAX_GAMES = 8, 60
-PASS_LIKELIHOOD = 0.95
+PASS_LIKELIHOOD = 0.99
 HANG_S = 120.0              # uci-vijo-op: 200,000 nodes take about a second
 SF_HANG_S = 900.0           # deep fixed-depth searches are allowed to be slow
 SLOT_STALE_S = 300.0        # the live slot is free when its state is older than this
