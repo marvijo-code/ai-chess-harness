@@ -43,8 +43,9 @@ const char* BENCH_FENS[] = {
 
 } // namespace
 
-UciEngine::UciEngine() : searcher_(tt_, stop_flag_) {
+UciEngine::UciEngine(const std::string& argv0) : searcher_(tt_, stop_flag_) {
     pos_.set_startpos();
+    searcher_.auto_load_eval_file(argv0);
 }
 
 UciEngine::~UciEngine() {
@@ -92,7 +93,21 @@ void UciEngine::handle_setoption(const std::string& line) {
         } catch (...) {}
     } else if (lname == "evalfile") {
         if (value == "<empty>") value.clear();
-        searcher_.set_eval_file(value);
+        std::string err;
+        bool ok = searcher_.set_eval_file(value, &err);
+        tt_.clear();
+        searcher_.clear();
+        if (!value.empty() && !ok) {
+            std::cout << "info string nnue load failed (" << err << "), falling back to HCE" << std::endl;
+        }
+    } else if (lname == "usennue") {
+        std::string lval = to_lower(value);
+        bool enable = (lval == "true" || lval == "1" || lval == "on" || lval == "yes");
+        if (enable != searcher_.use_nnue()) {
+            searcher_.set_use_nnue(enable);
+            tt_.clear();
+            searcher_.clear();
+        }
     }
 }
 
@@ -179,8 +194,14 @@ void UciEngine::handle_go(const std::string& line) {
     });
 }
 
-void UciEngine::run_bench(int depth) {
+void UciEngine::run_bench(int depth, const std::string& eval_file) {
     stop_search();
+    if (!eval_file.empty()) {
+        std::string err;
+        if (!searcher_.set_eval_file(eval_file, &err)) {
+            std::cout << "info string nnue load failed (" << err << "), falling back to HCE" << std::endl;
+        }
+    }
     tt_.clear();
     searcher_.clear();
 
@@ -210,7 +231,34 @@ void UciEngine::run_bench(int depth) {
               << " rss_mb " << std::fixed << std::setprecision(1) << get_rss_mb()
               << " hash_mb " << tt_.size_mb()
               << " threads " << searcher_.threads()
+              << " nnue " << (searcher_.nnue_active() ? "on" : "off")
+              << " simd " << nnue::simd_backend_name()
               << std::endl;
+}
+
+bool UciEngine::run_nnue_check(const std::string& eval_file, int plies) {
+    stop_search();
+    std::shared_ptr<const nnue::NnueWeights> weights;
+    if (!eval_file.empty()) {
+        std::string err;
+        weights = nnue::load_weights(eval_file, &err);
+        if (!weights) {
+            std::cout << "nnuecheck status=FAIL error=" << err << std::endl;
+            return false;
+        }
+    } else {
+        weights = searcher_.nnue_weights();
+    }
+
+    nnue::ParityReport rep = nnue::run_parity_check(weights, plies);
+    std::cout << "nnuecheck plies=" << rep.plies_checked
+              << " null_moves=" << rep.null_moves_checked
+              << " max_acc_diff=" << rep.max_acc_diff
+              << " max_cp_diff=" << rep.max_cp_diff
+              << " backend=" << rep.backend
+              << " status=" << (rep.passed ? "PASS" : "FAIL")
+              << std::endl;
+    return rep.passed;
 }
 
 void UciEngine::loop() {
@@ -230,6 +278,7 @@ void UciEngine::loop() {
                       << "option name Threads type spin default 1 min 1 max 64\n"
                       << "option name Move Overhead type spin default 20 min 0 max 5000\n"
                       << "option name EvalFile type string default <empty>\n"
+                      << "option name UseNNUE type check default true\n"
                       << "uciok" << std::endl;
         } else if (cmd == "isready") {
             std::cout << "readyok" << std::endl;
@@ -251,8 +300,41 @@ void UciEngine::loop() {
             handle_perft(d);
         } else if (cmd == "bench") {
             int d = 10;
-            if (iss >> d) d = std::clamp(d, 1, 30);
-            run_bench(d);
+            std::string ef;
+            if (iss >> d) {
+                d = std::clamp(d, 1, 30);
+                iss >> ef;
+            }
+            run_bench(d, ef);
+        } else if (cmd == "nnuecheck") {
+            std::string ef;
+            int plies = 10000;
+            if (iss >> ef) {
+                bool is_num = !ef.empty() && std::all_of(ef.begin(), ef.end(), [](unsigned char ch) {
+                    return std::isdigit(ch) != 0;
+                });
+                if (is_num) {
+                    plies = std::clamp(std::stoi(ef), 100, 100000);
+                    ef.clear();
+                } else {
+                    int p = 10000;
+                    if (iss >> p) plies = std::clamp(p, 100, 100000);
+                }
+            }
+            run_nnue_check(ef, plies);
+        } else if (cmd == "eval") {
+            stop_search();
+            if (searcher_.nnue_active()) {
+                auto w = searcher_.nnue_weights();
+                nnue::NnueAccumulator acc{};
+                nnue::refresh(*w, pos_, acc);
+                int cp = nnue::evaluate(*w, acc, pos_.side_to_move());
+                std::cout << "eval cp " << cp << " nnue on" << std::endl;
+            } else {
+                Evaluator ev;
+                int cp = ev.evaluate(pos_);
+                std::cout << "eval cp " << cp << " nnue off" << std::endl;
+            }
         } else if (cmd == "d") {
             std::cout << pos_.to_fen() << std::endl;
         } else if (cmd == "quit") {

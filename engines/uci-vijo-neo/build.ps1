@@ -14,6 +14,7 @@ $Sources = @(
     "src/movegen.cpp",
     "src/tt.cpp",
     "src/eval.cpp",
+    "src/nnue.cpp",
     "src/search.cpp",
     "src/uci.cpp",
     "src/main.cpp"

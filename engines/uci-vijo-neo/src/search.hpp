@@ -2,6 +2,7 @@
 
 #include "eval.hpp"
 #include "movegen.hpp"
+#include "nnue.hpp"
 #include "position.hpp"
 #include "tt.hpp"
 #include "types.hpp"
@@ -45,24 +46,37 @@ public:
     void clear();
     void set_threads(int threads);
     int threads() const { return threads_; }
-    bool set_eval_file(const std::string& path);
+    bool set_eval_file(const std::string& path, std::string* error_out = nullptr);
+    bool auto_load_eval_file(const std::string& argv0 = "");
+    void set_use_nnue(bool enable);
+    bool use_nnue() const { return use_nnue_; }
+    bool nnue_active() const { return use_nnue_ && nnue_weights_ != nullptr; }
+    std::shared_ptr<const nnue::NnueWeights> nnue_weights() const { return nnue_weights_; }
 
     SearchResult go(Position pos, const SearchLimits& limits, bool silent = false);
 
 private:
+    static constexpr size_t CORR_HIST_SIZE = 16384;
+    static constexpr size_t CORR_HIST_MASK = CORR_HIST_SIZE - 1;
+
     struct StackEntry {
         int static_eval = SCORE_NONE;
         Move excluded = MOVE_NONE;
         Move current_move = MOVE_NONE;
         int moved_piece = -1;
         Square moved_to = SQ_NONE;
+        int double_extensions = 0;
     };
 
     struct WorkerState {
         Evaluator eval;
+        std::unique_ptr<nnue::NnueAccStack> nnue_stack;
+        std::shared_ptr<const nnue::NnueWeights> active_nnue;
         int16_t history[COLOR_NB][SQ_NB][SQ_NB] = {};
         int16_t cap_hist[12][SQ_NB][PIECE_TYPE_NB] = {};
         std::unique_ptr<int16_t[]> cont_hist;
+        int16_t pawn_corr[COLOR_NB][CORR_HIST_SIZE] = {};
+        int16_t non_pawn_corr[COLOR_NB][COLOR_NB][CORR_HIST_SIZE] = {};
         Move killers[MAX_PLY + 4][2] = {};
         Move countermoves[12][SQ_NB] = {};
         Move pv_table[MAX_PLY + 1][MAX_PLY + 1] = {};
@@ -84,6 +98,10 @@ private:
     void check_time(WorkerState& w);
     int elapsed_ms() const;
 
+    int evaluate_raw(WorkerState& w, const Position& pos, int ply) const;
+    int adjust_eval(const WorkerState& w, const Position& pos, int raw_eval) const;
+    void update_corr_hist(WorkerState& w, const Position& pos, int depth, int static_eval, int best_score);
+
     int qsearch(WorkerState& w, Position& pos, int alpha, int beta, int ply, StackEntry* ss);
     int negamax(WorkerState& w, Position& pos, int depth, int alpha, int beta, int ply, bool pv_node, StackEntry* ss, bool cut_node);
 
@@ -98,6 +116,8 @@ private:
     WorkerState main_worker_;
     int threads_ = 1;
     std::string eval_file_;
+    std::shared_ptr<const nnue::NnueWeights> nnue_weights_;
+    bool use_nnue_ = true;
 
     std::chrono::steady_clock::time_point start_time_;
     int64_t soft_limit_ms_ = 0;

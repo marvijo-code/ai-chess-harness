@@ -1,0 +1,203 @@
+#pragma once
+
+#include "position.hpp"
+#include "types.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace vijo::nnue {
+
+// Frozen .vnnue v1 architecture constants: Perspective HalfKP-768 (768 -> 512)x2 -> 1 SCReLU
+constexpr int INPUT_SIZE  = 768;
+constexpr int HIDDEN_SIZE = 512;
+constexpr int QA          = 255;
+constexpr int QB          = 64;
+constexpr int EVAL_SCALE  = 400;
+
+constexpr uint32_t FORMAT_VERSION = 1;
+constexpr char FORMAT_MAGIC[8] = {'V', 'N', 'N', 'U', 'E', '0', '1', '\0'};
+
+constexpr size_t PAYLOAD_BYTES =
+    static_cast<size_t>(INPUT_SIZE) * HIDDEN_SIZE * sizeof(int16_t) + // 786,432
+    static_cast<size_t>(HIDDEN_SIZE) * sizeof(int16_t) +              //   1,024
+    static_cast<size_t>(2) * HIDDEN_SIZE * sizeof(int16_t) +          //   2,048
+    sizeof(int16_t);                                                  //       2
+
+// Accept both 32-byte header (magic + 6 uint32 = 789,538 B) and
+// 36-byte header (magic + 6 uint32 + uint32 reserved = 789,542 B).
+constexpr size_t HEADER_BYTES_32  = 32;
+constexpr size_t HEADER_BYTES_36  = 36;
+constexpr size_t FILE_BYTES_V1_32 = HEADER_BYTES_32 + PAYLOAD_BYTES; // 789,538
+constexpr size_t FILE_BYTES_V1_36 = HEADER_BYTES_36 + PAYLOAD_BYTES; // 789,542
+
+// Perspective feature index in [0..767]:
+//   rel_color = (piece_color == persp) ? 0 : 1
+//   pt_idx    = piece_type - 1  (PAWN=0..KING=5)
+//   rel_sq    = (persp == WHITE) ? sq : (sq ^ 56)
+//   idx       = rel_color * 384 + pt_idx * 64 + rel_sq
+inline int feature_index(Color persp, Piece p, Square sq) {
+    int rel_color = (piece_color(p) == persp) ? 0 : 1;
+    int pt_idx = static_cast<int>(piece_type(p)) - 1;
+    int rel_sq = (persp == WHITE) ? static_cast<int>(sq) : (static_cast<int>(sq) ^ 56);
+    return rel_color * 384 + pt_idx * 64 + rel_sq;
+}
+
+struct alignas(32) NnueWeights {
+    alignas(32) int16_t ft_weights[INPUT_SIZE * HIDDEN_SIZE];
+    alignas(32) int16_t ft_biases[HIDDEN_SIZE];
+    alignas(32) int16_t out_weights[2][HIDDEN_SIZE];
+    int16_t out_bias = 0;
+    int32_t eval_scale = EVAL_SCALE;
+    std::string path;
+
+    const int16_t* ft_row(int feat) const {
+        return ft_weights + static_cast<size_t>(feat) * HIDDEN_SIZE;
+    }
+};
+
+struct alignas(32) NnueAccumulator {
+    alignas(32) int16_t values[COLOR_NB][HIDDEN_SIZE];
+};
+
+struct NnueDelta {
+    uint8_t num_add = 0;
+    uint8_t num_sub = 0;
+    uint16_t add_feat[COLOR_NB][2] = {};
+    uint16_t sub_feat[COLOR_NB][2] = {};
+};
+
+// Build incremental feature delta from position BEFORE move m is applied.
+inline NnueDelta make_delta(const Position& pos, Move m) {
+    NnueDelta d{};
+    if (m == MOVE_NONE) return d;
+
+    Color us = pos.side_to_move();
+    Color them = ~us;
+    Square from = move_from(m);
+    Square to = move_to(m);
+    MoveFlag flag = move_flag(m);
+    Piece moved = pos.piece_on(from);
+
+    auto push_add = [&](Piece p, Square sq) {
+        uint8_t idx = d.num_add++;
+        d.add_feat[WHITE][idx] = static_cast<uint16_t>(feature_index(WHITE, p, sq));
+        d.add_feat[BLACK][idx] = static_cast<uint16_t>(feature_index(BLACK, p, sq));
+    };
+    auto push_sub = [&](Piece p, Square sq) {
+        uint8_t idx = d.num_sub++;
+        d.sub_feat[WHITE][idx] = static_cast<uint16_t>(feature_index(WHITE, p, sq));
+        d.sub_feat[BLACK][idx] = static_cast<uint16_t>(feature_index(BLACK, p, sq));
+    };
+
+    if (flag == MF_EP_CAPTURE) {
+        Square cap_sq = static_cast<Square>(us == WHITE ? (to - 8) : (to + 8));
+        push_sub(moved, from);
+        push_sub(make_piece(them, PAWN), cap_sq);
+        push_add(moved, to);
+    } else if (flag == MF_KING_CASTLE) {
+        Square rfrom = (us == WHITE) ? SQ_H1 : SQ_H8;
+        Square rto = (us == WHITE) ? SQ_F1 : SQ_F8;
+        Piece rook = make_piece(us, ROOK);
+        push_sub(moved, from);
+        push_sub(rook, rfrom);
+        push_add(moved, to);
+        push_add(rook, rto);
+    } else if (flag == MF_QUEEN_CASTLE) {
+        Square rfrom = (us == WHITE) ? SQ_A1 : SQ_A8;
+        Square rto = (us == WHITE) ? SQ_D1 : SQ_D8;
+        Piece rook = make_piece(us, ROOK);
+        push_sub(moved, from);
+        push_sub(rook, rfrom);
+        push_add(moved, to);
+        push_add(rook, rto);
+    } else {
+        push_sub(moved, from);
+        if (is_capture(m)) {
+            push_sub(pos.piece_on(to), to);
+        }
+        if (is_promotion(m)) {
+            push_add(make_piece(us, promo_piece_type(m)), to);
+        } else {
+            push_add(moved, to);
+        }
+    }
+    return d;
+}
+
+class alignas(32) NnueAccStack {
+public:
+    static constexpr int STACK_SIZE = MAX_PLY + 8;
+
+    void reset(const NnueWeights& weights, const Position& root_pos);
+
+    void push_delta(int next_ply, const NnueDelta& delta) {
+        if (next_ply > 0 && next_ply < STACK_SIZE) {
+            entries_[next_ply].delta = delta;
+            entries_[next_ply].computed = false;
+        }
+    }
+
+    void push_null(int next_ply) {
+        if (next_ply > 0 && next_ply < STACK_SIZE) {
+            entries_[next_ply].delta.num_add = 0;
+            entries_[next_ply].delta.num_sub = 0;
+            entries_[next_ply].computed = false;
+        }
+    }
+
+    const NnueAccumulator& ensure_computed(const NnueWeights& weights, int ply);
+
+private:
+    struct alignas(32) Entry {
+        NnueAccumulator acc;
+        NnueDelta delta;
+        bool computed = false;
+    };
+
+    Entry entries_[STACK_SIZE];
+};
+
+// Load a .vnnue v1 weight file into an immutable shared_ptr (returns nullptr on error).
+std::shared_ptr<const NnueWeights> load_weights(const std::string& path, std::string* error_out = nullptr);
+
+// Probe default weights path relative to the executable and working directory.
+std::string find_default_eval_file(const std::string& argv0 = "");
+
+// Full accumulator refresh from position.
+void refresh(const NnueWeights& weights, const Position& pos, NnueAccumulator& acc);
+
+// Incremental accumulator update from src -> dst using a move delta.
+void apply_delta(const NnueWeights& weights, const NnueAccumulator& src, NnueAccumulator& dst, const NnueDelta& delta);
+
+// Convenience: apply move directly using position BEFORE move m.
+void apply_move(const NnueWeights& weights, const Position& pos_before, Move m, const NnueAccumulator& src, NnueAccumulator& dst);
+
+// Fast SIMD forward pass (AVX2 -> SSE2 -> scalar fallback, bit-identical to scalar).
+int evaluate(const NnueWeights& weights, const NnueAccumulator& acc, Color stm);
+
+// Exact scalar reference forward pass (used for parity verification and fallback).
+int evaluate_scalar(const NnueWeights& weights, const NnueAccumulator& acc, Color stm);
+
+// Active SIMD backend label ("AVX2", "SSE2", or "SCALAR").
+const char* simd_backend_name();
+
+// Deterministic synthetic .vnnue writer for built-in self-test / parity verification.
+bool write_synthetic_vnnue(const std::string& path, bool include_reserved_field = false, uint64_t seed = 0x56494A4F3032ULL);
+
+struct ParityReport {
+    bool passed = false;
+    int plies_checked = 0;
+    int null_moves_checked = 0;
+    int max_acc_diff = 0;
+    int max_cp_diff = 0;
+    std::string backend;
+    std::string error;
+};
+
+// Run 10,000+ ply parity check across tactical/castling/EP/promotion positions.
+ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_opt, int target_plies = 10000);
+
+} // namespace vijo::nnue
