@@ -197,6 +197,10 @@ def main() -> int:
             str(int(cfg.get("max_samples", 500_000))),
             "--min-elo",
             str(int(cfg.get("min_elo", 2200))),
+            "--min-mover-elo",
+            str(int(cfg.get("min_mover_elo", 0))),
+            "--max-blunder-cp",
+            str(int(cfg.get("max_blunder_cp", 150))),
             "--min-ply",
             str(int(cfg.get("min_ply", 8))),
             "--sample-every",
@@ -204,6 +208,8 @@ def main() -> int:
             "--seed",
             str(int(cfg.get("seed", 42))),
         ]
+        if not bool(cfg.get("parse_pgn_evals", True)):
+            ds_cmd.append("--no-parse-pgn-evals")
         rc, raw = run_step(ds_cmd, cwd=tf_dir)
         if rc != 0 or not built_shard.is_file():
             summary["ok"] = False
@@ -495,6 +501,9 @@ def run_colab_transformer_cycle(args: argparse.Namespace) -> dict[str, Any]:
         "val_split": float(args.val_split),
         "max_samples": int(args.max_samples),
         "min_elo": int(args.min_elo),
+        "min_mover_elo": int(args.min_mover_elo),
+        "max_blunder_cp": int(args.max_blunder_cp),
+        "parse_pgn_evals": not bool(args.no_parse_pgn_evals),
         "min_ply": int(args.min_ply),
         "sample_every": int(args.sample_every),
         "seed": int(args.seed),
@@ -610,6 +619,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     p.add_argument("--max-samples", type=int, default=500_000)
     p.add_argument("--min-elo", type=int, default=2200)
+    p.add_argument("--min-mover-elo", type=int, default=0)
+    p.add_argument("--max-blunder-cp", type=int, default=150)
+    p.add_argument("--no-parse-pgn-evals", action="store_true")
     p.add_argument("--min-ply", type=int, default=8)
     p.add_argument("--sample-every", type=int, default=1)
 
