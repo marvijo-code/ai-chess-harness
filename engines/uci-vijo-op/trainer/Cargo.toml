@@ -1,0 +1,21 @@
+[package]
+name = "vijo-op-trainer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "CPU trainer for the uci-vijo-op evaluation network"
+# The binpack reader below is GPL-3.0, so this tool is too. The engine does not link this crate.
+license = "GPL-3.0-only"
+
+[dependencies]
+sfbinpack = "=0.6.5"
+zstd = { version = "=0.13.3", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = 1
+
+# Own workspace: never join the engine's build.
+[workspace]
