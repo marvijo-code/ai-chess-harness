@@ -34,13 +34,32 @@ is thrown away, so a game that crosses the border cannot leak into training.
 - Shuffle pool of 12 million positions (384 MB).
 - Weights are clipped to 1.98, so every value fits a 16-bit integer.
 - The exported net is a running average of the weights.
-- Plain rounding of the output weights moved scores by 6.75 points on average in the first test.
-  The export step now picks the up or down rounding that changes the scores of 60,000 training
-  positions least. That brought it to 2.79 on the same checkpoint.
+- Plain rounding moves scores by about 6 points on average. The export step picks the up or down
+  rounding of each output weight that stays closest to the float net on 60,000 training positions.
 
 ## Results
 
-<!-- RESULTS -->
+The net in `../net/` is an early one, taken 14 minutes into the first long run.
+
+| Item | Value |
+| --- | --- |
+| Usable positions in the 1 GB | about 206 million |
+| Positions trained (visits) | 369,524,736 (about 1.8 passes) |
+| Time since start | 14 minutes, including two restarts |
+| Speed | about 500,000 positions per second, 2 threads, on a shared 4-thread AMD EPYC 7B12 |
+| Peak RAM | 530 MB |
+| Cost | R0 |
+| Validation loss, start | 0.031966 |
+| Validation loss, this net | 0.015992 (131,072 held-out positions) |
+| Integer net against float net | mean 3.98, 99% within 15.55, worst 22.36 points (1000 held-out positions) |
+| Loss added by rounding | 0.000003 (20,000 held-out positions) |
+| SHA-256 | `fbb4025396b41f47...` |
+
+One point is one score unit of the data (400 points = 73% expected score). A missing queen is
+about 1350 points in this net.
+
+The long run continues to 3 billion visits. Its net comes in a later change. Playing strength is not
+measured here.
 
 ## Repeat it
 
