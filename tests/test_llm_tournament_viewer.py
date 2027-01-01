@@ -970,6 +970,36 @@ class EngineMatchWordingTest(unittest.TestCase):
         self.assertIn("<b>5 min + 3 s</b> per player", out["chips"])
         self.assertNotIn("99%", out["rules"], "the ladder rule belongs to uci-vijo-op only")
 
+    def test_single_game_rounds_are_not_called_pairs(self):
+        out = self.render({
+            "id": "vijo-neo-x", "title": "N", "format": "match", "finished": False, "current_round": 1, "games_total": 3,
+            "players": [{"name": "uci-vijo-neo", "provider": "uci", "model": "uci-vijo-neo (Threads=1)"},
+                        {"name": "Stockfish 19", "provider": "uci"}],
+            "config": {"timeControlMs": 60000, "incrementMs": 1000, "rounds": 3}})
+        self.assertIn("Round <b>1</b> of up to 3", out["chips"])
+        self.assertIn("<li>uci-vijo-neo (Threads=1).</li>", out["rules"])
+        self.assertNotIn("pairs", out["rules"])
+
+    def test_engine_climbs_row(self):
+        page = viewer.PAGE
+        src = page[page.index("// CLIMBS-START"):page.index("// CLIMBS-END")]
+
+        def rows(tours, live=None):
+            script = f"{src}\nconsole.log(JSON.stringify(climbRows({json.dumps(tours)}, {json.dumps(live)})));"
+            out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60, check=True)
+            return [(r["id"], r["engine"], r["status"], r["live"]) for r in json.loads(out.stdout)]
+
+        op = {"id": "vijo-op-d1-a1-x", "title": "ladder depth 1", "finished": True, "champion": "uci-vijo-op v0.1.0", "created_at": "2027-01-01"}
+        newer = {"id": "vijo-op-d2-a1-x", "title": "ladder depth 2", "finished": True, "champion": "Stockfish 19", "created_at": "2027-01-02"}
+        ai = {"id": "ai-1", "title": "AI", "finished": True}
+        neo = {"id": "vijo-neo-sf19-d3-a2-x", "title": "Depth 3", "finished": False}
+        self.assertEqual(rows({"current": "ai-2", "tournaments": [ai]}), [], "no engine match: no row")
+        self.assertEqual(rows({"current": "ai-2", "tournaments": [op, ai, newer]}), [(newer["id"], "uci-vijo-op", "match lost, depth 2", False)])
+        self.assertEqual(rows({"current": neo["id"], "tournaments": [op]}, neo),
+                         [(op["id"], "uci-vijo-op", "match won, depth 1", False), (neo["id"], "uci-vijo-neo", "LIVE, depth 3", True)])
+        self.assertEqual(rows({"current": neo["id"], "tournaments": []}), [(neo["id"], "uci-vijo-neo", "depth 3", False)],
+                         "the list has only the id of the current match: LIVE needs its state")
+
     def test_ai_tournament_keeps_its_text(self):
         state = {
             "id": "swiss-1", "title": "AI", "finished": False, "current_round": 2, "games_total": 60,

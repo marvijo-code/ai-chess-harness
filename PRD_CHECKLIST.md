@@ -424,4 +424,5 @@
 - [x] Fix all 7 PR #156 Senior Review findings (`matchesActiveSlice`, negative-mate MultiPV diagnosis, slower-mate label, promoted-piece capture name, pawn pluralization, unique `data-action="exit-pv"`, and mate-aware `Played:` badge) (PRD 235).
 - [x] Validate `py_compile`, `--api-base` exports, `node --check`, `FILE-INDEX.md --check`, zero em/en dashes, and headless Chrome Playwright checks at `1440x900` and `375x812` (Validation 135).
 - [x] Add `engineMatch()` and engine match wording to `tools/llm_tournament_viewer.py` (PRD 236).
+- [x] Add the `Engine climbs` header row (PRD 236).
 - [x] Validate with two focused tests and headless renders on desktop and phone sizes (Validation 136).

@@ -61,10 +61,12 @@ PAGE = r"""<!doctype html>
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 "Segoe UI", system-ui, -apple-system, sans-serif; }
 body { min-height: 100vh; overflow-x: hidden; }
-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main links" "chips chips"; align-items: center; gap: 5px 14px; padding: 7px 20px; border-bottom: 1px solid var(--line); }
+header { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main links" "climbs climbs" "chips chips"; align-items: center; gap: 5px 14px; padding: 7px 20px; border-bottom: 1px solid var(--line); }
 .hdr-main { grid-area: main; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 h1 { font-size: 20px; line-height: 1.2; margin: 0; letter-spacing: .2px; }
 .chips { grid-area: chips; display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.climbs { grid-area: climbs; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; min-width: 0; font-size: 12.5px; color: var(--muted); }
+.climbs[hidden] { display: none; }
 .trophies { display: flex; align-items: center; gap: 6px 18px; min-width: 0; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
 .trophies:empty { display: none; }
 .trophies .trophy-label { color: var(--muted); font-size: 12.5px; }
@@ -821,6 +823,7 @@ body.stream #lichessLearningLink { display: none !important; }
   header { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; }
   .hdr-main { flex: 1 1 100%; min-width: 0; gap: 4px; }
   h1 { flex: 1 1 100%; min-width: 0; font-size: 16px; line-height: 1.25; text-wrap: balance; }
+  .climbs { order: 1; flex: 1 1 100%; font-size: 12px; }
   .chips { order: 2; }
   .hdr-links { order: 3; justify-content: flex-start; justify-self: auto; max-width: none; }
   .chips, .hdr-links { flex: none; width: calc(100% + 24px); margin: 0 -12px; padding: 0 12px; gap: 6px; flex-wrap: nowrap;
@@ -892,6 +895,7 @@ body.stream #lichessLearningLink { display: none !important; }
     <button type="button" class="chip learn" id="learntBtn" hidden title="Each AI keeps a memory file between games: open it here">What each AI has learnt</button>
     <a class="chip learn-hub" id="lichessLearningLink" href="/ai-chess/learning/" title="Full-career Lichess game analyzer, blunder trainer, and Road to GM">Lichess Learning</a>
   </div>
+  <nav class="climbs" id="climbs" hidden aria-label="Engine climbs"></nav>
   <div class="chips" id="chips"></div>
 </header>
 <div class="archive-bar" id="archiveBar" hidden role="status"></div>
@@ -2468,7 +2472,7 @@ function updateCard(c, game, now) {
     : `<button class="linkbtn small" data-focus="${esc(game.id)}" title="Show only this board, large">Focus</button>`;
   const hit = pairingOf(game.id);
   const pr = hit ? hit.pairing : null;
-  const label = (pr && pr.label) || game.label || `${engineMatch() ? "Pair" : "Round"} ${game.round} - Board ${game.board}`;
+  const label = (pr && pr.label) || game.label || `${roundWord()} ${game.round} - Board ${game.board}`;
   const koGame = !!((pr && pr.match) || game.match);
   const cfg = data.config || {};
   const armaInc = cfg.armageddonIncrementMs ?? cfg.incrementMs ?? 0;
@@ -2708,7 +2712,11 @@ function render() {
 // ---- engine match wording (see engineMatch) -----
 function noClockMatch() { return engineMatch() && !Number((data.config || {}).timeControlMs); }
 // Most games the match can have; 0 = unknown.
-function matchGames() { return Number(data.games_total) || 2 * (Number((data.config || {}).rounds) || 0); }
+function matchGames() { return Number(data.games_total) || 0; }
+// A round is a pair of games (uci-vijo-op) or one game (other engines).
+function matchPairs() { return matchGames() > 0 && matchGames() === 2 * Number((data.config || {}).rounds); }
+function matchRounds() { return Number((data.config || {}).rounds) || 0; }
+function roundWord() { return engineMatch() && matchPairs() ? "Pair" : "Round"; }
 function matchScoreLine() {
   return (data.standings || []).map(r => `<b>${esc(r.name)}</b>&nbsp;${esc(r.points ?? 0)}`).join(" - ");
 }
@@ -2717,10 +2725,10 @@ function engineMatchRules() {
   const cfg = data.config || {};
   return [
     "Two chess engines play each other.",
-    ...data.players.filter(p => p.model).map(p => `${p.name}: ${p.model}.`),
+    ...data.players.filter(p => p.model).map(p => String(p.model).startsWith(p.name) ? `${p.model}.` : `${p.name}: ${p.model}.`),
     noClockMatch() ? "There is no clock."
       : `${Math.round(cfg.timeControlMs / 60000)} min per player, ${cfg.incrementMs ? "+" + Math.round(cfg.incrementMs / 1000) + " s per move" : "no increment"}; the clock runs out = loss on time.`,
-    "Games come in pairs: both games start from the same opening, and the engines swap colours.",
+    matchPairs() ? "Games come in pairs: both games start from the same opening, and the engines swap colours." : "",
     "Points: 1 for a win, 0.5 for a draw, 0 for a loss. An illegal move loses the game.",
     // tools/run_vijo_op_ladder.py, verdict(). Other engines have other rules.
     String(data.id || "").startsWith("vijo-op-") ? "Ladder: uci-vijo-op passes a depth when the results show with at least 99% likelihood that it is the stronger side, after 8 to 60 games." : "",
@@ -2761,9 +2769,9 @@ function stageChip(cfg) {
     return `<span class="chip stage">Round robin - round <b>${data.current_round}</b> of ${f.rr_rounds || cfg.rounds}</span>`;
   }
   if (engineMatch()) {
-    const max = Math.ceil(matchGames() / 2);
+    const max = matchRounds();
     return data.finished ? `<span class="chip done">Finished${data.winner ? ` - winner <b>${esc(data.winner)}</b>` : ""}</span>`
-      : `<span class="chip live">Pair <b>${esc(data.current_round)}</b>${max ? ` of up to ${max}` : ""}</span>`;
+      : `<span class="chip live">${roundWord()} <b>${esc(data.current_round)}</b>${max ? ` of up to ${max}` : ""}</span>`;
   }
   return data.finished ? `<span class="chip done">Finished - winner <b>${esc(data.winner || "")}</b></span>` : `<span class="chip live">Round <b>${data.current_round}</b> of ${cfg.rounds}</span>`;
 }
@@ -3064,7 +3072,7 @@ function showIntro() {
   const cfg = data.config || {}, f = fmtInfo();
   const em = engineMatch();
   const names = (data.players || []).map(p => p.name).filter(Boolean);
-  const steps = em ? [["", matchGames() ? `Match: up to ${matchGames()} games` : "Match"], ["ko", "Same opening twice, colours swapped"]]
+  const steps = em ? [["", matchGames() ? `Match: up to ${matchGames()} games` : "Match"], ["ko", matchPairs() ? "Same opening twice, colours swapped" : "Most points wins"]]
     : f ? [["", `Round robin: ${f.rr_rounds || cfg.rounds} rounds`], ["ko", `Top ${f.ko_size || 4}: semifinals`], ["ko", "Final"], ["arma", "Draw? Armageddon decides"]]
     : [["", `Swiss: ${cfg.rounds || ""} rounds`], ["ko", "Most points takes the crown"]];
   const fmtHtml = steps.map(([cls, t], i) => (i ? `<span class="arr" style="--i:${i * 2 - 1}">&rarr;</span>` : "") + `<span class="${cls}" style="--i:${i * 2}">${esc(t)}</span>`).join("");
@@ -3376,15 +3384,15 @@ function rcTable(changed) {
   rows.forEach((r, i) => {
     const gain = changed ? changed.get(r.name) : 0;
     html += `<div class="rc-r${size && i < size ? " zone" : ""}"><span class="k">${r.rank || i + 1}</span><span class="n">${pn(r.name)}</span>`
-      + `<span class="p">${esc(r.points ?? 0)}${gain ? `<span class="gain" title="This ${engineMatch() ? "pair" : "round"}">+${gain === 0.5 ? "&frac12;" : esc(gain)}</span>` : ""}</span><span class="wdl">${r.wins || 0}-${r.draws || 0}-${r.losses || 0}</span></div>`;
+      + `<span class="p">${esc(r.points ?? 0)}${gain ? `<span class="gain" title="This ${roundWord().toLowerCase()}">+${gain === 0.5 ? "&frac12;" : esc(gain)}</span>` : ""}</span><span class="wdl">${r.wins || 0}-${r.draws || 0}-${r.losses || 0}</span></div>`;
     if (size && i === size - 1 && rows.length > size) html += `<div class="rc-cut">top ${size} reach the knockouts</div>`;
   });
   return `<div class="rc-t">${html}</div>`;
 }
 function showRoundCard(mode, rnd) {
   const games = data.games || {}, f = fmtInfo(), cfg = data.config || {};
-  const em = engineMatch(), word = em ? "Pair" : "Round";
-  const total = em ? Math.ceil(matchGames() / 2) : f ? (f.rr_rounds || cfg.rounds) : cfg.rounds;
+  const em = engineMatch(), word = roundWord();
+  const total = em ? matchRounds() : f ? (f.rr_rounds || cfg.rounds) : cfg.rounds;
   const pairs = rnd.pairings || [];
   const rankOf = n => standingRow(n).rank || 99;
   // Match of the round: the two best-placed players meeting (lowest rank sum).
@@ -4380,6 +4388,50 @@ function renderLinks() {
   if (url && link.getAttribute("href") !== url) link.setAttribute("href", url);
   if (url || data) link.hidden = !url;
   renderTourPick();
+  renderClimbs();
+}
+// CLIMBS-START
+const CLIMB_ENGINES = [["vijo-op-", "uci-vijo-op"], ["vijo-neo-", "uci-vijo-neo"]];   // id prefix, engine name
+// The newest match of every climbing engine. list = /api/tournaments (it names the current match only by id);
+// live = the state of the current match, or null while it is not known.
+function climbRows(list, live) {
+  const cur = (live && live.id) || (list && list.current) || "";
+  const rows = ((list && list.tournaments) || []).filter(t => t && t.id);
+  return CLIMB_ENGINES.map(([prefix, engine]) => {
+    const isCur = String(cur).startsWith(prefix);
+    const t = isCur ? ((live && live.id === cur ? live : null) || rows.find(x => x.id === cur) || { id: cur })
+      : rows.filter(x => String(x.id).startsWith(prefix)).sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || ""))
+        || (Number(b.updated_epoch_ms) || 0) - (Number(a.updated_epoch_ms) || 0))[0];
+    if (!t) return null;
+    const hit = /\bdepth (\d+)/i.exec(t.title || "") || /-d(\d+)-/.exec(t.id), champ = String(t.champion || t.winner || "");
+    const isLive = isCur && t.finished === false;
+    const result = isLive ? "LIVE" : t.finished && t.abandoned ? "stopped" : t.finished ? (champ ? (champ.startsWith(engine) ? "match won" : "match lost") : "finished")
+      : t.finished === false ? "not finished" : "";
+    return { id: t.id, engine, title: t.title || t.id, current: isCur, live: isLive, status: [result, hit ? `depth ${hit[1]}` : ""].filter(Boolean).join(", ") };
+  }).filter(Boolean);
+}
+// CLIMBS-END
+let climbLive = null;         // the current match when it was last seen: the list has only its id
+function renderClimbs() {
+  const el = document.getElementById("climbs");
+  if (data && data.id && !data.archived && (!archiveId || (tourList && data.id === tourList.current))) climbLive = data;
+  const rows = climbRows(tourList, climbLive);
+  const shown = (data && data.id) || archiveId;
+  setHTML(el, rows.length ? `<span>Engine climbs</span>` + rows.map(r =>
+    `<a class="chip btn${r.live ? " live" : ""}" href="?id=${encodeURIComponent(r.id)}" data-climb="${esc(r.id)}"${r.current ? " data-climb-current" : ""}${r.id === shown ? ` aria-current="page"` : ""} title="Open the newest match: ${esc(r.title)}">${esc(r.engine)}${r.status ? `: <b>${esc(r.status)}</b>` : ""}</a>`).join("") : "");
+  el.hidden = !rows.length;
+}
+// While an earlier match is on the page, the state of the current one is not loaded. Fetch it only when it is an engine climb.
+async function pollClimbLive() {
+  const cur = tourList && tourList.current;
+  if (!archiveId || archiveId === cur || !cur || !CLIMB_ENGINES.some(([prefix]) => cur.startsWith(prefix))) {
+    if (archiveId && climbLive && climbLive.id !== cur) climbLive = null;
+    return;
+  }
+  const since = climbLive && climbLive.id === cur && climbLive.updated_epoch_ms ? `?since=${encodeURIComponent(climbLive.updated_epoch_ms)}` : "";
+  const res = await fetch(`${API_BASE}/api/tournament${since}`, { cache: "no-store" });
+  const got = res.ok ? await res.json() : null;
+  if (got && got.id) climbLive = got;
 }
 function tourLabel(t) {
   const n = t.number ? `#${t.number}` : (t.title || t.id);
@@ -4450,7 +4502,7 @@ async function pollTournaments() {
     const res = await fetch(`${API_BASE}/api/tournaments`, { cache: "no-store" });
     if (!res.ok) return;
     const j = await res.json();
-    if (j && Array.isArray(j.tournaments)) { tourList = j; renderTourPick(); }
+    if (j && Array.isArray(j.tournaments)) { tourList = j; renderTourPick(); renderClimbs(); await pollClimbLive(); renderClimbs(); }
   } catch (e) { /* the list is a bonus: keep the last one */ }
 }
 // MEMORY-MD-START
@@ -4529,6 +4581,12 @@ if (!STREAM) {
     box.scrollIntoView({ behavior: "smooth", block: "start" });
   });
   document.addEventListener("click", ev => { if (ev.target.closest("[data-live-now]")) setArchive(null, true); });
+  document.getElementById("climbs").addEventListener("click", ev => {
+    const link = ev.target.closest("[data-climb]");
+    if (!link || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;   // a new tab or window: the browser's own way
+    ev.preventDefault();
+    setArchive(link.hasAttribute("data-climb-current") ? null : link.dataset.climb, true);
+  });
   pollTournaments();
   setInterval(pollTournaments, 60000);
   pollMemory();
