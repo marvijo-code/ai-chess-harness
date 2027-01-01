@@ -1,0 +1,8 @@
+bin/
+obj/
+*.vtf
+*.pt
+*.vds
+*.manifest.json
+__pycache__/
+*.pyc

@@ -1,0 +1,115 @@
+#pragma once
+
+#include "eval.hpp"
+#include "position.hpp"
+#include "search.hpp"
+#include "transformer.hpp"
+#include "tt.hpp"
+#include "types.hpp"
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace vijo::tf {
+
+struct PuctConfig {
+    uint64_t max_nodes = 256;
+    bool zero_search = false;
+    float cpuct = 1.75f;
+    float fpu_reduction = 0.33f;
+    int tactical_guard_depth = 3;
+    int threads = 1;
+};
+
+struct PolicyEntry {
+    Move move = MOVE_NONE;
+    float prior = 0.0f;
+    uint32_t visits = 0;
+    float q = 0.0f;
+};
+
+struct PuctResult {
+    Move best_move = MOVE_NONE;
+    int score_cp = 0;
+    int mate_in = 0; // >0 forced mate for us, <0 forced mated, 0 = normal
+    std::array<int, 3> wdl_permille{0, 1000, 0}; // [Win, Draw, Loss] UCI order!
+    float mlh = 40.0f;
+    int depth = 1;
+    int seldepth = 1;
+    uint64_t nodes = 0;
+    uint64_t time_ms = 0;
+    std::vector<Move> pv;
+    std::vector<PolicyEntry> top_policy;
+    bool tactical_override = false;
+    std::string model_label = "fallback_hce";
+};
+
+class PuctSearcher {
+public:
+    explicit PuctSearcher(std::atomic<bool>& stop_flag);
+
+    void clear();
+    void set_hash_mb(int mb);
+    bool load_model(const std::string& path, std::string* error_out = nullptr);
+    bool auto_load_model(const std::string& argv0 = "");
+    std::shared_ptr<const TransformerWeights> weights() const { return weights_; }
+    const std::string& model_path() const { return model_path_; }
+
+    PuctResult search(
+        Position pos,
+        const SearchLimits& limits,
+        const PuctConfig& cfg,
+        bool silent = false
+    );
+
+private:
+    struct Node {
+        uint32_t visits = 0;
+        double w_sum = 0.0;
+        double mlh_sum = 0.0;
+        float nn_value = 0.0f;
+        std::array<float, 3> nn_wdl{0.0f, 1.0f, 0.0f}; // [Loss, Draw, Win]
+        float nn_mlh = 40.0f;
+        uint32_t first_edge = 0;
+        uint16_t num_edges = 0;
+        bool expanded = false;
+        bool terminal = false;
+        float terminal_value = 0.0f;
+
+        float mean_q() const { return visits > 0 ? static_cast<float>(w_sum / static_cast<double>(visits)) : nn_value; }
+        float mean_mlh() const { return visits > 0 ? static_cast<float>(mlh_sum / static_cast<double>(visits)) : nn_mlh; }
+    };
+
+    struct Edge {
+        Move move = MOVE_NONE;
+        float prior = 0.0f;
+        int32_t child = -1;
+        bool allows_mate1 = false;
+        int16_t tactical_delta_cp = 0;
+    };
+
+    void evaluate_and_expand(int32_t node_idx, Position& pos, bool is_root, int tactical_guard_depth);
+    void annotate_root_tactics(int32_t root_idx, Position& pos, int tactical_guard_depth);
+    Move find_mate_in_1(Position& pos) const;
+    bool opponent_has_mate_in_1(Position& pos) const;
+    int quick_tactical_eval_cp(Position& pos, int depth, uint64_t nodes);
+    std::vector<Move> extract_pv(int32_t root_idx, int max_len = 8) const;
+
+    std::atomic<bool>& stop_flag_;
+    std::atomic<bool> guard_stop_{false};
+    TranspositionTable guard_tt_;
+    Searcher guard_searcher_;
+    Evaluator fallback_eval_;
+    EvalScratch scratch_;
+    std::shared_ptr<const TransformerWeights> weights_;
+    std::string model_path_;
+
+    std::vector<Node> nodes_;
+    std::vector<Edge> edges_;
+};
+
+} // namespace vijo::tf
