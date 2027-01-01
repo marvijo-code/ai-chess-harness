@@ -4677,6 +4677,24 @@ function engineLeaderboardRows(list, live, winsTotals, ladderCache, nowMs) {
   );
   return out.map((r, i) => ({ rank: i + 1, ...r }));
 }
+function ladderArchiveIdsToFetch(list, live, ladderCache) {
+  const rows = ((list && list.tournaments) || []).filter(t => t && t.id);
+  const cur = (live && live.id) || (list && list.current) || "";
+  const curObj = cur ? ((live && live.id === cur ? live : null) || rows.find(x => x.id === cur) || { id: cur }) : null;
+  const ids = [];
+  const seen = new Set();
+  for (const spec of CLIMB_ENGINES) {
+    const isCur = !!(curObj && tourHasSpec(curObj, spec, ladderCache));
+    const t = isCur ? curObj
+      : rows.filter(x => tourHasSpec(x, spec, ladderCache)).sort(tourNewestFirst)[0];
+    if (!t || !t.id) continue;
+    if (ladderCache && Object.prototype.hasOwnProperty.call(ladderCache, t.id)) continue;
+    const isDedicatedMatch = spec.dedicated && spec.prefixes.some(p => String(t.id || "").startsWith(p));
+    if (extractEngineDepth(t, spec.engine, isDedicatedMatch, ladderCache) !== null) continue;
+    if (!seen.has(t.id)) { seen.add(t.id); ids.push(t.id); }
+  }
+  return ids;
+}
 // CLIMBS-END
 let climbLive = null;         // the current match when it was last seen: the list has only its id
 const ladderArchiveCache = {};        // archive id -> fetched full state (cached once per id)
@@ -4721,18 +4739,14 @@ async function pollClimbLive() {
   const got = res.ok ? await res.json() : null;
   if (got && got.id) climbLive = got;
 }
-// Fetch the latest multi-player ladder archive (e.g. carlsen-mind-*) once per archive ID so real ladder.players depths display.
+// Fetch the latest archive per engine lacking inline depth (deduped, cached on valid response only).
 async function pollLadderArchives() {
   if (!tourList || !Array.isArray(tourList.tournaments)) return;
   const cur = tourList.current || "";
-  const ids = [];
-  for (const prefix of ["carlsen-mind-", "natural-theory-"]) {
-    const newest = tourList.tournaments.filter(t => t && t.id && String(t.id).startsWith(prefix)).sort(tourNewestFirst)[0];
-    if (newest && newest.id) ids.push(newest.id);
-  }
+  const ids = ladderArchiveIdsToFetch(tourList, climbLive, ladderArchiveCache);
   let changed = false;
   for (const id of ids) {
-    if (id in ladderArchiveCache || ladderArchiveInFlight.has(id)) continue;
+    if (Object.prototype.hasOwnProperty.call(ladderArchiveCache, id) || ladderArchiveInFlight.has(id)) continue;
     if (id === cur && climbLive && climbLive.id === id && climbLive.ladder) {
       ladderArchiveCache[id] = climbLive;
       changed = true;
@@ -4743,13 +4757,13 @@ async function pollLadderArchives() {
       const res = await fetch(`${API_BASE}/api/tournament?id=${encodeURIComponent(id)}`, { cache: "no-store" });
       if (res.ok) {
         const got = await res.json();
-        ladderArchiveCache[id] = got && typeof got === "object" ? got : null;
-      } else {
-        ladderArchiveCache[id] = null;
+        if (got && typeof got === "object" && got.id) {
+          ladderArchiveCache[id] = got;
+          changed = true;
+        }
       }
-      changed = true;
     } catch (e) {
-      ladderArchiveCache[id] = null;
+      /* transient error: leave uncached so a later poll can retry */
     } finally {
       ladderArchiveInFlight.delete(id);
     }

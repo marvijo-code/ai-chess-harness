@@ -1413,4 +1413,90 @@ console.log(JSON.stringify({ canonCases, grouped, climbs, board }));
         self.assertNotIn("No clock", out["chips"])
         self.assertIn("3 min per player, no increment; the clock runs out = loss on time.", out["rules"])
 
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_ladder_archive_fetch_includes_older_queen_archive_and_skips_negative_cache(self):
+        page = viewer.PAGE
+        src = page[page.index("// CLIMBS-START"):page.index("// CLIMBS-END")]
+        poll_start = page.index("async function pollLadderArchives()")
+        poll_end = page.index("function tourLabel(t)", poll_start)
+        poll_src = page[poll_start:poll_end]
+        self.assertNotIn("ladderArchiveCache[id] = null", poll_src)
+        self.assertIn('if (got && typeof got === "object" && got.id)', poll_src)
+
+        script = src + r"""
+const tours = {
+  current: "vijo-neo-sf19-d3-a1-x",
+  tournaments: [
+    {
+      id: "vijo-op-d2-a1-x",
+      title: "uci-vijo-op ladder depth 2",
+      finished: true,
+      champion: "uci-vijo-op v0.1.1",
+      players: ["uci-vijo-op v0.1.1", "Stockfish 19"],
+      created_at: "2027-01-01T12:00:00Z",
+    },
+    {
+      id: "carlsen-mind-v0-47-c38-20261215-110039",
+      title: "Carlsen Mind v0.47 vs Natural Theory vs SF19",
+      finished: true,
+      champion: "uci_carlsen_mind v0.47",
+      players: ["uci_carlsen_mind v0.47", "uci_natural_theory", "Stockfish 19"],
+      created_at: "2026-12-15T11:00:39Z",
+    },
+    {
+      id: "carlsen-mind-v0-39-c19-20261213-173611",
+      title: "Carlsen Mind v0.39 vs Queen vs Natural Theory vs SF19",
+      finished: true,
+      champion: "Queen (pawn-8 4-bit)",
+      players: ["Queen (pawn-8 4-bit)", "uci_carlsen_mind v0.39", "uci_natural_theory", "Stockfish 19"],
+      created_at: "2026-12-13T17:36:11Z",
+    },
+  ],
+};
+const live = {
+  id: "vijo-neo-sf19-d3-a1-x",
+  title: "uci-vijo-neo vs Stockfish 19 Depth 3",
+  finished: false,
+  updated_epoch_ms: 950000,
+  players: [{ name: "uci-vijo-neo" }, { name: "Stockfish 19" }],
+};
+const idsBefore = ladderArchiveIdsToFetch(tours, live, {});
+const cache = {
+  "carlsen-mind-v0-47-c38-20261215-110039": {
+    id: "carlsen-mind-v0-47-c38-20261215-110039",
+    ladder: {
+      players: {
+        "uci_carlsen_mind v0.47": { depth: 7 },
+        "uci_natural_theory": { depth: 5 },
+      },
+    },
+  },
+  "carlsen-mind-v0-39-c19-20261213-173611": {
+    id: "carlsen-mind-v0-39-c19-20261213-173611",
+    ladder: {
+      players: {
+        "Queen (pawn-8 4-bit)": { depth: 5 },
+        "uci_carlsen_mind v0.39": { depth: 6 },
+        "uci_natural_theory": { depth: 4 },
+      },
+    },
+  },
+};
+const idsAfter = ladderArchiveIdsToFetch(tours, live, cache);
+const board = engineLeaderboardRows(tours, live, null, cache, 1000000);
+console.log(JSON.stringify({ idsBefore, idsAfter, board }));
+"""
+        out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60, check=True)
+        res = json.loads(out.stdout)
+        self.assertEqual(
+            res["idsBefore"],
+            ["carlsen-mind-v0-47-c38-20261215-110039", "carlsen-mind-v0-39-c19-20261213-173611"],
+        )
+        self.assertEqual(res["idsAfter"], [])
+        board_map = {r["model"]: r for r in res["board"]}
+        self.assertEqual(board_map["Queen (pawn-8 4-bit)"]["depthLabel"], "Depth 5")
+        self.assertEqual(board_map["uci_carlsen_mind"]["depthLabel"], "Depth 7")
+        self.assertEqual(board_map["uci_natural_theory"]["depthLabel"], "Depth 5")
+
+
 
