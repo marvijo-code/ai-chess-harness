@@ -1,0 +1,31 @@
+CXX := g++
+CXXFLAGS := -O3 -std=c++20 -march=native -flto -pthread -Wall -Wextra
+LDFLAGS := -O3 -flto -pthread
+
+TARGET := bin/uci-vijo-neo
+SRCS := \
+	src/bitboard.cpp \
+	src/zobrist.cpp \
+	src/position.cpp \
+	src/movegen.cpp \
+	src/tt.cpp \
+	src/eval.cpp \
+	src/search.cpp \
+	src/uci.cpp \
+	src/main.cpp
+
+OBJS := $(SRCS:.cpp=.o)
+
+.PHONY: all clean
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	@mkdir -p bin
+	$(CXX) $(OBJS) -o $(TARGET) $(LDFLAGS)
+
+src/%.o: src/%.cpp
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+clean:
+	rm -f $(OBJS) $(TARGET)
