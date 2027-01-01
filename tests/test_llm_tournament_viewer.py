@@ -917,6 +917,81 @@ class PerModelLadderPageTest(unittest.TestCase):
         self.assertEqual(row["runner_up"], "uci_natural_theory")
 
 
+@unittest.skipUnless(NODE, "node is not installed")
+class EngineMatchWordingTest(unittest.TestCase):
+    """render() from the page, run in node with a stub document: a match between two UCI engines gets its own chips
+    and rules, a tournament with AI models keeps its text."""
+
+    def render(self, state: dict) -> dict:
+        page = viewer.PAGE
+        ladder = page[page.index("// Stockfish ladder: the player keeps one name"):page.index("// DISK-CHIP-START")]
+        body = page[page.index("function render() {"):page.index("function pairingOf(gid)")]
+        chip = page[page.index("function stageChip(cfg) {"):page.index("function matchGameList(m) {")]
+        script = (
+            "const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\n"
+            f"const data = {json.dumps(state)}, out = {{}};\n"
+            "const document = { title: '', body: { classList: { toggle() {} } }, getElementById: id => ({ id }) };\n"
+            "const setHTML = (el, html) => { out[el.id] = html; };\n"
+            "const STREAM = false, HOSTED = true, focusId = null, selected = null, autoFocus = false, analysisOn = true;\n"
+            "const soundOn = false, commentaryOn = false, needGesture = false, FOCUS_MIN_MS = 1, FOCUS_MAX_MS = 1;\n"
+            "const isArchive = () => true, pn = esc, route = () => '', clock = String, publishChip = () => '';\n"
+            "const isGameLive = () => false, isGameAborted = () => false;\n"
+            "const noop = () => {}, renderLinks = noop, renderArchiveBar = noop, syncHumanGameHash = noop, renderTrophies = noop,\n"
+            "  renderBanner = noop, renderBoards = noop, applySplit = noop, renderTicker = noop, renderBracket = noop,\n"
+            "  renderAgents = noop, syncCommentaryTarget = noop;\n"
+            + ladder + body + chip + "\nrender();\nconsole.log(JSON.stringify(out));")
+        out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60, check=True)
+        return json.loads(out.stdout)
+
+    def test_engine_match(self):
+        state = {
+            "id": "vijo-op-d1-a1-x", "title": "A vs B", "finished": False, "current_round": 2, "games_total": 60,
+            "players": [{"name": "uci-vijo-op", "provider": "uci", "model": "200,000 nodes per move, net <b>x</b>"},
+                        {"name": "Stockfish 19", "provider": "uci", "model": "fixed depth 1"}],
+            "config": {"format": "match", "timeControlMs": 0, "maxAttempts": 1, "startElo": 1500, "eloK": 32, "rounds": 30},
+            "standings": [{"name": "uci-vijo-op", "rank": 1, "points": 3}],
+            "ladder": {"player": "Stockfish 19", "players": {"uci-vijo-op": {"depth": 1, "score": 3, "games": 4, "series_games": 8}}},
+        }
+        out = self.render(state)
+        self.assertIn("Pair <b>2</b> of up to 30", out["chips"])
+        self.assertIn("No clock", out["chips"])
+        self.assertIn("Match, up to <b>60</b> games", out["chips"])
+        self.assertIn("v SF depth 1 \u00b7 3 of 4 points", out["standings"])
+        for wrong in ("min", "tries per move", "Swiss", "K=", "carries across", "3 invalid replies"):
+            self.assertNotIn(wrong, out["chips"] + out["standings"])
+        rules = out["rules"]
+        self.assertIn("<li>uci-vijo-op: 200,000 nodes per move, net &lt;b&gt;x&lt;/b&gt;.</li>", rules)
+        self.assertIn("<li>Stockfish 19: fixed depth 1.</li>", rules)
+        self.assertIn("at least 99% likelihood that it is the stronger side, after 8 to 60 games", rules)
+        for wrong in ("no chess engine", "thinking time", "High effort", "Swiss", "bye", "Each AI", "Stockfish analysis"):
+            self.assertNotIn(wrong, rules)
+        other = {**state, "id": "other-engine-1", "config": {**state["config"], "timeControlMs": 300000, "incrementMs": 3000}}
+        out = self.render(other)
+        self.assertIn("<b>5 min + 3 s</b> per player", out["chips"])
+        self.assertNotIn("99%", out["rules"], "the ladder rule belongs to uci-vijo-op only")
+
+    def test_ai_tournament_keeps_its_text(self):
+        state = {
+            "id": "swiss-1", "title": "AI", "finished": False, "current_round": 2, "games_total": 60,
+            "players": [{"name": "GPT", "provider": "codex"}, {"name": "Stockfish 19", "provider": "uci"}],
+            "config": {"format": "match", "timeControlMs": 600000, "incrementMs": 5000, "maxAttempts": 3, "startElo": 1500,
+                       "eloK": 32, "rounds": 5},
+        }
+        out = self.render(state)
+        self.assertEqual(
+            out["chips"],
+            '<span class="chip live">Round <b>2</b> of 5</span><span class="chip"><b>10 min + 5 s</b> per player</span>'
+            '<span class="chip"><b>3</b> tries per move, then forfeit</span>'
+            '<span class="chip">Swiss, Elo start <b>1500</b>, K=32</span>'
+            '<span class="chip btn " data-toggle-sound title="A short click whenever a new move appears on a visible board">'
+            'Move sound: <b>off</b></span>')
+        self.assertEqual(out["rules"].count("<li>"), 8)
+        for text in ("Each AI picks every move itself: no tools, no code, no chess engine.", "10 minutes of model thinking time",
+                     "Every model thinks at High effort.", "Swiss pairing: same score meets same score",
+                     "Stockfish analysis is for viewers only: the AI players never see it."):
+            self.assertIn(text, out["rules"])
+
+
 class StateClassClashTest(unittest.TestCase):
     """2026-10-16: the Commentary chip's "click to start" state and the hosted "Connecting" banner used the class
     `wait`, which is also the full-width waiting screen (`.wait { grid-column: 1 / -1; display: flex; ... }`).
