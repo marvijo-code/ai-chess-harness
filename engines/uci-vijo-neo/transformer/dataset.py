@@ -16,7 +16,9 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import math
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -345,6 +347,71 @@ class _UciLabeler:
             self.proc.kill()
 
 
+_PGN_EVAL_RE = re.compile(r"\[%eval\s+([^\]]+)\]")
+
+
+def parse_pgn_eval_cp(comment: str | None) -> int | None:
+    """Parse a Lichess PGN [%eval ...] comment into White-POV centipawns.
+
+    Pawn evals are clamped to [-20000, 20000]. Mate scores map to:
+      #N  -> +29000 - min(abs(N), 500)
+      #-N -> -29000 + min(abs(N), 500)
+      #0  -> +29000 (handled safely as mate)
+    """
+    if not comment:
+        return None
+    m = _PGN_EVAL_RE.search(comment)
+    if m is None:
+        return None
+    raw = m.group(1).strip()
+    if not raw:
+        return None
+    if "#" in raw:
+        if raw.startswith("#"):
+            rest = raw[1:].strip()
+            neg = rest.startswith("-")
+            num_s = rest[1:] if rest[:1] in ("+", "-") else rest
+        elif raw.startswith("-#") or raw.startswith("+#"):
+            neg = raw.startswith("-#")
+            num_s = raw[2:].strip()
+        else:
+            return None
+        if not num_s or not num_s.isdigit():
+            return None
+        mate_plies = min(int(num_s), 500)
+        return (-29000 + mate_plies) if neg else (29000 - mate_plies)
+    try:
+        pawns = float(raw)
+    except ValueError:
+        return None
+    if not math.isfinite(pawns):
+        return None
+    cp = int(round(pawns * 100.0))
+    return max(-20000, min(20000, cp))
+
+
+def _node_comment_text(node: Any) -> str:
+    """Read node comment across python-chess v1 (node.comment) and v2 (node.comments)."""
+    comment = getattr(node, "comment", None)
+    if isinstance(comment, str) and comment:
+        return comment
+    comments = getattr(node, "comments", None)
+    if comments:
+        if isinstance(comments, str):
+            return comments
+        return " ".join(str(c) for c in comments if c)
+    return ""
+
+
+def _parse_header_elo(value: str | None) -> int | None:
+    if not value:
+        return None
+    try:
+        return int(value.strip())
+    except ValueError:
+        return None
+
+
 def build_from_pgns(
     pgn_paths: list[Path],
     out_path: Path,
@@ -355,14 +422,21 @@ def build_from_pgns(
     seed: int = 42,
     label_engine: str | None = None,
     label_depth: int = 6,
+    min_mover_elo: int = 0,
+    max_blunder_cp: int = 150,
+    parse_pgn_evals: bool = True,
 ) -> dict[str, Any]:
     """Parse master .pgn / .pgn.zst files into a .vds training shard."""
+    import chess
     import chess.pgn
 
     rng = random.Random(seed)
     records: list[bytes] = []
     games_seen = 0
     games_used = 0
+    eval_tagged_samples = 0
+    blunders_skipped = 0
+    mover_elo_skipped = 0
     labeler = _UciLabeler(label_engine, depth=label_depth) if label_engine else None
 
     try:
@@ -383,38 +457,90 @@ def build_from_pgns(
                     else:
                         continue
 
-                    if min_elo > 0:
-                        try:
-                            w_elo = int(game.headers.get("WhiteElo", "0"))
-                            b_elo = int(game.headers.get("BlackElo", "0"))
-                            if w_elo < min_elo or b_elo < min_elo:
-                                continue
-                        except ValueError:
+                    w_elo = _parse_header_elo(game.headers.get("WhiteElo"))
+                    b_elo = _parse_header_elo(game.headers.get("BlackElo"))
+                    if min_mover_elo > 0:
+                        w_ok = w_elo is not None and w_elo >= min_mover_elo
+                        b_ok = b_elo is not None and b_elo >= min_mover_elo
+                        if not w_ok and not b_ok:
+                            nodes_skip = list(game.mainline())
+                            total_skip = len(nodes_skip)
+                            if total_skip >= min_ply + 4:
+                                for ply_idx in range(min_ply, total_skip):
+                                    if sample_every <= 1 or (ply_idx % sample_every) == 0:
+                                        mover_elo_skipped += 1
+                            continue
+                    elif min_elo > 0:
+                        if w_elo is None or b_elo is None or w_elo < min_elo or b_elo < min_elo:
                             continue
 
-                    moves = list(game.mainline_moves())
-                    total_plies = len(moves)
+                    nodes = list(game.mainline())
+                    total_plies = len(nodes)
                     if total_plies < min_ply + 4:
                         continue
 
                     games_used += 1
                     board = game.board()
-                    for ply, mv in enumerate(moves):
+                    prev_eval_white_cp: int | None = None
+                    if parse_pgn_evals:
+                        first_eval = parse_pgn_eval_cp(_node_comment_text(nodes[0]))
+                        if first_eval is not None:
+                            prev_eval_white_cp = 20
+
+                    for ply, node in enumerate(nodes):
+                        mv = node.move
+                        stm_black = board.turn == chess.BLACK
+                        post_eval_white_cp = parse_pgn_eval_cp(_node_comment_text(node)) if parse_pgn_evals else None
+                        if post_eval_white_cp == 29000 and stm_black:
+                            board.push(mv)
+                            if board.is_checkmate():
+                                post_eval_white_cp = -29000
+                            board.pop()
+
                         if ply >= min_ply and (sample_every <= 1 or (ply % sample_every) == 0):
                             if len(records) >= max_samples:
                                 break
+                            if min_mover_elo > 0:
+                                mover_elo = b_elo if stm_black else w_elo
+                                if mover_elo is None or mover_elo < min_mover_elo:
+                                    mover_elo_skipped += 1
+                                    prev_eval_white_cp = post_eval_white_cp
+                                    board.push(mv)
+                                    continue
+
+                            stm_prev_cp: int | None = None
+                            if prev_eval_white_cp is not None:
+                                stm_prev_cp = -prev_eval_white_cp if stm_black else prev_eval_white_cp
+                            stm_post_cp: int | None = None
+                            if post_eval_white_cp is not None:
+                                stm_post_cp = -post_eval_white_cp if stm_black else post_eval_white_cp
+
+                            if (
+                                max_blunder_cp > 0
+                                and stm_prev_cp is not None
+                                and stm_post_cp is not None
+                                and stm_prev_cp > -600
+                                and stm_post_cp < 600
+                                and (stm_prev_cp - stm_post_cp) > max_blunder_cp
+                            ):
+                                blunders_skipped += 1
+                                prev_eval_white_cp = post_eval_white_cp
+                                board.push(mv)
+                                continue
+
                             fen = board.fen()
-                            stm_black = board.turn == chess.BLACK
                             wdl_stm = (2 - white_wdl) if stm_black else white_wdl
                             moves_left = max(1, total_plies - ply)
                             target_uci = mv.uci()
-                            search_cp = SEARCH_CP_UNSET
+                            search_cp = stm_prev_cp if stm_prev_cp is not None else SEARCH_CP_UNSET
                             top_k: list[tuple[str, float]] | None = None
                             if labeler is not None:
                                 l_mv, l_cp, l_tk = labeler.label_fen(fen)
                                 if l_mv is not None:
                                     search_cp = l_cp
                                     top_k = l_tk
+                            if search_cp != SEARCH_CP_UNSET:
+                                eval_tagged_samples += 1
                             records.append(
                                 pack_sample_from_fen(
                                     fen=fen,
@@ -425,6 +551,7 @@ def build_from_pgns(
                                     top_k=top_k,
                                 )
                             )
+                        prev_eval_white_cp = post_eval_white_cp
                         board.push(mv)
                 if len(records) >= max_samples:
                     break
@@ -434,7 +561,16 @@ def build_from_pgns(
 
     rng.shuffle(records)
     info = write_vds_shard(out_path, records)
-    info.update({"games_seen": games_seen, "games_used": games_used, "source": "pgn"})
+    info.update(
+        {
+            "games_seen": games_seen,
+            "games_used": games_used,
+            "eval_tagged_samples": eval_tagged_samples,
+            "blunders_skipped": blunders_skipped,
+            "mover_elo_skipped": mover_elo_skipped,
+            "source": "pgn",
+        }
+    )
     return info
 
 
@@ -543,6 +679,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--out", type=Path, required=True, help="Output .vds shard path")
     p.add_argument("--max-samples", type=int, default=100_000, help="Maximum samples to emit")
     p.add_argument("--min-elo", type=int, default=2200, help="Minimum White/Black Elo for PGN filtering")
+    p.add_argument(
+        "--min-mover-elo",
+        type=int,
+        default=0,
+        help="Minimum mover Elo (checks WhiteElo on White turn, BlackElo on Black turn; overrides --min-elo when > 0)",
+    )
+    p.add_argument(
+        "--max-blunder-cp",
+        type=int,
+        default=150,
+        help="Skip moves whose mover eval drops more than N cp in non-decided positions (0 disables)",
+    )
+    p.add_argument(
+        "--parse-pgn-evals",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Parse [%eval ...] PGN comments for search_cp supervision and blunder filtering",
+    )
     p.add_argument("--min-ply", type=int, default=8, help="Minimum ply to start sampling")
     p.add_argument("--sample-every", type=int, default=1, help="Sample every N plies")
     p.add_argument("--seed", type=int, default=42, help="Shuffle RNG seed")
@@ -568,6 +722,9 @@ def main(argv: list[str] | None = None) -> int:
             seed=args.seed,
             label_engine=args.label_engine,
             label_depth=args.label_depth,
+            min_mover_elo=args.min_mover_elo,
+            max_blunder_cp=args.max_blunder_cp,
+            parse_pgn_evals=args.parse_pgn_evals,
         )
     else:
         raise SystemExit("Provide either --pgn <files...> or --smoke-generate <N>")

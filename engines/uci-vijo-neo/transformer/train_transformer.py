@@ -165,6 +165,9 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
             "tools/train_vijo_neo_transformer_colab.py, or pass --allow-cpu-smoke for tiny <= 4,000-sample smoke checks."
         )
 
+    if not (0.0 <= float(args.wdl_cp_blend) <= 1.0):
+        raise ValueError(f"--wdl-cp-blend must be in [0.0, 1.0], got {args.wdl_cp_blend}")
+
     samples = vds.load_vds_shards([Path(p) for p in args.data], max_samples=args.max_samples)
     if len(samples) < 16:
         raise RuntimeError(f"Need at least 16 training samples, got {len(samples)}")
@@ -190,16 +193,38 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
 
     cfg = vtf_fmt.VtfConfig.from_preset(args.preset)
     model = VijoChessTransformer(cfg).to(device)
+    resumed_from = ""
+    resumed_optimizer = False
+    resumed_opt_state: dict[str, Any] | None = None
     if args.resume is not None and Path(args.resume).is_file():
         ckpt = torch.load(args.resume, map_location=device, weights_only=True)
-        state = ckpt.get("model_state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
+        if isinstance(ckpt, dict):
+            state = ckpt.get("model_state_dict", ckpt)
+            opt_candidate = ckpt.get("optimizer_state_dict")
+            if isinstance(opt_candidate, dict):
+                resumed_opt_state = opt_candidate
+        else:
+            state = ckpt
+        if isinstance(state, dict):
+            cleaned_state: dict[str, Any] = {}
+            for k, v in state.items():
+                nk = k
+                for prefix in ("_orig_mod.", "module."):
+                    if nk.startswith(prefix):
+                        nk = nk[len(prefix) :]
+                cleaned_state[nk] = v
+            state = cleaned_state
         model.load_state_dict(state)
+        resumed_from = str(args.resume)
 
     rng = np.random.default_rng(args.seed)
     perm = rng.permutation(len(samples))
     val_n = max(8, min(len(samples) // 5, int(round(len(samples) * args.val_split))))
     val_idx = perm[:val_n]
     train_idx = perm[val_n:]
+    train_has_cp = samples[train_idx]["search_cp"] != vds.SEARCH_CP_UNSET
+    search_cp_samples = int(np.count_nonzero(train_has_cp))
+    search_cp_fraction = round(search_cp_samples / max(1, len(train_idx)), 5)
 
     val_before = evaluate_model(
         model,
@@ -216,6 +241,17 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
     )
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    if resumed_opt_state is not None:
+        try:
+            optimizer.load_state_dict(resumed_opt_state)
+            for pg in optimizer.param_groups:
+                pg["lr"] = float(args.lr)
+                pg["initial_lr"] = float(args.lr)
+                pg["weight_decay"] = float(args.weight_decay)
+            resumed_optimizer = True
+        except Exception:
+            optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+            resumed_optimizer = False
     steps_per_epoch = max(1, math.ceil(len(train_idx) / args.batch_size))
     total_steps = steps_per_epoch * args.epochs
     warmup_steps = min(steps_per_epoch, max(1, int(total_steps * 0.05)))
@@ -330,6 +366,7 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
             {
                 "config": cfg.to_dict(),
                 "model_state_dict": model.state_dict(),
+                "optimizer_state_dict": optimizer.state_dict(),
                 "val_after": val_after,
             },
             ckpt_p,
@@ -350,6 +387,9 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
                     "samples_total": len(samples),
                     "train_samples": len(train_idx),
                     "val_samples": len(val_idx),
+                    "search_cp_samples": search_cp_samples,
+                    "search_cp_fraction": search_cp_fraction,
+                    "wdl_cp_blend": float(args.wdl_cp_blend),
                     "epochs": args.epochs,
                     "val_loss_before": val_before["loss"],
                     "val_loss_after": val_after["loss"],
@@ -368,6 +408,12 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
         "preset": cfg.preset_name(),
         "parameters": model.count_parameters(),
         "samples_total": len(samples),
+        "train_samples": len(train_idx),
+        "search_cp_samples": search_cp_samples,
+        "search_cp_fraction": search_cp_fraction,
+        "wdl_cp_blend": float(args.wdl_cp_blend),
+        "resumed_from": resumed_from,
+        "resumed_optimizer": resumed_optimizer,
         "val_before": val_before,
         "val_after": val_after,
         "val_loss_before": val_before["loss"],
