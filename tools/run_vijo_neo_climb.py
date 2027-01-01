@@ -42,6 +42,7 @@ TOURNAMENT_PREFIX = "vijo-neo-"
 
 DEFAULT_OUT_DIR = Path("out/vijo-neo-climb")
 DEFAULT_RELAY_URL = "http://127.0.0.1:18781"
+DEFAULT_PUBLIC_API_URL = "https://marvijo.com/api/aichess"
 DEFAULT_TOKEN_FILE = Path.home() / ".aichess-ingest-token"
 DEFAULT_START_DEPTH = 1
 DEFAULT_MAX_FIXED_DEPTH = 18
@@ -277,6 +278,7 @@ class RelayStreamer:
         self.last_check_ts = 0.0
         self.blocked_by_other = False
         self.blocked_tournament_id: str | None = None
+        self.last_finished_own_slug: str | None = None
         self._lock = threading.Lock()
         self._local_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -308,7 +310,7 @@ class RelayStreamer:
                 candidates.append(f"{parsed.scheme}://{parsed.hostname}:8780/api/tournament")
         except Exception:
             pass
-        candidates.append("https://marvijo.com/ai-chess/api/tournament")
+        candidates.append(f"{DEFAULT_PUBLIC_API_URL}/api/tournament")
 
         for url in candidates:
             try:
@@ -357,7 +359,9 @@ class RelayStreamer:
             except (TypeError, ValueError):
                 age = None
 
-            if not tid or tid == own_slug:
+            if not tid or tid == own_slug or (
+                self.last_finished_own_slug and tid == self.last_finished_own_slug
+            ):
                 self.blocked_by_other = False
                 self.blocked_tournament_id = None
                 return True
@@ -419,6 +423,9 @@ class RelayStreamer:
             try:
                 with self._open(req, timeout=10.0) as resp:
                     if 200 <= resp.status < 300:
+                        if bool(state.get("finished")) and own_slug:
+                            with self._lock:
+                                self.last_finished_own_slug = own_slug
                         return True
             except Exception as exc:
                 if attempt + 1 >= retries:
@@ -457,6 +464,8 @@ class RelayStreamer:
         """Archive completed match idempotently even if a sibling engine held the live slot."""
         if not self.enabled:
             return False
+        tid = str(state.get("id") or "")
+        number = state.get("number")
         raw = json.dumps(
             {"summary": summary, "state": state},
             separators=(",", ":"),
@@ -472,11 +481,47 @@ class RelayStreamer:
             )
             try:
                 with self._open(req, timeout=15.0) as resp:
-                    if 200 <= resp.status < 300:
-                        return True
+                    status = int(resp.status)
+                    resp_body = resp.read().decode("utf-8", errors="replace").strip()
+                    if 200 <= status < 300:
+                        try:
+                            info = json.loads(resp_body) if resp_body else {}
+                        except ValueError:
+                            info = {}
+                        if isinstance(info, dict) and info.get("ok") is False:
+                            print(
+                                f"[relay] archive push rejected for {tid} (number={number}): {resp_body[:300]}",
+                                flush=True,
+                            )
+                        else:
+                            archived = info.get("archived") if isinstance(info, dict) else None
+                            pruned = info.get("pruned") if isinstance(info, dict) else None
+                            print(
+                                f"[relay] archived {tid} (number={number}, archived={archived}, pruned={pruned})",
+                                flush=True,
+                            )
+                            return True
+                    else:
+                        print(
+                            f"[relay] archive push HTTP {status} for {tid} (attempt {attempt + 1}/{retries}): {resp_body[:300]}",
+                            flush=True,
+                        )
+            except urllib.error.HTTPError as exc:
+                err_body = ""
+                try:
+                    err_body = exc.read().decode("utf-8", errors="replace").strip()
+                except Exception:
+                    pass
+                print(
+                    f"[relay] archive push HTTP {exc.code} for {tid} (attempt {attempt + 1}/{retries}): "
+                    f"{err_body[:300] or exc.reason}",
+                    flush=True,
+                )
             except Exception as exc:
-                if attempt + 1 >= retries:
-                    print(f"[relay] archive push failed: {exc}", flush=True)
+                print(
+                    f"[relay] archive push failed for {tid} (attempt {attempt + 1}/{retries}): {exc}",
+                    flush=True,
+                )
             if attempt + 1 < retries:
                 time.sleep(0.8)
         return False
@@ -493,7 +538,7 @@ class RelayStreamer:
                 candidates.append(f"{parsed.scheme}://{parsed.hostname}:8780/api/tournaments")
         except Exception:
             pass
-        candidates.append("https://marvijo.com/ai-chess/api/tournaments")
+        candidates.append(f"{DEFAULT_PUBLIC_API_URL}/api/tournaments")
 
         best = 0
         for url in candidates:
@@ -514,7 +559,6 @@ class RelayStreamer:
                 for row in rows:
                     if isinstance(row, dict) and isinstance(row.get("number"), (int, float)):
                         best = max(best, int(row["number"]))
-                return best
             except Exception:
                 continue
         return best
@@ -1672,6 +1716,8 @@ def run_rung(
 
         if relay is not None:
             relay.push_state(state, retries=2, force_check=True)
+            with relay._lock:
+                relay.last_finished_own_slug = slug
             relay.push_archive(
                 state,
                 _build_archive_summary(
@@ -1858,11 +1904,6 @@ def run_climb(args: argparse.Namespace) -> int:
         )
         climb_state_path, climb_state = _load_or_init_climb_state(args, rungs)
 
-        if relay is not None and int(climb_state.get("match_number", 0)) < 1:
-            remote_max = relay.probe_max_tournament_number()
-            if remote_max > 0:
-                climb_state["match_number"] = remote_max
-
         cur_depth = climb_state.get("current_depth", rungs[0])
         if cur_depth in rungs:
             rung_idx = rungs.index(cur_depth)
@@ -1890,6 +1931,11 @@ def run_climb(args: argparse.Namespace) -> int:
                     max_attempts=args.max_attempts_per_depth,
                 )
                 return 2
+
+            if relay is not None:
+                remote_max = relay.probe_max_tournament_number()
+                if remote_max > int(climb_state.get("match_number", 0)):
+                    climb_state["match_number"] = remote_max
 
             climb_state["attempt_by_depth"][depth_key] = attempt
             climb_state["match_number"] = int(climb_state.get("match_number", 0)) + 1
