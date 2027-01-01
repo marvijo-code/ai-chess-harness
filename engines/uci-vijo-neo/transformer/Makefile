@@ -1,0 +1,44 @@
+CXX := g++
+CXXFLAGS := -O3 -std=c++20 -march=native -flto=2 -pthread -Wall -Wextra -Isrc -I../src
+LDFLAGS := -O3 -flto=2 -pthread -s
+
+TARGET := bin/uci-vijo-neo-tf
+
+BASE_SRCS := \
+	../src/bitboard.cpp \
+	../src/zobrist.cpp \
+	../src/position.cpp \
+	../src/movegen.cpp \
+	../src/tt.cpp \
+	../src/eval.cpp \
+	../src/nnue.cpp \
+	../src/search.cpp
+
+TF_SRCS := \
+	src/transformer.cpp \
+	src/puct.cpp \
+	src/uci_tf.cpp \
+	src/main.cpp
+
+BASE_OBJS := $(patsubst ../src/%.cpp,obj/base_%.o,$(BASE_SRCS))
+TF_OBJS := $(patsubst src/%.cpp,obj/tf_%.o,$(TF_SRCS))
+OBJS := $(BASE_OBJS) $(TF_OBJS)
+
+.PHONY: all clean
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	@mkdir -p bin
+	$(CXX) $(OBJS) -o $(TARGET) $(LDFLAGS)
+
+obj/base_%.o: ../src/%.cpp
+	@mkdir -p obj
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+obj/tf_%.o: src/%.cpp
+	@mkdir -p obj
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+clean:
+	rm -rf obj bin
