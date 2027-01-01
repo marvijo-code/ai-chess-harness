@@ -24,6 +24,8 @@ namespace vijo {
 namespace {
 
 constexpr int MAX_HISTORY = 16384;
+constexpr int CORR_HIST_SCALE = 256;
+constexpr int CORR_HIST_MAX = 16384;
 constexpr size_t CONT_HIST_SIZE = 12ULL * 64ULL * 12ULL * 64ULL;
 
 constexpr int MVV_VALUE[PIECE_TYPE_NB] = {0, 100, 320, 330, 500, 950, 10000};
@@ -80,7 +82,8 @@ double get_rss_mb() {
 }
 
 Searcher::WorkerState::WorkerState()
-    : cont_hist(std::make_unique<int16_t[]>(CONT_HIST_SIZE)) {
+    : nnue_stack(std::make_unique<nnue::NnueAccStack>()),
+      cont_hist(std::make_unique<int16_t[]>(CONT_HIST_SIZE)) {
     clear();
 }
 
@@ -89,6 +92,8 @@ void Searcher::WorkerState::clear() {
     std::memset(history, 0, sizeof(history));
     std::memset(cap_hist, 0, sizeof(cap_hist));
     std::memset(cont_hist.get(), 0, CONT_HIST_SIZE * sizeof(int16_t));
+    std::memset(pawn_corr, 0, sizeof(pawn_corr));
+    std::memset(non_pawn_corr, 0, sizeof(non_pawn_corr));
     std::memset(killers, 0, sizeof(killers));
     std::memset(countermoves, 0, sizeof(countermoves));
     std::memset(pv_table, 0, sizeof(pv_table));
@@ -135,9 +140,69 @@ void Searcher::set_threads(int threads) {
     threads_ = std::clamp(threads, 1, 64);
 }
 
-bool Searcher::set_eval_file(const std::string& path) {
+bool Searcher::set_eval_file(const std::string& path, std::string* error_out) {
     eval_file_ = path;
-    return main_worker_.eval.set_eval_file(path);
+    main_worker_.eval.set_eval_file(path);
+    if (path.empty()) {
+        nnue_weights_.reset();
+        return true;
+    }
+    auto loaded = nnue::load_weights(path, error_out);
+    if (!loaded) {
+        nnue_weights_.reset();
+        return false;
+    }
+    nnue_weights_ = std::move(loaded);
+    return true;
+}
+
+bool Searcher::auto_load_eval_file(const std::string& argv0) {
+    if (!eval_file_.empty()) return nnue_weights_ != nullptr;
+    std::string candidate = nnue::find_default_eval_file(argv0);
+    if (candidate.empty()) return false;
+    auto loaded = nnue::load_weights(candidate);
+    if (!loaded) return false;
+    nnue_weights_ = std::move(loaded);
+    return true;
+}
+
+void Searcher::set_use_nnue(bool enable) {
+    use_nnue_ = enable;
+}
+
+int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply) const {
+    if (w.active_nnue) {
+        const nnue::NnueAccumulator& acc = w.nnue_stack->ensure_computed(*w.active_nnue, ply);
+        return clamp_eval(nnue::evaluate(*w.active_nnue, acc, pos.side_to_move()));
+    }
+    return clamp_eval(w.eval.evaluate(pos));
+}
+
+int Searcher::adjust_eval(const WorkerState& w, const Position& pos, int raw_eval) const {
+    Color stm = pos.side_to_move();
+    int p_corr = static_cast<int>(w.pawn_corr[stm][pos.pawn_hash() & CORR_HIST_MASK]);
+    int wp_corr = static_cast<int>(w.non_pawn_corr[stm][WHITE][pos.non_pawn_hash(WHITE) & CORR_HIST_MASK]);
+    int bp_corr = static_cast<int>(w.non_pawn_corr[stm][BLACK][pos.non_pawn_hash(BLACK) & CORR_HIST_MASK]);
+
+    int corr = (p_corr * 4 + wp_corr * 3 + bp_corr * 3) / (CORR_HIST_SCALE * 4);
+    return clamp_eval(raw_eval + corr);
+}
+
+void Searcher::update_corr_hist(WorkerState& w, const Position& pos, int depth, int static_eval, int best_score) {
+    Color stm = pos.side_to_move();
+    int weight = std::min(depth * depth + 2 * depth + 1, 128);
+    int scaled_diff = std::clamp((best_score - static_eval) * CORR_HIST_SCALE,
+                                 -CORR_HIST_MAX * 4, CORR_HIST_MAX * 4);
+
+    auto update_entry = [&](int16_t& entry) {
+        int cur = static_cast<int>(entry);
+        int updated = (cur * (256 - weight) + scaled_diff * weight) / 256;
+        entry = static_cast<int16_t>(std::clamp(updated, -CORR_HIST_MAX, CORR_HIST_MAX));
+    };
+
+    update_entry(w.pawn_corr[stm][pos.pawn_hash() & CORR_HIST_MASK]);
+    update_entry(w.non_pawn_corr[stm][WHITE][pos.non_pawn_hash(WHITE) & CORR_HIST_MASK]);
+    update_entry(w.non_pawn_corr[stm][BLACK][pos.non_pawn_hash(BLACK) & CORR_HIST_MASK]);
 }
 
 int Searcher::elapsed_ms() const {
@@ -265,7 +330,7 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
     if (ply > w.seldepth) w.seldepth = ply;
 
     if (ply >= MAX_PLY - 1) {
-        return clamp_eval(w.eval.evaluate(pos));
+        return adjust_eval(w, pos, evaluate_raw(w, pos, ply));
     }
 
     if (pos.is_repetition(ply) || pos.is_fifty_move_draw() || pos.is_insufficient_material()) {
@@ -292,14 +357,16 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
 
     int orig_alpha = alpha;
     int best_score = -SCORE_INF;
+    int raw_eval = SCORE_NONE;
     int stand_pat = SCORE_NONE;
 
     if (!in_check) {
         if (tt_hit && tte.eval != SCORE_NONE) {
-            stand_pat = tte.eval;
+            raw_eval = tte.eval;
         } else {
-            stand_pat = clamp_eval(w.eval.evaluate(pos));
+            raw_eval = evaluate_raw(w, pos, ply);
         }
+        stand_pat = adjust_eval(w, pos, raw_eval);
 
         best_score = stand_pat;
         if (tt_hit) {
@@ -371,6 +438,9 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
         ss->moved_piece = (moved != NO_PIECE) ? piece_index(moved) : -1;
         ss->moved_to = move_to(m);
 
+        if (w.active_nnue) {
+            w.nnue_stack->push_delta(ply + 1, nnue::make_delta(pos, m));
+        }
         pos.make_move(m);
         tt_.prefetch(pos.hash());
         int score = -qsearch(w, pos, -beta, -alpha, ply + 1, ss + 1);
@@ -397,7 +467,7 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
     Bound bound = (best_score >= beta) ? BOUND_LOWER :
                   (best_score > orig_alpha) ? BOUND_EXACT : BOUND_UPPER;
     tt_.store(pos.hash(), best_move, best_score,
-              in_check ? SCORE_NONE : stand_pat, 0, bound, ply);
+              in_check ? SCORE_NONE : raw_eval, 0, bound, ply);
 
     return best_score;
 }
@@ -430,7 +500,7 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
             return SCORE_DRAW;
         }
         if (ply >= MAX_PLY - 1) {
-            return clamp_eval(w.eval.evaluate(pos));
+            return adjust_eval(w, pos, evaluate_raw(w, pos, ply));
         }
 
         // Mate distance pruning
@@ -457,15 +527,18 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
         }
     }
 
-    // Static evaluation & improving flag
+    // Static evaluation (raw + correction history) & improving flag
+    int raw_eval = SCORE_NONE;
     int static_eval = SCORE_NONE;
     if (in_check) {
         ss->static_eval = SCORE_NONE;
-    } else if (tt_hit && tte.eval != SCORE_NONE) {
-        static_eval = tte.eval;
-        ss->static_eval = static_eval;
     } else {
-        static_eval = clamp_eval(w.eval.evaluate(pos));
+        if (tt_hit && tte.eval != SCORE_NONE) {
+            raw_eval = tte.eval;
+        } else {
+            raw_eval = evaluate_raw(w, pos, ply);
+        }
+        static_eval = adjust_eval(w, pos, raw_eval);
         ss->static_eval = static_eval;
     }
 
@@ -487,7 +560,7 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
     if (!pv_node && !in_check && excluded == MOVE_NONE) {
         // 1. Reverse Futility Pruning (RFP)
         if (depth <= 7 && static_eval < SCORE_MATE_IN_MAX_PLY) {
-            int rfp_margin = 75 * depth - (improving ? 55 : 0);
+            int rfp_margin = 75 * depth - (improving ? 50 : 0);
             if (static_eval - rfp_margin >= beta) {
                 return static_eval;
             }
@@ -510,7 +583,11 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
             ss->current_move = MOVE_NONE;
             ss->moved_piece = -1;
             ss->moved_to = SQ_NONE;
+            (ss + 1)->double_extensions = ss->double_extensions;
 
+            if (w.active_nnue) {
+                w.nnue_stack->push_null(ply + 1);
+            }
             pos.make_null_move();
             tt_.prefetch(pos.hash());
             int null_score = -negamax(w, pos, depth - 1 - r, -beta, -beta + 1, ply + 1, false, ss + 1, !cut_node);
@@ -544,7 +621,11 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                     ss->current_move = m;
                     ss->moved_piece = (moved != NO_PIECE) ? piece_index(moved) : -1;
                     ss->moved_to = move_to(m);
+                    (ss + 1)->double_extensions = ss->double_extensions;
 
+                    if (w.active_nnue) {
+                        w.nnue_stack->push_delta(ply + 1, nnue::make_delta(pos, m));
+                    }
                     pos.make_move(m);
                     tt_.prefetch(pos.hash());
                     int pc_score = -qsearch(w, pos, -pc_beta, -pc_beta + 1, ply + 1, ss + 1);
@@ -556,7 +637,7 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                     if (stop_flag_.load(std::memory_order_relaxed)) return 0;
 
                     if (pc_score >= pc_beta) {
-                        tt_.store(pos.hash(), m, pc_score, static_eval, pc_depth + 1, BOUND_LOWER, ply);
+                        tt_.store(pos.hash(), m, pc_score, raw_eval, pc_depth + 1, BOUND_LOWER, ply);
                         return pc_score;
                     }
                 }
@@ -601,6 +682,19 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
         bool gives_chk = pos.gives_check(m);
         bool is_killer_or_counter = (m == killer0 || m == killer1 || m == counter);
 
+        Piece moved = pos.piece_on(move_from(m));
+        int moved_idx = (moved != NO_PIECE) ? piece_index(moved) : -1;
+        int quiet_hist = 0;
+        if (quiet) {
+            Square from = move_from(m);
+            Square to = move_to(m);
+            quiet_hist = static_cast<int>(w.history[pos.side_to_move()][from][to]);
+            if (moved_idx >= 0) {
+                quiet_hist += static_cast<int>(w.cont_value((ss - 1)->moved_piece, (ss - 1)->moved_to, moved_idx, to));
+                quiet_hist += static_cast<int>(w.cont_value((ss - 2)->moved_piece, (ss - 2)->moved_to, moved_idx, to));
+            }
+        }
+
         // Move-loop pruning (non-root, have at least one non-mated move)
         if (!root_node && best_score > SCORE_MATED_IN_MAX_PLY) {
             int lmr_r = (depth < 64 && moves_searched < 64) ? LMR_TABLE[depth][moves_searched] : 0;
@@ -612,8 +706,12 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                     int lmp_limit = (3 + depth * depth) / (improving ? 1 : 2);
                     if (moves_searched >= lmp_limit) continue;
                 }
-                // Futility Pruning
-                if (lmr_depth <= 6 && static_eval + 110 + 95 * lmr_depth <= alpha) {
+                // Futility Pruning (tighter when not improving)
+                if (lmr_depth <= 6 && static_eval + 110 + (improving ? 95 : 75) * lmr_depth <= alpha) {
+                    continue;
+                }
+                // History Pruning at shallow depth
+                if (depth <= 3 && !is_killer_or_counter && quiet_hist < -3500 * depth) {
                     continue;
                 }
             }
@@ -627,7 +725,7 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
             }
         }
 
-        // Singular Extensions (with multi-cut)
+        // Singular Extensions (with Multi-Cut and bounded Double Extensions)
         int extension = 0;
         if (!root_node &&
             depth >= 7 &&
@@ -648,21 +746,32 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
 
             if (s_score < s_beta) {
                 extension = 1;
+                constexpr int double_margin = 20;
+                if (!pv_node &&
+                    s_score < s_beta - double_margin &&
+                    ss->double_extensions < 6 &&
+                    ply < MAX_PLY - 4) {
+                    extension = 2;
+                }
             } else if (s_beta >= beta) {
-                return s_beta; // Multi-Cut
+                return s_beta; // Multi-Cut pruning
             } else if (tt_score >= beta) {
                 extension = -1; // Negative extension
+            } else if (cut_node) {
+                extension = -2;
             }
         }
 
-        Piece moved = pos.piece_on(move_from(m));
-        int moved_idx = (moved != NO_PIECE) ? piece_index(moved) : -1;
         ss->current_move = m;
         ss->moved_piece = moved_idx;
         ss->moved_to = move_to(m);
+        (ss + 1)->double_extensions = ss->double_extensions + (extension >= 2 ? 1 : 0);
 
         int new_depth = depth - 1 + extension;
 
+        if (w.active_nnue) {
+            w.nnue_stack->push_delta(ply + 1, nnue::make_delta(pos, m));
+        }
         pos.make_move(m);
         tt_.prefetch(pos.hash());
 
@@ -670,7 +779,7 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
         if (moves_searched == 0) {
             score = -negamax(w, pos, new_depth, -beta, -alpha, ply + 1, pv_node, ss + 1, false);
         } else {
-            // Late Move Reductions (LMR)
+            // History-adjusted Late Move Reductions (LMR)
             int r = 0;
             bool good_cap = tactical && scores[i] >= 4000000;
             if (depth >= 3 && moves_searched >= (pv_node ? 3 : 2) && (quiet || !good_cap)) {
@@ -684,7 +793,7 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                 if (gives_chk) --r;
                 if (cut_node) ++r;
                 if (quiet) {
-                    int hist_adj = std::clamp(scores[i] / 8192, -2, 2);
+                    int hist_adj = std::clamp(quiet_hist / 6144, -2, 2);
                     r -= hist_adj;
                 }
                 r = std::clamp(r, 0, std::max(0, new_depth - 1));
@@ -785,7 +894,16 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
     if (excluded == MOVE_NONE) {
         Bound bound = (best_score >= beta) ? BOUND_LOWER :
                       (best_score > orig_alpha) ? BOUND_EXACT : BOUND_UPPER;
-        tt_.store(pos.hash(), best_move, best_score, static_eval, depth, bound, ply);
+        tt_.store(pos.hash(), best_move, best_score, raw_eval, depth, bound, ply);
+
+        if (!in_check &&
+            (best_move == MOVE_NONE || !is_tactical(best_move)) &&
+            std::abs(best_score) < SCORE_MATE_IN_MAX_PLY &&
+            std::abs(static_eval) < SCORE_MATE_IN_MAX_PLY &&
+            !(bound == BOUND_LOWER && best_score <= static_eval) &&
+            !(bound == BOUND_UPPER && best_score >= static_eval)) {
+            update_corr_hist(w, pos, depth, static_eval, best_score);
+        }
     }
 
     return best_score;
@@ -797,6 +915,10 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
     tt_.new_search();
     total_helper_nodes_.store(0, std::memory_order_relaxed);
 
+    // Snapshot immutable NNUE weights for this search (shared lock-free across threads)
+    std::shared_ptr<const nnue::NnueWeights> search_nnue = use_nnue_ ? nnue_weights_ : nullptr;
+    const char* nnue_state = search_nnue ? "on" : "off";
+
     // Check legal moves at root
     MoveList root_moves;
     movegen::generate_legal(pos, root_moves);
@@ -804,6 +926,7 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
         SearchResult empty{};
         if (!silent) {
             std::cout << "info string vijo_neo version=" << ENGINE_VERSION
+                      << " nnue=" << nnue_state
                       << " rss_mb=" << std::fixed << std::setprecision(1) << get_rss_mb()
                       << " hash_mb=" << tt_.size_mb()
                       << " threads=" << threads_
@@ -860,12 +983,17 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
     main_worker_.seldepth = 0;
     main_worker_.completed_depth = 0;
     main_worker_.is_main = true;
+    main_worker_.active_nnue = search_nnue;
+    if (search_nnue) {
+        main_worker_.nnue_stack->reset(*search_nnue, pos);
+    }
     for (auto& s : main_worker_.stack_buf) {
         s.static_eval = SCORE_NONE;
         s.excluded = MOVE_NONE;
         s.current_move = MOVE_NONE;
         s.moved_piece = -1;
         s.moved_to = SQ_NONE;
+        s.double_extensions = 0;
     }
     StackEntry* root_ss = &main_worker_.stack_buf[4];
 
@@ -878,14 +1006,19 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
             helpers.emplace_back([&, t]() {
                 WorkerState hw;
                 hw.is_main = false;
+                hw.active_nnue = search_nnue;
                 if (!eval_file_.empty()) hw.eval.set_eval_file(eval_file_);
                 Position hpos = pos;
+                if (search_nnue) {
+                    hw.nnue_stack->reset(*search_nnue, hpos);
+                }
                 for (auto& s : hw.stack_buf) {
                     s.static_eval = SCORE_NONE;
                     s.excluded = MOVE_NONE;
                     s.current_move = MOVE_NONE;
                     s.moved_piece = -1;
                     s.moved_to = SQ_NONE;
+                    s.double_extensions = 0;
                 }
                 StackEntry* hss = &hw.stack_buf[4];
                 for (int d = 1 + (t & 1); d <= max_depth; ++d) {
@@ -1019,6 +1152,7 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
 
     if (!silent) {
         std::cout << "info string vijo_neo version=" << ENGINE_VERSION
+                  << " nnue=" << nnue_state
                   << " rss_mb=" << std::fixed << std::setprecision(1) << get_rss_mb()
                   << " hash_mb=" << tt_.size_mb()
                   << " threads=" << threads_

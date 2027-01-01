@@ -12,11 +12,12 @@ namespace vijo {
 
 class UciEngine {
 public:
-    UciEngine();
+    explicit UciEngine(const std::string& argv0 = "");
     ~UciEngine();
 
     void loop();
-    void run_bench(int depth = 10);
+    void run_bench(int depth = 10, const std::string& eval_file = "");
+    bool run_nnue_check(const std::string& eval_file = "", int plies = 10000);
 
 private:
     void stop_search();

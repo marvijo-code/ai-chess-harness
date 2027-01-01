@@ -96,6 +96,8 @@ void Position::clear() {
     fullmove_ = 1;
     hash_ = 0;
     pawn_hash_ = 0;
+    non_pawn_hash_[WHITE] = 0;
+    non_pawn_hash_[BLACK] = 0;
     history_.clear();
 }
 
@@ -109,6 +111,7 @@ void Position::put_piece(Piece p, Square s) {
     by_color_[c] |= b;
     hash_ ^= zobrist::PIECE_KEY[p][s];
     if (pt == PAWN) pawn_hash_ ^= zobrist::PIECE_KEY[p][s];
+    else non_pawn_hash_[c] ^= zobrist::PIECE_KEY[p][s];
 }
 
 void Position::remove_piece(Square s) {
@@ -122,6 +125,7 @@ void Position::remove_piece(Square s) {
     by_color_[c] ^= b;
     hash_ ^= zobrist::PIECE_KEY[p][s];
     if (pt == PAWN) pawn_hash_ ^= zobrist::PIECE_KEY[p][s];
+    else non_pawn_hash_[c] ^= zobrist::PIECE_KEY[p][s];
 }
 
 void Position::move_piece(Square from, Square to) {
@@ -134,9 +138,12 @@ void Position::move_piece(Square from, Square to) {
     by_type_[NO_PIECE_TYPE] ^= from_to;
     by_type_[pt] ^= from_to;
     by_color_[c] ^= from_to;
-    hash_ ^= zobrist::PIECE_KEY[p][from] ^ zobrist::PIECE_KEY[p][to];
+    uint64_t delta_key = zobrist::PIECE_KEY[p][from] ^ zobrist::PIECE_KEY[p][to];
+    hash_ ^= delta_key;
     if (pt == PAWN) {
-        pawn_hash_ ^= zobrist::PIECE_KEY[p][from] ^ zobrist::PIECE_KEY[p][to];
+        pawn_hash_ ^= delta_key;
+    } else {
+        non_pawn_hash_[c] ^= delta_key;
     }
 }
 
@@ -266,7 +273,8 @@ void Position::make_move(Move m) {
         ep_sq_,
         halfmove_,
         hash_,
-        pawn_hash_
+        pawn_hash_,
+        {non_pawn_hash_[WHITE], non_pawn_hash_[BLACK]}
     });
 
     if (ep_sq_ != SQ_NONE) {
@@ -360,6 +368,8 @@ void Position::unmake_move() {
     halfmove_ = u.halfmove;
     hash_ = u.hash;
     pawn_hash_ = u.pawn_hash;
+    non_pawn_hash_[WHITE] = u.non_pawn_hash[WHITE];
+    non_pawn_hash_[BLACK] = u.non_pawn_hash[BLACK];
 }
 
 void Position::make_null_move() {
@@ -370,7 +380,8 @@ void Position::make_null_move() {
         ep_sq_,
         halfmove_,
         hash_,
-        pawn_hash_
+        pawn_hash_,
+        {non_pawn_hash_[WHITE], non_pawn_hash_[BLACK]}
     });
 
     if (ep_sq_ != SQ_NONE) {
@@ -394,6 +405,8 @@ void Position::unmake_null_move() {
     halfmove_ = u.halfmove;
     hash_ = u.hash;
     pawn_hash_ = u.pawn_hash;
+    non_pawn_hash_[WHITE] = u.non_pawn_hash[WHITE];
+    non_pawn_hash_[BLACK] = u.non_pawn_hash[BLACK];
 }
 
 bool Position::is_square_attacked(Square sq, Color by) const {
