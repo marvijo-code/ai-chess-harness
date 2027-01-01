@@ -139,7 +139,7 @@ class Engine:
 
     def __init__(self, path: Path, hang_s: float) -> None:
         self.path, self.hang_s = path, hang_s
-        self.id_name, self.net_line = "", ""
+        self.id_name, self.net_line, self.net_off = "", "", False
         self.proc: subprocess.Popen | None = None
         self.start()
 
@@ -157,6 +157,8 @@ class Engine:
                 self.id_name = line[8:].strip()
             elif line.startswith("info string NET "):
                 self.net_line = line[16:].strip()
+            elif line.startswith("option name UseNNUE ") and line.endswith("default false"):
+                self.net_off = True
         self._send("setoption name Threads value 1")
         self._send(f"setoption name Hash value {HASH_MB}")
         self._send("isready")
@@ -900,7 +902,9 @@ def identify(engine_path: Path, net_file: Path, sf_path: Path) -> dict:
     version = found.group() if found else "unknown"
     binary = engine_path.read_bytes()
     net = clean_text(engine.net_line, 40) or "none reported"
-    if not engine.net_line and net_file.is_file():
+    if engine.net_off:
+        net = "none (hand-written evaluation)"
+    elif not engine.net_line and net_file.is_file():
         weights = net_file.read_bytes()
         if weights and weights in binary:       # proof that this exact net is inside this exact binary
             net = hashlib.sha256(weights).hexdigest()[:12]
