@@ -429,3 +429,7 @@
 - [x] Generate 5 design mockups with Gemini Neon and pick 2 (PRD 237).
 - [x] Ship the decluttered board-first layout with 2 persisted themes in `tools/lichess_learning_export.py` (PRD 237).
 - [x] Validate compile, export, both themes at desktop and phone, and verify live (Validation 137).
+- [x] Switch `tools/run_vijo_neo_climb.py` default clock to `3+0` (`DEFAULT_BASE_MS = 180_000`, `DEFAULT_INC_MS = 0`) with clear parser help and `180+0` PGN header (PRD 238).
+- [x] Shorten `.rcard` round intro/results/KO overlay to 2 seconds (`RCARD_MIN_MS = RCARD_WAIT_MS = RCARD_MAX_MS = 2000`) in `tools/llm_tournament_viewer.py` (PRD 238).
+- [x] Add `canonicalModelName`, wrapped grouped `renderTrophies`, expanded `climbRows` with cached archive ladder fetch, and `#engineLeaderboardCard` ("Engine Leaderboard (vs Stockfish 19)") in `tools/llm_tournament_viewer.py` while preserving all `uci-vijo-op` behavior (PRD 238).
+- [x] Validate `py_compile`, `pytest tests/test_llm_tournament_viewer.py`, rendered `<script>` `node --check`, and zero em/en dashes (Validation 138).

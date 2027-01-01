@@ -862,7 +862,7 @@ class PerModelLadderPageTest(unittest.TestCase):
         )
         c_line, t_line, p_line, sf_line = out.split("|")
         self.assertIn("v SF depth 2 \u00b7 1.5/3 vs SF", c_line)
-        self.assertIn("score 1.5/3 in current 3-game series", c_line)
+        self.assertIn("unbeaten score 1.5/3 carries across tournaments", c_line)
         self.assertIn("v SF depth 1 \u00b7 1/3 vs SF", t_line)
         self.assertIn("v SF depth 1 \u00b7 0/3 vs SF", p_line)
         self.assertEqual(sf_line, "")
@@ -1218,4 +1218,199 @@ class EvalBarAndSingleEngineTest(unittest.TestCase):
                 self.assertNotIn("ai_natural_neon", card.locator('[data-part="comment"]').inner_text())
             finally:
                 browser.close()
+
+
+class LeaderboardAndClockTest(unittest.TestCase):
+    """Focused checks for 3+0 vijo-neo clock, 2s round cards, grouped trophies, expanded climbs, and Engine Leaderboard."""
+
+    def test_vijo_neo_default_clock_is_3_plus_0(self):
+        import run_vijo_neo_climb as neo_climb
+
+        self.assertEqual(neo_climb.DEFAULT_BASE_MS, 180_000)
+        self.assertEqual(neo_climb.DEFAULT_INC_MS, 0)
+        args = neo_climb.build_parser().parse_args([])
+        self.assertEqual(args.base_ms, 180_000)
+        self.assertEqual(args.inc_ms, 0)
+        self.assertEqual(
+            neo_climb._go_cmd_for_clock("white", {"white": 180_000, "black": 180_000}, inc_ms=0, movetime_ms=0),
+            "go wtime 180000 btime 180000 winc 0 binc 0",
+        )
+        pgn = neo_climb._game_to_pgn(
+            {"white": "uci-vijo-neo", "black": "Stockfish 19", "result": "*", "moves": []},
+            "uci-vijo-neo vs Stockfish 19",
+            base_ms=neo_climb.DEFAULT_BASE_MS,
+            inc_ms=neo_climb.DEFAULT_INC_MS,
+            movetime_ms=0,
+        )
+        self.assertIn('[TimeControl "180+0"]', pgn)
+
+    def test_rcard_duration_is_2_seconds(self):
+        page = viewer.PAGE
+        self.assertIn("const RCARD_MIN_MS = 2000, RCARD_WAIT_MS = 2000, RCARD_MAX_MS = 2000;", page)
+        self.assertEqual(page.count('el.style.setProperty("--dur", RCARD_MIN_MS / 1000 + "s");'), 2)
+        self.assertIn("if (age >= RCARD_MAX_MS || (age >= RCARD_MIN_MS && !talking && !coming)) { hideRoundCard(); return; }", page)
+
+    def test_trophies_css_wraps_and_leaderboard_card_present(self):
+        page = viewer.PAGE
+        self.assertIn(".trophies { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }", page)
+        self.assertNotIn(".trophies { display: flex; align-items: center; gap: 6px 18px; min-width: 0; overflow-x: auto; white-space: nowrap;", page)
+        self.assertIn('id="engineLeaderboardCard"', page)
+        self.assertIn("Engine Leaderboard (vs Stockfish 19)", page)
+        self.assertLess(page.index('id="standingsCard"'), page.index('id="engineLeaderboardCard"'))
+        self.assertIn("#engineLeaderboardCard .elb-wrap { overflow-x: auto; max-width: 100%; }", page)
+        self.assertIn("body.stream .side > .card:not(#standingsCard):not(#agentsCard):not(#bracketCard) { display: none; }", page)
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_canonical_names_grouped_trophies_climbs_and_leaderboard(self):
+        page = viewer.PAGE
+        src = page[page.index("// CLIMBS-START"):page.index("// CLIMBS-END")]
+        script = src + r"""
+const canonCases = [
+  ["uci-vijo-neo v0.2.0", "uci-vijo-neo"],
+  ["uci-vijo-neo-tf", "uci-vijo-neo"],
+  ["uci-vijo-op v0.1.1", "uci-vijo-op"],
+  ["uci_carlsen_mind v0.47", "uci_carlsen_mind"],
+  ["uci_natural_theory v0.3", "uci_natural_theory"],
+  ["Queen (pawn-8)", "Queen (pawn-8 4-bit)"],
+  ["Queen (pawn-8 4-bit)", "Queen (pawn-8 4-bit)"],
+  ["ai_natural_neon (Reasoning LLM)", "ai_natural_neon"],
+  ["Stockfish 19", "Stockfish 19"],
+].map(([inp, exp]) => ({ inp, got: canonicalModelName(inp), exp }));
+
+const grouped = groupTrophies([
+  { name: "Stockfish 19", wins: 4, runners_up: 1 },
+  { name: "uci_carlsen_mind v0.47", wins: 3, runners_up: 1 },
+  { name: "uci_carlsen_mind v0.46", wins: 2, runners_up: 2 },
+  { name: "uci-vijo-op v0.1.0", wins: 1, runners_up: 0 },
+  { name: "uci-vijo-op v0.1.1", wins: 1, runners_up: 1 },
+  { name: "uci_natural_theory", wins: 0, runners_up: 2 },
+  { name: "uci-vijo-neo", wins: 2, runners_up: 0 },
+  { name: "Queen (pawn-8 4-bit)", wins: 3, runners_up: 2 },
+  { name: "ZeroWins", wins: 0, runners_up: 0 },
+]);
+
+const tours = {
+  current: "vijo-neo-sf19-d3-a1-x",
+  tournaments: [
+    {
+      id: "vijo-op-d2-a1-x",
+      title: "uci-vijo-op ladder depth 2",
+      finished: true,
+      champion: "uci-vijo-op v0.1.1",
+      players: ["uci-vijo-op v0.1.1", "Stockfish 19"],
+      created_at: "2027-01-01T12:00:00Z",
+    },
+    {
+      id: "carlsen-mind-v0.47-c10-20270101",
+      title: "Carlsen Mind v0.47 vs Natural Theory vs Queen vs SF19",
+      finished: true,
+      champion: "uci_carlsen_mind v0.47",
+      runner_up: "Queen (pawn-8 4-bit)",
+      players: ["uci_carlsen_mind v0.47", "uci_natural_theory", "Queen (pawn-8 4-bit)", "Stockfish 19"],
+      created_at: "2027-01-01T10:00:00Z",
+    },
+    {
+      id: "aichess-neon-d1-a1-20270101",
+      title: "ai_natural_neon vs SF19 depth 1",
+      finished: true,
+      champion: "Stockfish 19",
+      players: ["ai_natural_neon (Reasoning LLM)", "Stockfish 19"],
+      created_at: "2027-01-01T08:00:00Z",
+    },
+  ],
+};
+const live = {
+  id: "vijo-neo-sf19-d3-a1-x",
+  title: "uci-vijo-neo vs Stockfish 19 Depth 3",
+  finished: false,
+  updated_epoch_ms: 950000,
+  players: [{ name: "uci-vijo-neo" }, { name: "Stockfish 19" }],
+};
+const ladderCache = {
+  "carlsen-mind-v0.47-c10-20270101": {
+    id: "carlsen-mind-v0.47-c10-20270101",
+    ladder: {
+      players: {
+        "uci_carlsen_mind v0.47": { depth: 7, score: 2.0 },
+        "uci_natural_theory": { depth: 5, score: 1.5 },
+        "Queen (pawn-8 4-bit)": { depth: 4, score: 1.0 },
+      },
+    },
+  },
+};
+const winsTotals = {
+  players: [
+    { name: "Stockfish 19", wins: 5, runners_up: 1 },
+    { name: "uci_carlsen_mind v0.47", wins: 6, runners_up: 1 },
+    { name: "uci_carlsen_mind v0.46", wins: 4, runners_up: 2 },
+    { name: "Queen (pawn-8 4-bit)", wins: 3, runners_up: 2 },
+    { name: "uci_natural_theory", wins: 0, runners_up: 2 },
+    { name: "uci-vijo-neo", wins: 2, runners_up: 0 },
+    { name: "uci-vijo-op v0.1.0", wins: 1, runners_up: 0 },
+    { name: "uci-vijo-op v0.1.1", wins: 1, runners_up: 0 },
+  ],
+};
+const climbs = climbRows(tours, live, 1000000, ladderCache);
+const board = engineLeaderboardRows(tours, live, winsTotals, ladderCache, 1000000);
+console.log(JSON.stringify({ canonCases, grouped, climbs, board }));
+"""
+        out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60, check=True)
+        res = json.loads(out.stdout)
+
+        for case in res["canonCases"]:
+            self.assertEqual(case["got"], case["exp"], case["inp"])
+
+        by_trophy = {p["name"]: p for p in res["grouped"]}
+        self.assertEqual(by_trophy["uci_carlsen_mind"], {"name": "uci_carlsen_mind", "wins": 5, "runners_up": 3})
+        self.assertEqual(by_trophy["uci-vijo-op"], {"name": "uci-vijo-op", "wins": 2, "runners_up": 1})
+        self.assertEqual(by_trophy["uci_natural_theory"], {"name": "uci_natural_theory", "wins": 0, "runners_up": 2})
+        self.assertNotIn("ZeroWins", by_trophy)
+
+        climb_map = {r["engine"]: r for r in res["climbs"]}
+        self.assertEqual(climb_map["uci-vijo-op"]["status"], "match won, depth 2")
+        self.assertEqual(climb_map["uci-vijo-neo"]["status"], "LIVE, depth 3")
+        self.assertTrue(climb_map["uci-vijo-neo"]["live"])
+        self.assertEqual(climb_map["uci_carlsen_mind"]["status"], "won, depth 7")
+        self.assertEqual(climb_map["uci_natural_theory"]["status"], "finished, depth 5")
+        self.assertEqual(climb_map["Queen (pawn-8 4-bit)"]["status"], "finished, depth 4")
+        self.assertEqual(climb_map["ai_natural_neon"]["status"], "match lost, depth 1")
+
+        board_models = [r["model"] for r in res["board"]]
+        self.assertEqual(
+            board_models,
+            ["uci_carlsen_mind", "uci_natural_theory", "Queen (pawn-8 4-bit)", "uci-vijo-neo", "uci-vijo-op", "ai_natural_neon"],
+        )
+        self.assertNotIn("Stockfish 19", board_models)
+        board_map = {r["model"]: r for r in res["board"]}
+        self.assertEqual(board_map["uci_carlsen_mind"]["depthLabel"], "Depth 7")
+        self.assertEqual(board_map["uci_carlsen_mind"]["wins"], 10)
+        self.assertEqual(board_map["uci_carlsen_mind"]["runners_up"], 3)
+        self.assertEqual(board_map["uci_natural_theory"]["depthLabel"], "Depth 5")
+        self.assertEqual(board_map["uci_natural_theory"]["runners_up"], 2)
+        self.assertEqual(board_map["Queen (pawn-8 4-bit)"]["depthLabel"], "Depth 4")
+        self.assertEqual(board_map["uci-vijo-neo"]["depthLabel"], "Depth 3")
+        self.assertEqual(board_map["uci-vijo-neo"]["status"], "LIVE")
+        self.assertEqual(board_map["uci-vijo-op"]["depthLabel"], "Depth 2")
+        self.assertEqual(board_map["uci-vijo-op"]["wins"], 2)
+        self.assertEqual(board_map["ai_natural_neon"]["depthLabel"], "Depth 1")
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_vijo_neo_3m0_renders_cleanly_in_viewer(self):
+        helper = EngineMatchWordingTest()
+        out = helper.render({
+            "id": "vijo-neo-sf19-d3-a1-x",
+            "title": "uci-vijo-neo vs Stockfish 19 Depth 3",
+            "finished": False,
+            "current_round": 1,
+            "games_total": 3,
+            "players": [
+                {"name": "uci-vijo-neo", "provider": "uci", "model": "uci-vijo-neo (Threads=1)"},
+                {"name": "Stockfish 19", "provider": "uci"},
+            ],
+            "config": {"format": "match", "timeControlMs": 180000, "incrementMs": 0, "rounds": 3},
+        })
+        self.assertIn("<b>3 min</b> per player", out["chips"])
+        self.assertNotIn("No clock", out["chips"])
+        self.assertIn("3 min per player, no increment; the clock runs out = loss on time.", out["rules"])
+
 
