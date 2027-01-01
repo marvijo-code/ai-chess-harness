@@ -423,6 +423,9 @@
 - [x] Add `--api-base` CLI option, non-blocking DB state hydration (`GET /state`), attempt persistence (`POST /attempt`), and polite 6h-cooldown periodic Lichess sync (`#syncLichessBtn`, `POST /sync`) with zero local `/api/*` noise when `--api-base ""` (PRD 235).
 - [x] Fix all 7 PR #156 Senior Review findings (`matchesActiveSlice`, negative-mate MultiPV diagnosis, slower-mate label, promoted-piece capture name, pawn pluralization, unique `data-action="exit-pv"`, and mate-aware `Played:` badge) (PRD 235).
 - [x] Validate `py_compile`, `--api-base` exports, `node --check`, `FILE-INDEX.md --check`, zero em/en dashes, and headless Chrome Playwright checks at `1440x900` and `375x812` (Validation 135).
-- [x] Generate 5 design mockups with Gemini Neon and pick 2 (PRD 236).
-- [x] Ship the decluttered board-first layout with 2 persisted themes in `tools/lichess_learning_export.py` (PRD 236).
-- [ ] Validate compile, export, both themes at desktop and phone, and verify live (Validation 136).
+- [x] Add `engineMatch()` and engine match wording to `tools/llm_tournament_viewer.py` (PRD 236).
+- [x] Add the `Engine climbs` header row (PRD 236).
+- [x] Validate with two focused tests and headless renders on desktop and phone sizes (Validation 136).
+- [x] Generate 5 design mockups with Gemini Neon and pick 2 (PRD 237).
+- [x] Ship the decluttered board-first layout with 2 persisted themes in `tools/lichess_learning_export.py` (PRD 237).
+- [ ] Validate compile, export, both themes at desktop and phone, and verify live (Validation 137).
