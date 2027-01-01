@@ -1,6 +1,6 @@
 [package]
 name = "uci-vijo-op"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Small original UCI chess engine"
 publish = false
