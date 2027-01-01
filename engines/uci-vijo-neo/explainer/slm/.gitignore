@@ -1,0 +1,24 @@
+# Compiled binaries and build artifacts
+cpp/bin/
+cpp/obj/
+*.o
+*.a
+*.so
+*.exe
+
+# Trained weights, vocab binaries, and checkpoints
+*.vslm
+*.vtok
+*.pt
+*.pth
+*.bin
+*.tar
+*.tar.gz
+
+# Generated corpora and logs
+*.jsonl
+artifacts/
+out/
+checkpoints/
+__pycache__/
+*.pyc
