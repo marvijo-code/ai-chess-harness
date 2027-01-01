@@ -428,4 +428,4 @@
 - [x] Validate with two focused tests and headless renders on desktop and phone sizes (Validation 136).
 - [x] Generate 5 design mockups with Gemini Neon and pick 2 (PRD 237).
 - [x] Ship the decluttered board-first layout with 2 persisted themes in `tools/lichess_learning_export.py` (PRD 237).
-- [ ] Validate compile, export, both themes at desktop and phone, and verify live (Validation 137).
+- [x] Validate compile, export, both themes at desktop and phone, and verify live (Validation 137).
