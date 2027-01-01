@@ -49,6 +49,7 @@ const char* BENCH_FENS[] = {
 UciTfEngine::UciTfEngine(const std::string& argv0) : searcher_(stop_flag_) {
     pos_.set_startpos();
     searcher_.auto_load_model(argv0);
+    searcher_.auto_load_explainer_model(argv0);
 }
 
 UciTfEngine::~UciTfEngine() {
@@ -112,6 +113,15 @@ void UciTfEngine::handle_setoption(const std::string& line) {
         try {
             move_overhead_ = std::clamp(std::stoi(value), 0, 5000);
         } catch (...) {}
+    } else if (lname == "explainmoves") {
+        std::string lv = to_lower(value);
+        cfg_.explain_moves = (lv == "true" || lv == "1" || lv == "on" || lv == "yes");
+    } else if (lname == "explainmodelfile") {
+        if (value == "<empty>") value.clear();
+        std::string err;
+        if (!searcher_.load_explainer_model(value, &err)) {
+            std::cout << "info string vslm load failed (" << err << "), using plain_template_v1" << std::endl;
+        }
     }
 }
 
@@ -296,6 +306,8 @@ void UciTfEngine::loop() {
                       << "option name TacticalGuardDepth type spin default 3 min 0 max 6\n"
                       << "option name Hash type spin default 16 min 1 max 64\n"
                       << "option name Move Overhead type spin default 20 min 0 max 5000\n"
+                      << "option name ExplainMoves type check default true\n"
+                      << "option name ExplainModelFile type string default <empty>\n"
                       << "uciok" << std::endl;
         } else if (cmd == "isready") {
             std::cout << "readyok" << std::endl;

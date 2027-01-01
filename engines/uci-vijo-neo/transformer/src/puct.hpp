@@ -3,6 +3,7 @@
 #include "eval.hpp"
 #include "position.hpp"
 #include "search.hpp"
+#include "slm_runtime.hpp"
 #include "transformer.hpp"
 #include "tt.hpp"
 #include "types.hpp"
@@ -23,6 +24,7 @@ struct PuctConfig {
     float fpu_reduction = 0.33f;
     int tactical_guard_depth = 3;
     int threads = 1;
+    bool explain_moves = true;
 };
 
 struct PolicyEntry {
@@ -44,6 +46,9 @@ struct PuctResult {
     uint64_t time_ms = 0;
     std::vector<Move> pv;
     std::vector<PolicyEntry> top_policy;
+    Move runner_up_move = MOVE_NONE;
+    int runner_up_score = SCORE_NONE;
+    float chosen_policy_prob = -1.0f;
     bool tactical_override = false;
     std::string model_label = "fallback_hce";
 };
@@ -58,6 +63,11 @@ public:
     bool auto_load_model(const std::string& argv0 = "");
     std::shared_ptr<const TransformerWeights> weights() const { return weights_; }
     const std::string& model_path() const { return model_path_; }
+
+    bool load_explainer_model(const std::string& path, std::string* error_out = nullptr);
+    bool auto_load_explainer_model(const std::string& argv0 = "");
+    bool explainer_loaded() const { return slm_runtime_ != nullptr; }
+    const std::string& explainer_model_path() const { return explainer_model_path_; }
 
     PuctResult search(
         Position pos,
@@ -98,6 +108,7 @@ private:
     bool opponent_has_mate_in_1(Position& pos) const;
     int quick_tactical_eval_cp(Position& pos, int depth, uint64_t nodes);
     std::vector<Move> extract_pv(int32_t root_idx, int max_len = 8) const;
+    void emit_move_explanation(const Position& pos, const PuctResult& res);
 
     std::atomic<bool>& stop_flag_;
     std::atomic<bool> guard_stop_{false};
@@ -107,6 +118,8 @@ private:
     EvalScratch scratch_;
     std::shared_ptr<const TransformerWeights> weights_;
     std::string model_path_;
+    std::unique_ptr<vijo_slm::SlmRuntime> slm_runtime_;
+    std::string explainer_model_path_;
 
     std::vector<Node> nodes_;
     std::vector<Edge> edges_;

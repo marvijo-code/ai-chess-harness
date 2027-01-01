@@ -59,7 +59,7 @@ DEFAULT_INTER_MATCH_WAIT_S = 30.0
 DEFAULT_LIVE_SLOT_GRACE_S = 300.0
 DEFAULT_LIVE_SLOT_POLL_S = 10.0
 
-_KV_RE = re.compile(r"([A-Za-z0-9_]+)=([^\s,;]+)")
+_KV_RE = re.compile(r"([A-Za-z0-9_]+)=([^\s;]+)")
 _LINUX_SF19_FALLBACK = Path("/home/marvijo/sf19/stockfish/stockfish-linux-x86-64-universal")
 
 
@@ -151,7 +151,7 @@ def _build_rung_sequence(start_depth: int, max_fixed_depth: int, include_unlimit
     return rungs
 
 
-def resolve_engine_cmd(explicit: str | None) -> list[str]:
+def resolve_engine_cmd(explicit: str | None, *, prefer_tf: bool = False) -> list[str]:
     if explicit:
         return shlex.split(explicit, posix=(os.name != "nt"))
     eng_dir = ROOT / "engines" / "uci-vijo-neo"
@@ -160,15 +160,61 @@ def resolve_engine_cmd(explicit: str | None) -> list[str]:
             eng_dir / "bin" / "uci-vijo-neo.exe",
             eng_dir / "uci-vijo-neo.cmd",
         ]
+        if prefer_tf:
+            candidates.insert(0, eng_dir / "transformer" / "bin" / "uci-vijo-neo-tf.exe")
     else:
         candidates = [
             eng_dir / "bin" / "uci-vijo-neo",
             eng_dir / "uci-vijo-neo.sh",
         ]
+        if prefer_tf:
+            candidates.insert(0, eng_dir / "transformer" / "bin" / "uci-vijo-neo-tf")
     for cand in candidates:
         if cand.is_file():
             return [str(cand)]
     return [str(candidates[0])]
+
+
+def _is_tf_engine_cmd(neo_cmd: list[str], tf_model: str | None) -> bool:
+    if tf_model:
+        return True
+    for tok in neo_cmd:
+        name = Path(tok).name.lower()
+        if "uci-vijo-neo-tf" in name or name.endswith("-tf") or name.endswith("-tf.exe"):
+            return True
+    return False
+
+
+def build_neo_uci_options(neo_cmd: list[str], args: argparse.Namespace) -> dict[str, str]:
+    """Build UCI setoption dictionary for uci-vijo-neo / uci-vijo-neo-tf."""
+    opts: dict[str, str] = {}
+    tf_model = getattr(args, "tf_model", None)
+    tf_max_nodes = getattr(args, "tf_max_nodes", None)
+    explainer_model = getattr(args, "explainer_model", None)
+    explain_moves = getattr(args, "explain_moves", True)
+    is_tf = _is_tf_engine_cmd(neo_cmd, tf_model)
+
+    if is_tf:
+        if tf_model:
+            opts["ModelFile"] = str(Path(tf_model).expanduser())
+        if tf_max_nodes is not None:
+            opts["MaxNodes"] = str(int(tf_max_nodes))
+        opts["ExplainMoves"] = "true" if explain_moves else "false"
+    elif not explain_moves:
+        opts["ExplainMoves"] = "false"
+
+    if explainer_model:
+        exp_path = Path(explainer_model).expanduser()
+        if exp_path.is_file():
+            opts["ExplainModelFile"] = str(exp_path)
+            if not is_tf and explain_moves:
+                opts["ExplainMoves"] = "true"
+        else:
+            print(
+                f"[neo] --explainer-model file not found ({exp_path}); skipping ExplainModelFile",
+                flush=True,
+            )
+    return opts
 
 
 def resolve_sf_path(explicit: str | None) -> str:
@@ -759,6 +805,7 @@ class UciClient:
         neo_meta: dict[str, Any] = {}
         comment_text = ""
         thinking_text = ""
+        explain_facts: dict[str, Any] | None = None
         notes: list[str] = []
 
         for ln in lines:
@@ -772,6 +819,14 @@ class UciClient:
                     pass
             elif ln.startswith("info string COMMENT "):
                 comment_text = _clean_no_dashes(ln[len("info string COMMENT "):].strip())
+            elif ln.startswith("info string EXPLAIN_FACTS "):
+                raw_json = ln[len("info string EXPLAIN_FACTS "):].strip()
+                try:
+                    parsed_facts = json.loads(raw_json)
+                    if isinstance(parsed_facts, dict):
+                        explain_facts = parsed_facts
+                except Exception:
+                    pass
             elif ln.startswith("info string vijo_neo "):
                 neo_meta.update(_parse_vijo_neo_info_string(ln))
                 notes.append(_clean_no_dashes(ln[len("info string "):].strip()))
@@ -798,10 +853,16 @@ class UciClient:
                 parsed_info["cp"] = neo_meta["score_cp"]
                 eval_cp = neo_meta["score_cp"]
 
+        if not comment_text and isinstance(explain_facts, dict):
+            plain_tpl = str(explain_facts.get("plain_template") or "").strip()
+            if plain_tpl:
+                comment_text = _clean_no_dashes(plain_tpl)
         if comment_text:
             parsed_info["comment"] = comment_text
         if thinking_text:
             parsed_info["thinking_text"] = thinking_text
+        if explain_facts is not None:
+            parsed_info["explain_facts"] = explain_facts
         if notes:
             parsed_info["notes"] = notes[-3:]
 
@@ -924,6 +985,7 @@ def _format_move_telemetry(
     threads: int,
     hash_mb: int,
     depth_label: str = "",
+    include_explanation: bool = True,
 ) -> str:
     depth_val = info.get("depth", "?")
     nodes_val = info.get("nodes", 0)
@@ -943,12 +1005,78 @@ def _format_move_telemetry(
         f"PV: {pv_san}",
         f"Decision: {san} ({best_uci})",
     ]
-    if info.get("comment"):
-        lines.append(f"Note: {info['comment']}")
-    if info.get("thinking_text"):
-        lines.append("")
-        lines.append(str(info["thinking_text"]))
+    meta_parts: list[str] = []
+    if neo_meta.get("mode"):
+        meta_parts.append(f"mode={neo_meta['mode']}")
+    if neo_meta.get("model"):
+        meta_parts.append(f"model={neo_meta['model']}")
+    if neo_meta.get("wdl"):
+        meta_parts.append(f"wdl={neo_meta['wdl']}")
+    if neo_meta.get("top_policy"):
+        meta_parts.append(f"top_policy={neo_meta['top_policy']}")
+    if meta_parts:
+        lines.append("Telemetry: " + " | ".join(meta_parts))
+    if include_explanation:
+        if info.get("comment"):
+            lines.append(f"Note: {info['comment']}")
+        if info.get("thinking_text"):
+            lines.append("")
+            lines.append(str(info["thinking_text"]))
     return _clean_no_dashes("\n".join(lines))
+
+
+def _format_move_comment_and_thinking(
+    engine_label: str,
+    info: dict[str, Any],
+    board: chess.Board,
+    san: str,
+    best_uci: str,
+    elapsed_ms: int,
+    *,
+    threads: int,
+    hash_mb: int,
+    depth_label: str = "",
+) -> tuple[str, str]:
+    """Return (move_comment, thinking_panel_text) for viewer comment box, PGN, and thinking panel."""
+    base_telemetry = _format_move_telemetry(
+        engine_label=engine_label,
+        info=info,
+        board=board,
+        san=san,
+        best_uci=best_uci,
+        elapsed_ms=elapsed_ms,
+        threads=threads,
+        hash_mb=hash_mb,
+        depth_label=depth_label,
+        include_explanation=False,
+    )
+    engine_comment = _clean_no_dashes(str(info.get("comment") or "").strip())
+    engine_thinking = _clean_no_dashes(str(info.get("thinking_text") or "").strip())
+
+    if engine_comment:
+        move_comment = engine_comment
+    else:
+        move_comment = _format_move_telemetry(
+            engine_label=engine_label,
+            info=info,
+            board=board,
+            san=san,
+            best_uci=best_uci,
+            elapsed_ms=elapsed_ms,
+            threads=threads,
+            hash_mb=hash_mb,
+            depth_label=depth_label,
+            include_explanation=True,
+        )
+
+    if engine_thinking:
+        thinking_panel_text = _clean_no_dashes(f"{engine_thinking}\n\n{base_telemetry}")
+    elif engine_comment:
+        thinking_panel_text = _clean_no_dashes(f"{engine_comment}\n\n{base_telemetry}")
+    else:
+        thinking_panel_text = base_telemetry
+
+    return move_comment, thinking_panel_text
 
 
 def evaluate_rung_gate(
@@ -1063,14 +1191,17 @@ def _game_to_pgn(
     node = pgn_game
     for m in game_dict.get("moves") or []:
         move = chess.Move.from_uci(m["uci"])
-        node = node.add_variation(move)
         parts: list[str] = []
         if m.get("clock_ms") is not None:
             parts.append(f"[%clk {_format_pgn_clock(int(m['clock_ms']))}]")
         if m.get("comment"):
-            parts.append(_clean_no_dashes(str(m["comment"]).replace("\n", " | ")))
-        if parts:
-            node.comment = " ".join(parts)
+            pgn_comment = (
+                _clean_no_dashes(str(m["comment"]).replace("\n", " | "))
+                .replace("{", "(")
+                .replace("}", ")")
+            )
+            parts.append(pgn_comment)
+        node = node.add_variation(move, comment=" ".join(parts) if parts else "")
     exporter = chess.pgn.StringExporter(headers=True, variations=False, comments=True)
     return pgn_game.accept(exporter)
 
@@ -1228,6 +1359,18 @@ def run_rung(
         SF_NAME: {"forfeits": 0, "flags": 0, "invalid_attempts": 0},
     }
 
+    neo_options = build_neo_uci_options(neo_cmd, args)
+    neo_model_parts = [f"Threads={args.neo_threads}", f"Hash={args.neo_hash}"]
+    if _is_tf_engine_cmd(neo_cmd, getattr(args, "tf_model", None)):
+        neo_model_parts.append("TF")
+        if neo_options.get("MaxNodes"):
+            neo_model_parts.append(f"MaxNodes={neo_options['MaxNodes']}")
+        if neo_options.get("ModelFile"):
+            neo_model_parts.append(f"Model={Path(neo_options['ModelFile']).name}")
+    if neo_options.get("ExplainModelFile"):
+        neo_model_parts.append(f"Explainer={Path(neo_options['ExplainModelFile']).name}")
+    neo_model_desc = f"{NEO_NAME} ({', '.join(neo_model_parts)})"
+
     state: dict[str, Any] = {
         "id": slug,
         "number": match_number,
@@ -1237,7 +1380,7 @@ def run_rung(
             {
                 "name": NEO_NAME,
                 "provider": "uci",
-                "model": f"{NEO_NAME} (Threads={args.neo_threads}, Hash={args.neo_hash})",
+                "model": neo_model_desc,
             },
             {
                 "name": SF_NAME,
@@ -1308,6 +1451,7 @@ def run_rung(
             is_sf=False,
             threads=args.neo_threads,
             hash_mb=args.neo_hash,
+            options=neo_options,
         )
         sf = UciClient(
             [sf_path],
@@ -1543,7 +1687,7 @@ def run_rung(
                 game_dict["thinking"] = None
 
                 san = board.san(move)
-                comment = _format_move_telemetry(
+                comment, thinking_panel_text = _format_move_comment_and_thinking(
                     engine_label=mover_name,
                     info=info,
                     board=board,
@@ -1586,8 +1730,12 @@ def run_rung(
                             eval_sf, sf_path, sf_threads=1, sf_hash=16
                         )
 
+                _atomic_write_text(
+                    live_dir / f"{slug}-{gid}-ply{ply}.thinking.txt",
+                    thinking_panel_text + "\n",
+                )
                 if relay is not None:
-                    relay.push_thinking(slug, gid, ply, comment)
+                    relay.push_thinking(slug, gid, ply, thinking_panel_text)
 
                 move_entry: dict[str, Any] = {
                     "ply": ply,
@@ -1600,6 +1748,8 @@ def run_rung(
                     "comment": comment,
                     "eval_pov": "white",
                 }
+                if isinstance(info.get("explain_facts"), dict):
+                    move_entry["explain_facts"] = info["explain_facts"]
                 if white_cp is not None:
                     move_entry["eval_cp"] = white_cp
                 if white_mate is not None and white_mate != 0:
@@ -1888,7 +2038,7 @@ def run_climb(args: argparse.Namespace) -> int:
                 prev_sigterm = None
 
     try:
-        neo_cmd = resolve_engine_cmd(args.engine_cmd)
+        neo_cmd = resolve_engine_cmd(args.engine_cmd, prefer_tf=bool(getattr(args, "tf_model", None)))
         sf_path = resolve_sf_path(args.sf_path)
         relay: RelayStreamer | None = None
         if not args.no_relay and (args.relay_ingest or "").strip():
@@ -2066,6 +2216,28 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-plies", type=int, default=DEFAULT_MAX_PLIES)
     parser.add_argument("--neo-threads", type=int, default=DEFAULT_NEO_THREADS)
     parser.add_argument("--neo-hash", type=int, default=DEFAULT_NEO_HASH)
+    parser.add_argument(
+        "--tf-model",
+        default=None,
+        help="Optional Transformer .vtf model path for uci-vijo-neo-tf (ModelFile UCI option).",
+    )
+    parser.add_argument(
+        "--tf-max-nodes",
+        type=int,
+        default=None,
+        help="Optional MaxNodes UCI option for uci-vijo-neo-tf.",
+    )
+    parser.add_argument(
+        "--explainer-model",
+        default=None,
+        help="Optional Explainer .vslm model path (ExplainModelFile UCI option).",
+    )
+    parser.add_argument(
+        "--explain-moves",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable non-LLM move explanations via ExplainMoves UCI option (default True).",
+    )
     parser.add_argument("--sf-threads", type=int, default=DEFAULT_SF_THREADS)
     parser.add_argument("--sf-hash", type=int, default=DEFAULT_SF_HASH)
     parser.add_argument(
@@ -2117,6 +2289,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--neo-threads and --sf-threads must be >= 1")
     if args.neo_hash < 1 or args.sf_hash < 1:
         parser.error("--neo-hash and --sf-hash must be >= 1")
+    if args.tf_max_nodes is not None and args.tf_max_nodes < 1:
+        parser.error("--tf-max-nodes must be >= 1")
     if args.max_plies < 1:
         parser.error("--max-plies must be >= 1")
     if args.inter_match_wait_seconds < 0 or args.live_slot_grace_seconds < 0:
