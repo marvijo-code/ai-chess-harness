@@ -211,13 +211,15 @@ pub fn quantise(p: &[f32]) -> Vec<i16> {
         .collect()
 }
 
-/// Plain rounding of the output weights shifts every score by several points, because the
-/// small errors add up in the same direction. This picks, per bucket, the up or down
-/// rounding of each weight (and the bias) that changes the scores of `recs` least.
+/// Plain rounding shifts scores by several points, because many small errors add up. Here the
+/// input weights are rounded plainly. Then, per bucket, each output weight (and the bias) is
+/// rounded up or down so that the integer net stays closest to the float net on `recs`.
 pub fn quantise_fitted(p: &Floats, recs: &[Rec]) -> Vec<i16> {
     const N: usize = 2 * HIDDEN + 1;
     let mut net = quantise(p);
+    // Least squares: gram = sum of x * x', goal = sum of x * float output.
     let mut gram = vec![vec![0f64; N * N]; BUCKETS];
+    let mut goal = vec![[0f64; N]; BUCKETS];
     let (mut own, mut opp) = ([0u16; 32], [0u16; 32]);
     for r in recs {
         let n = r.features(&mut own, &mut opp);
@@ -229,6 +231,10 @@ pub fn quantise_fitted(p: &Floats, recs: &[Rec]) -> Vec<i16> {
                 x[side * HIDDEN + h] = a * a;
             }
         }
+        let want = forward(p, r) as f64;
+        for (a, v) in goal[(n - 2) / 4].iter_mut().zip(&x) {
+            *a += v * want;
+        }
         let g = &mut gram[(n - 2) / 4];
         for i in (0..N).filter(|&i| x[i] != 0.0) {
             for (a, b) in g[i * N..(i + 1) * N].iter_mut().zip(&x) {
@@ -239,12 +245,13 @@ pub fn quantise_fitted(p: &Floats, recs: &[Rec]) -> Vec<i16> {
     let limit = (CLIP * QB as f32).ceil() as i16;
     for (b, g) in gram.iter().enumerate() {
         let at = OUT + b * 2 * HIDDEN;
-        // err = quantised - float, pull = gram * err. Each pass lowers err' * gram * err.
-        let mut err: Vec<f64> =
-            (0..N - 1).map(|i| net[at + i] as f64 / QB as f64 - p[at + i] as f64).collect();
-        err.push(net[OUT_BIAS + b] as f64 / (QA * QB) as f64 - p[OUT_BIAS + b] as f64);
-        let mut pull: Vec<f64> =
-            (0..N).map(|i| (0..N).map(|j| g[i * N + j] * err[j]).sum()).collect();
+        // pull = half the slope of the squared error for each weight.
+        let now = |j: usize| {
+            if j + 1 == N { net[OUT_BIAS + b] as f64 / (QA * QB) as f64 } else { net[at + j] as f64 / QB as f64 }
+        };
+        let mut pull: Vec<f64> = (0..N)
+            .map(|i| (0..N).map(|j| g[i * N + j] * now(j)).sum::<f64>() - goal[b][i])
+            .collect();
         for _pass in 0..50 {
             let mut changed = false;
             for i in 0..N {

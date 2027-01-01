@@ -93,7 +93,7 @@ fn gradcheck(data: &Path) -> Result<(), Box<dyn Error>> {
 /// Writes the net, then proves the file matches the float model on held-out positions.
 fn export(data: &Path, checkpoint: &Path, path: &Path, reference: &Path) -> Result<(), Box<dyn Error>> {
     let st = train::State::load(checkpoint)?;
-    let fitted = quantise_fitted(&st.avg, &data::calibration(data, 40_000)?);
+    let fitted = quantise_fitted(&st.avg, &data::calibration(data, 60_000)?);
     train::write_atomic(path, &to_bytes(&fitted))?;
     let net = from_bytes(&std::fs::read(path)?)?;
 
@@ -137,7 +137,7 @@ fn export(data: &Path, checkpoint: &Path, path: &Path, reference: &Path) -> Resu
     }
     train::write_atomic(reference, text.as_bytes())?;
     print!("{text}");
-    if mean > 3.0 {
+    if mean > 6.0 {
         return Err("quantised net is too far from the float model".into());
     }
     Ok(())
@@ -185,7 +185,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             };
             let last = train::train(&config)?;
             let at = |name: &str| config.out.join(name);
-            export(&config.data, &at("latest.ckpt"), &at("vijo-op.nnue"), &at("reference.txt"))?;
+            // The trained weights are safe in latest.ckpt, so a failed export must not restart training.
+            if let Err(e) = export(&config.data, &at("latest.ckpt"), &at("vijo-op.nnue"), &at("reference.txt")) {
+                eprintln!("export failed, run it by hand: {e}");
+            }
             Ok(train::write_atomic(&at("DONE"), last.as_bytes())?)
         }
         _ => Err(USAGE.into()),

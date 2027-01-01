@@ -35,7 +35,7 @@ is thrown away, so a game that crosses the border cannot leak into training.
 - Weights are clipped to 1.98, so every value fits a 16-bit integer.
 - The exported net is a running average of the weights.
 - Plain rounding of the output weights moved scores by 6.75 points on average in the first test.
-  The export step now picks the up or down rounding that changes the scores of 40,000 training
+  The export step now picks the up or down rounding that changes the scores of 60,000 training
   positions least. That brought it to 2.79 on the same checkpoint.
 
 ## Results

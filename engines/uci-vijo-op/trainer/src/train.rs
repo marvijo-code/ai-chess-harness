@@ -284,7 +284,7 @@ pub fn train(c: &Config) -> io::Result<String> {
     let (mut alone_since, mut checked): (Option<Instant>, Option<Instant>) = (None, None);
     let (mut saved, mut shown) = (Instant::now(), Instant::now());
     let (mut shown_at, mut sum, mut count) = (st.positions, 0f64, 0u64);
-    let mut val_now = st.val_start;
+    let mut val_now = mean_loss(&st.avg, &val, c.threads);
     loop {
         let finished = st.positions >= c.positions || now() >= deadline;
         if finished || shown.elapsed() >= Duration::from_secs(10) {
