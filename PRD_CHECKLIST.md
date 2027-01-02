@@ -424,3 +424,4 @@
 - [x] Fix all 7 PR #156 Senior Review findings (`matchesActiveSlice`, negative-mate MultiPV diagnosis, slower-mate label, promoted-piece capture name, pawn pluralization, unique `data-action="exit-pv"`, and mate-aware `Played:` badge) (PRD 235).
 - [x] Validate `py_compile`, `--api-base` exports, `node --check`, `FILE-INDEX.md --check`, zero em/en dashes, and headless Chrome Playwright checks at `1440x900` and `375x812` (Validation 135).
 - [x] Add the `uci-vijo-op` engine core in `engines/uci-vijo-op/` with perft, bench, selftest, and self-play proof (PRD 236, Validation 136).
+- [ ] Build the `uci-vijo-op` reason engine prototype and answer gates G1, G2, and G3 (PRD 250, Validation 137).
