@@ -439,6 +439,7 @@ body.stream .card.focused .lb-side, body.stream .card.focused .lb-under { displa
 #engineLeaderboardCard th { color: var(--muted); font-weight: 600; font-size: 11.5px; white-space: nowrap; }
 #engineLeaderboardCard td.num, #engineLeaderboardCard th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #engineLeaderboardCard td.elb-depth { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 12px; }
+#engineLeaderboardCard td.elb-pts { font-weight: 600; font-size: 12px; }
 #engineLeaderboardCard td.elb-model { font-weight: 600; min-width: 0; }
 #engineLeaderboardCard td.elb-model .elb-name { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 #engineLeaderboardCard td.elb-model .plogo { margin: 0; flex: none; }
@@ -4630,13 +4631,72 @@ function climbRows(list, live, nowMs, ladderCache) {
 }
 // A showing match (run_engine_turns.py): it never counts for the climb.
 function isShowMatch(t) { return /-turn-/.test(String((t && t.id) || "")); }
+function extractClimbPoints(model, spec, fullMatch) {
+  const isNum = d => typeof d === "number" && Number.isFinite(d);
+  const lad = fullMatch && fullMatch.ladder;
+  const need = lad && isNum(lad.wins_to_step) && lad.wins_to_step > 0 ? lad.wins_to_step : null;
+  const name = lad && lad.players ? Object.keys(lad.players).find(k => canonicalModelName(k) === model) : null;
+  const info = name ? lad.players[name] : null;
+  let score = info && isNum(info.score) ? info.score : null;
+  let games = info && isNum(info.games) && info.games > 0 ? info.games : null;
+  const gList = fullMatch && fullMatch.games && typeof fullMatch.games === "object"
+    ? (Array.isArray(fullMatch.games) ? fullMatch.games : Object.values(fullMatch.games))
+    : [];
+  let sfScore = 0;
+  let sfGames = 0;
+  for (const g of gList) {
+    if (!g || typeof g !== "object") continue;
+    const res = g.result;
+    if (res !== "1-0" && res !== "0-1" && res !== "1/2-1/2") continue;
+    const w = canonicalModelName(g.white);
+    const b = canonicalModelName(g.black);
+    if (w === model && isStockfishModel(b)) {
+      sfGames++;
+      sfScore += res === "1-0" ? 1 : (res === "1/2-1/2" ? 0.5 : 0);
+    } else if (b === model && isStockfishModel(w)) {
+      sfGames++;
+      sfScore += res === "0-1" ? 1 : (res === "1/2-1/2" ? 0.5 : 0);
+    }
+  }
+  if (sfGames > 0) {
+    if (score === null || (info && info.games === 0 && fullMatch.finished)) {
+      score = sfScore;
+      games = sfGames;
+    } else if (games === null) {
+      games = sfGames;
+    }
+  }
+  if (spec && spec.dedicated && (score === null || games === null) && Array.isArray(fullMatch && fullMatch.standings)) {
+    const s = fullMatch.standings.find(x => canonicalModelName(x && x.name) === model);
+    if (s && isNum(s.points) && isNum(s.played) && s.played > 0) {
+      if (score === null) score = s.points;
+      if (games === null) games = s.played;
+    }
+  }
+  if (score === 0 && games === null && info && info.games === 0) score = null;
+  let pct = null;
+  if (score !== null && games !== null && games > 0) {
+    pct = Math.max(0, Math.min(1, score / games));
+  } else if (score !== null && need !== null && need > 0) {
+    pct = Math.max(0, Math.min(1, score / need));
+  }
+  return { score, games, need, pct };
+}
+function formatPointsLabel(p) {
+  if (!p || typeof p.score !== "number") return "-";
+  if (typeof p.games === "number" && p.games > 0) {
+    return `${p.score}/${p.games} (${Math.round((p.pct || 0) * 100)}%)`;
+  }
+  if (typeof p.need === "number" && p.need > 0) return `${p.score}/${p.need}`;
+  return `${p.score}`;
+}
 // How far an engine is on its way to the next depth. climbMatch = its newest match that counts, latest = its newest match of any kind.
-// { next: depth to beat or null, climbing, attempt, score, need, result: "won" | "lost" | "stopped" | "playing" | "", at }
-function climbProgress(model, spec, climbMatch, latest, beaten, active, nowMs) {
+// { next: depth to beat or null, climbing, attempt, score, games, need, pct, result: "won" | "lost" | "stopped" | "playing" | "", at }
+function climbProgress(model, spec, climbMatch, latest, beaten, active, nowMs, ladderCache) {
   const isNum = d => typeof d === "number";
   const next = depthRankValue(active) > depthRankValue(beaten) ? active
     : isNum(beaten) && beaten > 0 && beaten < 18 ? beaten + 1 : null;      // after depth 18 comes full strength
-  const out = { next, climbing: false, attempt: null, score: null, need: null, result: "",
+  const out = { next, climbing: false, attempt: null, score: null, games: null, need: null, pct: null, result: "",
     at: Number(climbMatch && climbMatch.updated_epoch_ms) || 0, show: isShowMatch(latest) };
   if (!climbMatch || !spec) return out;
   out.climbing = nowMs - out.at < 3600000;
@@ -4645,12 +4705,12 @@ function climbProgress(model, spec, climbMatch, latest, beaten, active, nowMs) {
   const champ = canonicalModelName(climbMatch.champion || climbMatch.winner || "");
   out.result = climbMatch.finished === false ? "playing" : climbMatch.abandoned ? "stopped"
     : champ === model ? "won" : champ ? "lost" : "";
-  const lad = climbMatch.ladder;
-  if (out.result === "playing" && lad && lad.players) {
-    const name = Object.keys(lad.players).find(k => canonicalModelName(k) === model);
-    const info = name ? lad.players[name] : null;
-    if (info && isNum(info.score) && isNum(lad.wins_to_step)) { out.score = info.score; out.need = lad.wins_to_step; }
-  }
+  const fullMatch = (climbMatch && ladderCache && ladderCache[climbMatch.id]) || climbMatch;
+  const pts = extractClimbPoints(model, spec, fullMatch);
+  out.score = pts.score;
+  out.games = pts.games;
+  out.need = pts.need;
+  out.pct = pts.pct;
   return out;
 }
 function isStockfishModel(name) { return /^stockfish\b/i.test(String(name || "").trim()); }
@@ -4762,6 +4822,7 @@ function engineLeaderboardRows(list, live, winsTotals, ladderCache, nowMs) {
       : "-";
     const depthLabel = formatDepthLabel(beatenDepth, bestActive);
     const depthTitle = formatDepthTitle(beatenDepth, bestActive);
+    const progress = climbProgress(model, spec, climbMatch, latest, beatenDepth, bestActive, nowMs, ladderCache);
     out.push({
       model,
       depth: bestActive || null,
@@ -4769,7 +4830,8 @@ function engineLeaderboardRows(list, live, winsTotals, ladderCache, nowMs) {
       beatenDepth,
       depthLabel,
       depthTitle,
-      progress: climbProgress(model, spec, climbMatch, latest, beatenDepth, bestActive, nowMs),
+      progress,
+      pointsLabel: formatPointsLabel(progress),
       wins,
       runners_up,
       status,
@@ -4780,8 +4842,12 @@ function engineLeaderboardRows(list, live, winsTotals, ladderCache, nowMs) {
       title: (climb && climb.title) || (latest && (latest.title || latest.id)) || model,
     });
   }
+  const pctRank = r => (r.progress && typeof r.progress.pct === "number" ? r.progress.pct : -1);
+  const scoreRank = r => (r.progress && typeof r.progress.score === "number" ? r.progress.score : -1);
   out.sort((a, b) =>
-    (depthRankValue(b.beatenDepth) - depthRankValue(a.beatenDepth))
+    (pctRank(b) - pctRank(a))
+    || (scoreRank(b) - scoreRank(a))
+    || (depthRankValue(b.beatenDepth) - depthRankValue(a.beatenDepth))
     || (depthRankValue(b.activeDepth) - depthRankValue(a.activeDepth))
     || (b.wins - a.wins)
     || (b.runners_up - a.runners_up)
@@ -4798,12 +4864,14 @@ function ladderArchiveIdsToFetch(list, live, ladderCache) {
   const seen = new Set();
   for (const spec of CLIMB_ENGINES) {
     const isCur = !!(curObj && tourHasSpec(curObj, spec, ladderCache));
-    const t = isCur ? curObj
-      : rows.filter(x => tourHasSpec(x, spec, ladderCache)).sort(tourNewestFirst)[0];
+    const t = (isCur && !isShowMatch(curObj)) ? curObj
+      : (rows.filter(x => tourHasSpec(x, spec, ladderCache) && !isShowMatch(x)).sort(tourNewestFirst)[0]
+         || (isCur ? curObj : rows.filter(x => tourHasSpec(x, spec, ladderCache)).sort(tourNewestFirst)[0]));
     if (!t || !t.id) continue;
     if (ladderCache && Object.prototype.hasOwnProperty.call(ladderCache, t.id)) continue;
-    const isDedicatedMatch = spec.dedicated && spec.prefixes.some(p => String(t.id || "").startsWith(p));
-    if (extractEngineDepth(t, spec.engine, isDedicatedMatch, ladderCache) !== null) continue;
+    if (t.id === cur && live && live.id === cur) continue;
+    const hasInlineGames = !!(t.games && typeof t.games === "object" && (Array.isArray(t.games) ? t.games.length : Object.keys(t.games).length));
+    if (t.ladder || (Array.isArray(t.standings) && t.standings.length) || hasInlineGames) continue;
     if (!seen.has(t.id)) { seen.add(t.id); ids.push(t.id); }
   }
   return ids;
@@ -4832,16 +4900,21 @@ function climbRungText(r) {
 // Line 3: the try that is running or the last one. { live, text }
 function climbNowText(r, nowMs) {
   const p = r.progress, ago = agoLabel(p.at, nowMs);
-  const points = p.score === null ? "" : `${p.score} of ${p.need} points`;
+  const points = p.score === null ? ""
+    : (p.need !== null ? `${p.score} of ${p.need} points`
+      : (p.games > 0 ? `${p.score}/${p.games} pts (${Math.round((p.pct || 0) * 100)}%)` : `${p.score} pts`));
+  const shortPts = p.score === null ? ""
+    : (p.games > 0 ? `${p.score}/${p.games} pts (${Math.round((p.pct || 0) * 100)}%)`
+      : (p.need !== null ? `${p.score}/${p.need} pts` : `${p.score} pts`));
   if (r.live && p.show) return { live: "LIVE", text: "friendly match" };
   const tryName = p.attempt ? `try ${p.attempt}` : "climb match";
   if (r.live) return { live: "LIVE", text: points ? `${tryName}: ${points}` : tryName };
   if (p.climbing) {
     const name = tryName[0].toUpperCase() + tryName.slice(1);
-    return { live: "", text: p.result === "playing" ? `${name}: ${points || "waiting"}, ${ago}` : `${name}${p.result ? " " + p.result : ""} ${ago}` };
+    return { live: "", text: p.result === "playing" ? `${name}: ${points || "waiting"}, ${ago}` : `${name}${p.result ? " " + p.result : ""}${shortPts ? `, ${shortPts}` : ""} ${ago}` };
   }
   if (p.show) return { live: "", text: `Paused, friendly ${agoLabel(r.at, nowMs)}` };
-  return { live: "", text: ago ? `Paused ${ago}` : "Paused" };
+  return { live: "", text: `Paused${shortPts ? `, ${shortPts}` : ""}${ago ? " " + ago : ""}` };
 }
 // One tile per engine: the depth it has beaten, the next one, how the current try goes. Tap = its newest match.
 function renderClimbs() {
@@ -4850,9 +4923,11 @@ function renderClimbs() {
   const nowMs = Date.now() + serverSkewMs;
   const rows = engineLeaderboardRows(tourList, climbLive, data && data.tournament_wins, ladderArchiveCache, nowMs).filter(r => r.id);
   const shown = (data && data.id) || archiveId;
-  setHTML(el, '<span class="climb-head">Engine climbs vs Stockfish 19</span>' + rows.map(r => {
+  setHTML(el, '<span class="climb-head">Engine climbs vs Stockfish 19 (ordered by points)</span>' + rows.map(r => {
     const now = climbNowText(r, nowMs), p = r.progress;
-    const bar = r.live && !p.show && p.need ? `<span class="et-bar"><i style="width:${Math.min(100, Math.round(100 * p.score / p.need))}%"></i></span>` : "";
+    const bar = r.live && !p.show && p.score !== null && (p.need > 0 || p.games > 0)
+      ? `<span class="et-bar"><i style="width:${p.need > 0 ? Math.min(100, Math.round(100 * p.score / p.need)) : Math.min(100, Math.round(100 * (p.pct || 0)))}%"></i></span>`
+      : "";
     const note = p.show ? " A friendly match is for watching and does not count for the climb." : p.need ? ` ${p.need} points win this try.` : "";
     const wins = r.wins ? `<span class="et-wins" aria-label="${r.wins} tournament wins">${CUP}${r.wins}</span>` : "";
     return `<a class="${r.live ? "live" : ""}" href="?id=${encodeURIComponent(r.id)}" data-climb="${esc(r.id)}"${r.current ? " data-climb-current" : ""}${r.id === shown ? ` aria-current="page"` : ""} title="${esc(r.model)}: ${esc(r.depthTitle)}.${esc(note)} Open the newest match: ${esc(r.title)}">`
@@ -4878,9 +4953,9 @@ function renderEngineLeaderboard() {
       ? `<a href="?id=${encodeURIComponent(r.id)}" class="elb-name">${logo(r.model)}<span>${esc(r.model)}</span></a>`
       : `<span class="elb-name">${logo(r.model)}<span>${esc(r.model)}</span></span>`;
     const depthCell = r.depthTitle ? `<td class="elb-depth" title="${esc(r.depthTitle)}">${esc(r.depthLabel)}</td>` : `<td class="elb-depth">${esc(r.depthLabel)}</td>`;
-    return `<tr class="elb-row"${linkAttrs}><td class="num">${r.rank}</td><td class="elb-model">${label}</td>${depthCell}<td class="num"><b>${r.wins}</b></td><td class="num">${r.runners_up}</td><td><span class="elb-st ${cls}">${esc(r.status)}</span></td></tr>`;
+    return `<tr class="elb-row"${linkAttrs}><td class="num">${r.rank}</td><td class="elb-model">${label}</td><td class="num elb-pts">${esc(r.pointsLabel || "-")}</td>${depthCell}<td class="num"><b>${r.wins}</b></td><td class="num">${r.runners_up}</td><td><span class="elb-st ${cls}">${esc(r.status)}</span></td></tr>`;
   }).join("");
-  setHTML(el, `<div class="elb-wrap"><table><thead><tr><th class="num">#</th><th>Model</th><th class="num">SF19 Rung</th><th class="num">Wins</th><th class="num">2nd</th><th>Status</th></tr></thead><tbody>${body}</tbody></table></div>`);
+  setHTML(el, `<div class="elb-wrap"><table><thead><tr><th class="num">#</th><th>Model</th><th class="num">Pts</th><th class="num">SF19 Rung</th><th class="num">Wins</th><th class="num">2nd</th><th>Status</th></tr></thead><tbody>${body}</tbody></table></div>`);
 }
 // While an earlier match is on the page, the state of the current one is not loaded. Fetch it only when it is an engine climb.
 async function pollClimbLive() {
