@@ -3,7 +3,10 @@
 mod attacks;
 mod bench;
 mod board;
-mod classic;
+#[cfg(feature = "lab")]
+mod lab;
+mod judge;
+mod weights;
 mod eval;
 mod history;
 mod magics;
@@ -47,6 +50,13 @@ fn main() -> ExitCode {
         Some("perft") => {
             if let Err(e) = perft_command(&args[1..]) {
                 eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+        }
+        #[cfg(feature = "lab")]
+        Some("lab") => {
+            if !lab::run(&args[1..]) {
+                eprintln!("usage: lab gen | fit | match, see lab.rs");
                 return ExitCode::FAILURE;
             }
         }

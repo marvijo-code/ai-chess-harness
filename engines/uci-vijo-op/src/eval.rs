@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::board::Board;
-use crate::classic;
+use crate::judge;
 use crate::nnue::{Accumulator, Network};
 use crate::types::*;
 
@@ -46,7 +46,7 @@ impl Evaluator {
     pub fn evaluate(&mut self, b: &Board) -> i32 {
         let raw = match &self.net {
             Some(net) => self.acc.evaluate(net, b),
-            None => classic::evaluate(b),
+            None => judge::evaluate(b),
         };
         raw.clamp(-MATE_BOUND + 1, MATE_BOUND - 1)
     }

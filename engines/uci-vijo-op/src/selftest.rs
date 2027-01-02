@@ -109,7 +109,40 @@ fn reference_file(dir: &str) -> Result<Option<usize>, String> {
     Ok(Some(count))
 }
 
+/// The same position with the colours swapped must get the same judgement.
+fn mirrored(b: &Board) -> Result<Board, String> {
+    let fen = b.fen();
+    let p: Vec<&str> = fen.split(' ').collect();
+    let swap = |s: &str| -> String {
+        s.chars().map(|c| if c.is_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect()
+    };
+    let rows: Vec<String> = p[0].split('/').rev().map(swap).collect();
+    let stm = if p[1] == "w" { "b" } else { "w" };
+    Board::from_fen(&format!("{} {stm} {} - {} {}", rows.join("/"), swap(p[2]), p[4], p[5]))
+}
+
+fn fair_judgement(rng: &mut Rng, games: usize) -> Result<u64, String> {
+    let mut checked = 0;
+    for _ in 0..games {
+        let mut b = Board::from_fen(START_FEN)?;
+        for _ in 0..160 {
+            let list = legal_moves(&b);
+            if list.as_slice().is_empty() {
+                break;
+            }
+            b = b.make(list.as_slice()[rng.below(list.as_slice().len())]);
+            let (a, z) = (crate::judge::evaluate(&b), crate::judge::evaluate(&mirrored(&b)?));
+            if a != z {
+                return Err(format!("judgement {a} but mirrored {z} at {}", b.fen()));
+            }
+            checked += 1;
+        }
+    }
+    Ok(checked)
+}
+
 fn checks(net_dir: &str) -> Result<(), String> {
+    println!("judgement equal for both colours on {} positions", fair_judgement(&mut Rng(99), 200)?);
     for (fen, depth, want) in COUNTS {
         let got = perft(&Board::from_fen(fen)?, depth);
         if got != want {

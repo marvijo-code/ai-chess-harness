@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::board::{Board, START_FEN};
 use crate::eval::{embedded_net, Evaluator};
+use crate::judge::explain;
 use crate::movegen::{parse_move, perft};
 use crate::nnue::Network;
 use crate::search::{Limits, Outcome, Shared, Worker};
@@ -244,6 +245,13 @@ impl Engine {
                     println!("info depth 0 score {}", if board.in_check() { "mate 0" } else { "cp 0" });
                 }
                 println!("info nodes {} nps {} time {ms}", out.nodes, out.nodes * 1000 / ms);
+                let line = workers[0].main_line();
+                let line = if line.first() == Some(&out.best) { line } else { std::slice::from_ref(&out.best) };
+                if out.best != Move::NONE {
+                    let plies = MATE - out.score.abs();
+                    let mate = is_mate(out.score).then_some(if out.score > 0 { (plies + 1) / 2 } else { -(plies / 2) });
+                    println!("info string COMMENT {}", explain(&board, line, mate));
+                }
                 if out.ponder != Move::NONE {
                     println!("bestmove {} ponder {}", out.best.uci(), out.ponder.uci());
                 } else {

@@ -52,7 +52,13 @@ the same position and N give the same move on every machine.
 - **Search** (`search`, `picker`, `history`, `reductions`, `see`, `tt`): looks deeper step
   by step, tries the most promising moves first, and spends less time on
   unlikely ones.
-- **Evaluation** (`eval`, `classic`, `nnue`): `eval` is the single entry point. It uses
-  the network when there is one, else the hand-written rules in `classic`.
+- **Evaluation** (`eval`, `judge`, `weights`, `nnue`): `eval` is the single entry point. It uses
+  the network when there is one, else the named features in `judge`, with the
+  weights in `weights`.
+- **Weights**: fitted on the engine's own games with `cargo run --release --features lab -- lab`
+  (`gen`, `fit`, `match`, see `lab.rs`). No games, scores or values of other engines go in.
+- **Reasons**: after each search it prints `info string COMMENT ...`: what the expected
+  line wins or gives up, and which features change most. It comes from the
+  evaluation itself, no language model.
 - **Network**: if `net/vijo-op.nnue` exists at build time, it is built into the
   program. The file is exactly 401,936 bytes (format v1, see issue #160).

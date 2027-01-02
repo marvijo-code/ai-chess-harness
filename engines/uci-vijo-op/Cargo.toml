@@ -1,11 +1,15 @@
 [package]
 name = "uci-vijo-op"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "Small original UCI chess engine"
 publish = false
 
 [dependencies]
+
+[features]
+# Self-play, fitting and matches. Never part of the playing build.
+lab = []
 
 [profile.release]
 opt-level = 3

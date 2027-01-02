@@ -117,6 +117,12 @@ impl Worker {
         self.hist.clear();
     }
 
+    /// The expected moves after the last search.
+    pub fn main_line(&self) -> &[Move] {
+        let l = &self.lines[0];
+        &l.moves[..l.len]
+    }
+
     /// Searches `root`. `past` holds the keys of the earlier game positions.
     pub fn think(&mut self, root: &Board, past: &[u64], limits: Limits, start: Instant, info: bool) -> Outcome {
         self.limits = limits;
