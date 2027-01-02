@@ -435,6 +435,7 @@ body.stream .card.focused .lb-side, body.stream .card.focused .lb-under { displa
 #engineLeaderboardCard th, #engineLeaderboardCard td { padding: 5px 5px; border-bottom: 1px solid var(--line); text-align: left; }
 #engineLeaderboardCard th { color: var(--muted); font-weight: 600; font-size: 11.5px; white-space: nowrap; }
 #engineLeaderboardCard td.num, #engineLeaderboardCard th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#engineLeaderboardCard td.elb-depth { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 12px; }
 #engineLeaderboardCard td.elb-model { font-weight: 600; min-width: 0; }
 #engineLeaderboardCard td.elb-model .elb-name { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 #engineLeaderboardCard td.elb-model .plogo { margin: 0; flex: none; }
@@ -4467,6 +4468,27 @@ function parseDepthValue(v) {
   const n = Number(v);
   return Number.isFinite(n) && n > 0 ? n : null;
 }
+function formatDepthLabel(beatenDepth, activeDepth) {
+  const bVal = depthRankValue(beatenDepth);
+  const aVal = depthRankValue(activeDepth);
+  if (bVal === 0 && aVal === 0) return "-";
+  if (bVal > 0 && aVal > bVal) {
+    const bTxt = beatenDepth === "unlimited" ? "Unl" : "D" + beatenDepth;
+    const aTxt = activeDepth === "unlimited" ? "Unl" : "D" + activeDepth;
+    return `Beat ${bTxt} \u00b7 at ${aTxt}`;
+  }
+  if (bVal > 0) return `Beat ${beatenDepth === "unlimited" ? "Unlimited" : "D" + beatenDepth}`;
+  return `Trying ${activeDepth === "unlimited" ? "Unlimited" : "D" + activeDepth}`;
+}
+function formatDepthTitle(beatenDepth, activeDepth) {
+  const bVal = depthRankValue(beatenDepth);
+  const aVal = depthRankValue(activeDepth);
+  const nameOf = d => d === "unlimited" ? "Unlimited" : "Depth " + d;
+  if (bVal === 0 && aVal === 0) return "No Stockfish 19 depth recorded";
+  if (bVal > 0 && aVal > bVal) return `Beat Stockfish 19 ${nameOf(beatenDepth)}; currently at ${nameOf(activeDepth)}`;
+  if (bVal > 0) return `Beat Stockfish 19 ${nameOf(beatenDepth)}`;
+  return `Trying Stockfish 19 ${nameOf(activeDepth)} (no rung beaten yet)`;
+}
 function playerNamesOf(t, cached) {
   const out = [];
   const addList = arr => {
@@ -4505,33 +4527,81 @@ function tourHasSpec(t, spec, ladderCache) {
   if (!spec.dedicated && !names.length && spec.prefixes.some(p => id.startsWith(p))) return true;
   return false;
 }
-function extractEngineDepth(t, engineName, isDedicatedMatch, ladderCache) {
-  let best = null;
+function extractEngineDepthDetails(t, engineName, isDedicatedMatch, ladderCache) {
+  let active = null;
+  let beaten = null;
+  let matchDepth = null;
+  let unadvancedAtActive = false;
   const cached = t && t.id && ladderCache ? ladderCache[t.id] : null;
   const scanLadder = obj => {
-    const lp = obj && obj.ladder && obj.ladder.players;
+    const lad = obj && obj.ladder;
+    if (!lad || typeof lad !== "object") return;
+    const sd = parseDepthValue(lad.start_depth);
+    const lp = lad.players;
     if (lp && typeof lp === "object") {
       for (const [k, info] of Object.entries(lp)) {
-        if (canonicalModelName(k) === engineName && info && typeof info === "object") {
-          best = pickHigherDepth(best, parseDepthValue(info.depth));
+        if (canonicalModelName(k) !== engineName || !info || typeof info !== "object") continue;
+        const d = parseDepthValue(info.depth);
+        active = pickHigherDepth(active, d);
+        matchDepth = pickHigherDepth(matchDepth, d);
+        if (Array.isArray(info.steps)) {
+          let stepBeaten = null;
+          for (const s of info.steps) {
+            const stepD = parseDepthValue(s && s.depth);
+            if (stepD !== null) {
+              stepBeaten = pickHigherDepth(stepBeaten, stepD);
+              active = pickHigherDepth(active, stepD);
+            }
+          }
+          beaten = pickHigherDepth(beaten, stepBeaten);
+          if (stepBeaten === null && typeof sd === "number" && typeof d === "number" && sd === d) {
+            unadvancedAtActive = true;
+          }
+        } else if (typeof d === "number" && d > 1) {
+          const baseStart = typeof sd === "number" ? sd : 1;
+          if (d > baseStart) beaten = pickHigherDepth(beaten, d - 1);
+          else if (typeof sd === "number" && sd === d) unadvancedAtActive = true;
+        }
+      }
+    }
+    if (isDedicatedMatch && Array.isArray(lad.steps)) {
+      for (const s of lad.steps) {
+        const stepD = parseDepthValue(s && s.depth);
+        if (stepD !== null) {
+          beaten = pickHigherDepth(beaten, stepD);
+          active = pickHigherDepth(active, stepD);
         }
       }
     }
   };
   if (t) scanLadder(t);
   if (cached) scanLadder(cached);
-  if (best !== null) return best;
   if (isDedicatedMatch && t) {
-    best = pickHigherDepth(best, parseDepthValue(t.depth));
-    if (t.ladder) best = pickHigherDepth(best, parseDepthValue(t.ladder.depth));
-    if (cached && cached.ladder) best = pickHigherDepth(best, parseDepthValue(cached.ladder.depth));
+    const fallbackDepth = (d) => {
+      active = pickHigherDepth(active, d);
+      matchDepth = pickHigherDepth(matchDepth, d);
+    };
+    fallbackDepth(parseDepthValue(t.depth));
+    if (t.ladder) fallbackDepth(parseDepthValue(t.ladder.depth));
+    if (cached && cached.ladder) fallbackDepth(parseDepthValue(cached.ladder.depth));
     const hit = /\bdepth (\d+)/i.exec(t.title || "") || /-d(\d+)(?:-|$)/i.exec(String(t.id || ""));
-    if (hit) best = pickHigherDepth(best, Number(hit[1]));
+    if (hit) fallbackDepth(Number(hit[1]));
     if (/\bunlimited\b/i.test(t.title || "") || /-unlimited(?:-|$)/i.test(String(t.id || ""))) {
-      best = pickHigherDepth(best, "unlimited");
+      fallbackDepth("unlimited");
     }
   }
-  return best;
+  const isAbandoned = !!(t && (t.abandoned || (cached && cached.abandoned)));
+  if (isDedicatedMatch && t && t.finished && !isAbandoned) {
+    const champ = canonicalModelName(t.champion || t.winner || "");
+    if (champ === engineName && matchDepth !== null) {
+      beaten = pickHigherDepth(beaten, matchDepth);
+      unadvancedAtActive = false;
+    }
+  }
+  return { active, beaten, unadvancedAtActive };
+}
+function extractEngineDepth(t, engineName, isDedicatedMatch, ladderCache) {
+  return extractEngineDepthDetails(t, engineName, isDedicatedMatch, ladderCache).active;
 }
 // The newest match of every climbing engine. list = /api/tournaments (it names the current match only by id);
 // live = the state of the current match, or null while it is not known. nowMs = the server's clock.
@@ -4625,7 +4695,9 @@ function engineLeaderboardRows(list, live, winsTotals, ladderCache, nowMs) {
   for (const model of models) {
     const spec = specByEngine.get(model) || null;
     const climb = climbByEngine.get(model) || null;
-    let bestDepth = climb ? climb.depth : null;
+    let bestActive = climb ? climb.depth : null;
+    let bestBeaten = null;
+    let unadvancedDepth = null;
     let latest = climb ? byId.get(climb.id) || null : null;
     for (const t of allTours) {
       const cached = ladderCache && ladderCache[t.id];
@@ -4634,12 +4706,30 @@ function engineLeaderboardRows(list, live, winsTotals, ladderCache, nowMs) {
         : playerNamesOf(t, cached).some(n => canonicalModelName(n) === model));
       if (!matches) continue;
       if (!latest || t.id === cur) latest = t;
-      bestDepth = pickHigherDepth(bestDepth, extractEngineDepth(t, model, isDed, ladderCache));
+      const d = extractEngineDepthDetails(t, model, isDed, ladderCache);
+      bestActive = pickHigherDepth(bestActive, d.active);
+      bestBeaten = pickHigherDepth(bestBeaten, d.beaten);
+      if (d.active !== null && d.beaten === null && d.unadvancedAtActive) {
+        unadvancedDepth = pickHigherDepth(unadvancedDepth, d.active);
+      }
     }
     if (ladderCache && typeof ladderCache === "object") {
       for (const state of Object.values(ladderCache)) {
         if (!state || typeof state !== "object") continue;
-        bestDepth = pickHigherDepth(bestDepth, extractEngineDepth(state, model, false, null));
+        const d = extractEngineDepthDetails(state, model, false, null);
+        bestActive = pickHigherDepth(bestActive, d.active);
+        bestBeaten = pickHigherDepth(bestBeaten, d.beaten);
+        if (d.active !== null && d.beaten === null && d.unadvancedAtActive) {
+          unadvancedDepth = pickHigherDepth(unadvancedDepth, d.active);
+        }
+      }
+    }
+    let beatenDepth = bestBeaten;
+    if (beatenDepth === null && bestActive !== null) {
+      if (typeof bestActive === "number" && bestActive > 1) {
+        beatenDepth = depthRankValue(unadvancedDepth) === depthRankValue(bestActive) ? 0 : (bestActive - 1);
+      } else {
+        beatenDepth = 0;
       }
     }
     const tot = groupedTotals.get(model) || { wins: 0, runners_up: 0 };
@@ -4654,11 +4744,15 @@ function engineLeaderboardRows(list, live, winsTotals, ladderCache, nowMs) {
       : latest && latest.finished ? (champ === model ? "won" : "finished")
       : latest && latest.finished === false ? "not finished"
       : "-";
-    const depthLabel = bestDepth === "unlimited" ? "Unlimited" : (bestDepth > 0 ? `Depth ${bestDepth}` : "-");
+    const depthLabel = formatDepthLabel(beatenDepth, bestActive);
+    const depthTitle = formatDepthTitle(beatenDepth, bestActive);
     out.push({
       model,
-      depth: bestDepth || null,
+      depth: bestActive || null,
+      activeDepth: bestActive || null,
+      beatenDepth,
       depthLabel,
+      depthTitle,
       wins,
       runners_up,
       status,
@@ -4669,7 +4763,8 @@ function engineLeaderboardRows(list, live, winsTotals, ladderCache, nowMs) {
     });
   }
   out.sort((a, b) =>
-    (depthRankValue(b.depth) - depthRankValue(a.depth))
+    (depthRankValue(b.beatenDepth) - depthRankValue(a.beatenDepth))
+    || (depthRankValue(b.activeDepth) - depthRankValue(a.activeDepth))
     || (b.wins - a.wins)
     || (b.runners_up - a.runners_up)
     || (Number(b.live) - Number(a.live))
@@ -4723,9 +4818,10 @@ function renderEngineLeaderboard() {
     const label = r.id
       ? `<a href="?id=${encodeURIComponent(r.id)}" class="elb-name">${logo(r.model)}<span>${esc(r.model)}</span></a>`
       : `<span class="elb-name">${logo(r.model)}<span>${esc(r.model)}</span></span>`;
-    return `<tr class="elb-row"${linkAttrs}><td class="num">${r.rank}</td><td class="elb-model">${label}</td><td class="num">${esc(r.depthLabel)}</td><td class="num"><b>${r.wins}</b></td><td class="num">${r.runners_up}</td><td><span class="elb-st ${cls}">${esc(r.status)}</span></td></tr>`;
+    const depthCell = r.depthTitle ? `<td class="elb-depth" title="${esc(r.depthTitle)}">${esc(r.depthLabel)}</td>` : `<td class="elb-depth">${esc(r.depthLabel)}</td>`;
+    return `<tr class="elb-row"${linkAttrs}><td class="num">${r.rank}</td><td class="elb-model">${label}</td>${depthCell}<td class="num"><b>${r.wins}</b></td><td class="num">${r.runners_up}</td><td><span class="elb-st ${cls}">${esc(r.status)}</span></td></tr>`;
   }).join("");
-  setHTML(el, `<div class="elb-wrap"><table><thead><tr><th class="num">#</th><th>Model</th><th class="num">SF19 Depth</th><th class="num">Wins</th><th class="num">2nd</th><th>Status</th></tr></thead><tbody>${body}</tbody></table></div>`);
+  setHTML(el, `<div class="elb-wrap"><table><thead><tr><th class="num">#</th><th>Model</th><th class="num">SF19 Rung</th><th class="num">Wins</th><th class="num">2nd</th><th>Status</th></tr></thead><tbody>${body}</tbody></table></div>`);
 }
 // While an earlier match is on the page, the state of the current one is not loaded. Fetch it only when it is an engine climb.
 async function pollClimbLive() {
