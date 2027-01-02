@@ -130,6 +130,45 @@ void acc_add_inplace_t(int16_t* dst, const int16_t* w) {
 }
 
 template <int H>
+void acc_sub_inplace_t(int16_t* dst, const int16_t* w) {
+#if defined(__AVX2__)
+    for (int i = 0; i < H; i += 64) {
+        __m256i v0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(dst + i + 0));
+        __m256i v1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(dst + i + 16));
+        __m256i v2 = _mm256_load_si256(reinterpret_cast<const __m256i*>(dst + i + 32));
+        __m256i v3 = _mm256_load_si256(reinterpret_cast<const __m256i*>(dst + i + 48));
+        v0 = _mm256_sub_epi16(v0, _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i + 0)));
+        v1 = _mm256_sub_epi16(v1, _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i + 16)));
+        v2 = _mm256_sub_epi16(v2, _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i + 32)));
+        v3 = _mm256_sub_epi16(v3, _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i + 48)));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i + 0), v0);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i + 16), v1);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i + 32), v2);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i + 48), v3);
+    }
+#elif defined(__SSE2__) || defined(_M_X64)
+    for (int i = 0; i < H; i += 32) {
+        __m128i v0 = _mm_load_si128(reinterpret_cast<const __m128i*>(dst + i + 0));
+        __m128i v1 = _mm_load_si128(reinterpret_cast<const __m128i*>(dst + i + 8));
+        __m128i v2 = _mm_load_si128(reinterpret_cast<const __m128i*>(dst + i + 16));
+        __m128i v3 = _mm_load_si128(reinterpret_cast<const __m128i*>(dst + i + 24));
+        v0 = _mm_sub_epi16(v0, _mm_load_si128(reinterpret_cast<const __m128i*>(w + i + 0)));
+        v1 = _mm_sub_epi16(v1, _mm_load_si128(reinterpret_cast<const __m128i*>(w + i + 8)));
+        v2 = _mm_sub_epi16(v2, _mm_load_si128(reinterpret_cast<const __m128i*>(w + i + 16)));
+        v3 = _mm_sub_epi16(v3, _mm_load_si128(reinterpret_cast<const __m128i*>(w + i + 24)));
+        _mm_store_si128(reinterpret_cast<__m128i*>(dst + i + 0), v0);
+        _mm_store_si128(reinterpret_cast<__m128i*>(dst + i + 8), v1);
+        _mm_store_si128(reinterpret_cast<__m128i*>(dst + i + 16), v2);
+        _mm_store_si128(reinterpret_cast<__m128i*>(dst + i + 24), v3);
+    }
+#else
+    for (int i = 0; i < H; ++i) {
+        dst[i] = static_cast<int16_t>(static_cast<uint16_t>(dst[i]) - static_cast<uint16_t>(w[i]));
+    }
+#endif
+}
+
+template <int H>
 void acc_add_sub_t(const int16_t* src, int16_t* dst, const int16_t* add0, const int16_t* sub0) {
 #if defined(__AVX2__)
     for (int i = 0; i < H; i += 64) {
@@ -175,6 +214,23 @@ void acc_add_sub_t(const int16_t* src, int16_t* dst, const int16_t* add0, const 
         dst[i] = static_cast<int16_t>(v);
     }
 #endif
+}
+
+template <int H>
+void apply_finny_lists_t(const NnueWeights& weights, int16_t* acc,
+                         const uint16_t* add_feats, int n_add,
+                         const uint16_t* sub_feats, int n_sub) {
+    int i = 0;
+    const int pairs = std::min(n_add, n_sub);
+    for (; i < pairs; ++i) {
+        acc_add_sub_t<H>(acc, acc, weights.ft_row(add_feats[i]), weights.ft_row(sub_feats[i]));
+    }
+    for (int a = i; a < n_add; ++a) {
+        acc_add_inplace_t<H>(acc, weights.ft_row(add_feats[a]));
+    }
+    for (int s = i; s < n_sub; ++s) {
+        acc_sub_inplace_t<H>(acc, weights.ft_row(sub_feats[s]));
+    }
 }
 
 template <int H>
@@ -467,36 +523,6 @@ inline void apply_persp_delta_flat(const NnueWeights& weights,
     }
 }
 
-void refresh_persp_flat(const NnueWeights& weights, const Position& pos, Color persp, int16_t* dst) {
-    const int H = weights.hidden_size;
-    std::memcpy(dst, weights.ft_biases, static_cast<size_t>(H) * sizeof(int16_t));
-
-    const Square ksq = pos.king_sq(persp);
-    const int kb = king_bucket(persp, ksq, weights.king_buckets, weights.mirrored);
-    const int mir = king_mirror_mask(persp, ksq, weights.mirrored);
-
-    Bitboard occ = pos.pieces();
-    if (H == 128) {
-        while (occ) {
-            Square sq = bb::pop_lsb(occ);
-            Piece p = pos.piece_on(sq);
-            acc_add_inplace_t<128>(dst, weights.ft_row(feature_index_kb(persp, kb, mir, p, sq)));
-        }
-    } else if (H == 256) {
-        while (occ) {
-            Square sq = bb::pop_lsb(occ);
-            Piece p = pos.piece_on(sq);
-            acc_add_inplace_t<256>(dst, weights.ft_row(feature_index_kb(persp, kb, mir, p, sq)));
-        }
-    } else {
-        while (occ) {
-            Square sq = bb::pop_lsb(occ);
-            Piece p = pos.piece_on(sq);
-            acc_add_inplace_t<512>(dst, weights.ft_row(feature_index_kb(persp, kb, mir, p, sq)));
-        }
-    }
-}
-
 void refresh_flat(const NnueWeights& weights, const Position& pos, int16_t* dst_w, int16_t* dst_b) {
     const int H = weights.hidden_size;
     std::memcpy(dst_w, weights.ft_biases, static_cast<size_t>(H) * sizeof(int16_t));
@@ -579,7 +605,7 @@ std::string find_default_eval_file(const std::string& argv0) {
     std::vector<fs::path> candidates;
 
     std::string exe_dir = executable_dir(argv0);
-    static const char* NAMES[5] = {"vijo-neo-v5-kb-res.vnnue", "vijo-neo-v4-res.vnnue", "vijo-neo-v3-res.vnnue", "vijo-neo-v2.vnnue", "vijo-neo-v1.vnnue"};
+    static const char* NAMES[7] = {"vijo-neo-v6-gpu.vnnue", "vijo-neo-v6-8kb-res.vnnue", "vijo-neo-v5-kb-res.vnnue", "vijo-neo-v4-res.vnnue", "vijo-neo-v3-res.vnnue", "vijo-neo-v2.vnnue", "vijo-neo-v1.vnnue"};
     for (const char* name : NAMES) {
         if (!exe_dir.empty()) {
             fs::path ed(exe_dir);
@@ -662,7 +688,8 @@ std::shared_ptr<const NnueWeights> load_weights(const std::string& path, std::st
         }
 
         auto weights = std::make_shared<NnueWeights>();
-        std::memset(weights->ft_weights, 0, sizeof(weights->ft_weights));
+        const size_t ft_w_count = static_cast<size_t>(king_buckets) * static_cast<size_t>(INPUT_SIZE) * static_cast<size_t>(hidden_size);
+        weights->alloc_ft_weights(ft_w_count);
         std::memset(weights->ft_biases, 0, sizeof(weights->ft_biases));
         std::memset(weights->out_weights, 0, sizeof(weights->out_weights));
         std::memset(weights->out_biases, 0, sizeof(weights->out_biases));
@@ -676,7 +703,6 @@ std::shared_ptr<const NnueWeights> load_weights(const std::string& path, std::st
         weights->path = path;
 
         const uint8_t* ptr = raw.data() + HEADER_BYTES_48;
-        const size_t ft_w_count = static_cast<size_t>(king_buckets) * static_cast<size_t>(INPUT_SIZE) * static_cast<size_t>(hidden_size);
         for (size_t i = 0; i < ft_w_count; ++i) {
             weights->ft_weights[i] = read_i16_le(ptr);
             ptr += 2;
@@ -747,7 +773,8 @@ std::shared_ptr<const NnueWeights> load_weights(const std::string& path, std::st
         }
 
         auto weights = std::make_shared<NnueWeights>();
-        std::memset(weights->ft_weights, 0, sizeof(weights->ft_weights));
+        const size_t ft_w_count = static_cast<size_t>(INPUT_SIZE) * static_cast<size_t>(hidden_size);
+        weights->alloc_ft_weights(ft_w_count);
         std::memset(weights->ft_biases, 0, sizeof(weights->ft_biases));
         std::memset(weights->out_weights, 0, sizeof(weights->out_weights));
         std::memset(weights->out_biases, 0, sizeof(weights->out_biases));
@@ -759,7 +786,6 @@ std::shared_ptr<const NnueWeights> load_weights(const std::string& path, std::st
         weights->path = path;
 
         const uint8_t* ptr = raw.data() + header_size;
-        const size_t ft_w_count = static_cast<size_t>(INPUT_SIZE) * static_cast<size_t>(hidden_size);
         for (size_t i = 0; i < ft_w_count; ++i) {
             weights->ft_weights[i] = read_i16_le(ptr);
             ptr += 2;
@@ -811,6 +837,8 @@ std::shared_ptr<const NnueWeights> load_weights(const std::string& path, std::st
     if (eval_scale == 0 || eval_scale > 4096) return fail("invalid eval_scale");
 
     auto weights = std::make_shared<NnueWeights>();
+    constexpr size_t FT_W_COUNT = static_cast<size_t>(INPUT_SIZE) * HIDDEN_SIZE;
+    weights->alloc_ft_weights(FT_W_COUNT);
     weights->hidden_size = HIDDEN_SIZE;
     weights->out_buckets = 1;
     weights->eval_scale = static_cast<int32_t>(eval_scale);
@@ -819,7 +847,6 @@ std::shared_ptr<const NnueWeights> load_weights(const std::string& path, std::st
 
     const uint8_t* ptr = raw.data() + header_size;
 
-    constexpr size_t FT_W_COUNT = static_cast<size_t>(INPUT_SIZE) * HIDDEN_SIZE;
     for (size_t i = 0; i < FT_W_COUNT; ++i) {
         weights->ft_weights[i] = read_i16_le(ptr);
         ptr += 2;
@@ -859,17 +886,99 @@ void apply_move(const NnueWeights& weights, const Position& pos_before, Move m,
     apply_delta(weights, src, dst, d);
 }
 
+void NnueAccStack::invalidate_finny() {
+    finny_weights_id_ = 0;
+    for (int c = 0; c < COLOR_NB; ++c) {
+        for (int kb = 0; kb < MAX_KING_BUCKETS; ++kb) {
+            finny_[c][kb][0].valid = false;
+            finny_[c][kb][1].valid = false;
+        }
+    }
+}
+
+void NnueAccStack::refresh_persp_finny(const NnueWeights& weights, const Position& pos,
+                                       Color persp, int kb, int mir, int16_t* dst) {
+    if (finny_weights_id_ != weights.id) {
+        invalidate_finny();
+        finny_weights_id_ = weights.id;
+    }
+
+    const int mir_idx = (mir != 0) ? 1 : 0;
+    FinnyEntry& fe = finny_[static_cast<int>(persp)][kb][mir_idx];
+    const int H = weights.hidden_size;
+
+    if (!fe.valid) {
+        std::memcpy(fe.acc, weights.ft_biases, static_cast<size_t>(H) * sizeof(int16_t));
+        fe.by_color[WHITE] = 0;
+        fe.by_color[BLACK] = 0;
+        for (int pt = 0; pt < PIECE_TYPE_NB; ++pt) fe.by_type[pt] = 0;
+        fe.valid = true;
+    }
+
+    uint16_t add_feats[32];
+    uint16_t sub_feats[32];
+    int n_add = 0;
+    int n_sub = 0;
+
+    for (int pci = 0; pci < COLOR_NB; ++pci) {
+        const Color pc = static_cast<Color>(pci);
+        for (int pti = PAWN; pti <= KING; ++pti) {
+            const PieceType pt = static_cast<PieceType>(pti);
+            const Bitboard prev = fe.by_color[pci] & fe.by_type[pti];
+            const Bitboard curr = pos.pieces(pc, pt);
+            if (prev == curr) continue;
+            Bitboard removed = prev & ~curr;
+            Bitboard added   = curr & ~prev;
+            const Piece piece = make_piece(pc, pt);
+            while (removed) {
+                Square sq = bb::pop_lsb(removed);
+                sub_feats[n_sub++] = static_cast<uint16_t>(feature_index_kb(persp, kb, mir, piece, sq));
+            }
+            while (added) {
+                Square sq = bb::pop_lsb(added);
+                add_feats[n_add++] = static_cast<uint16_t>(feature_index_kb(persp, kb, mir, piece, sq));
+            }
+        }
+    }
+
+    if (n_add > 0 || n_sub > 0) {
+        if (H == 128) {
+            apply_finny_lists_t<128>(weights, fe.acc, add_feats, n_add, sub_feats, n_sub);
+        } else if (H == 256) {
+            apply_finny_lists_t<256>(weights, fe.acc, add_feats, n_add, sub_feats, n_sub);
+        } else {
+            apply_finny_lists_t<512>(weights, fe.acc, add_feats, n_add, sub_feats, n_sub);
+        }
+        fe.by_color[WHITE] = pos.pieces(WHITE);
+        fe.by_color[BLACK] = pos.pieces(BLACK);
+        for (int pt = PAWN; pt <= KING; ++pt) {
+            fe.by_type[pt] = pos.pieces(static_cast<PieceType>(pt));
+        }
+    }
+
+    std::memcpy(dst, fe.acc, static_cast<size_t>(H) * sizeof(int16_t));
+}
+
 void NnueAccStack::reset(const NnueWeights& weights, const Position& root_pos) {
     stride_ = weights.hidden_size;
-    ksq_[0][WHITE] = static_cast<uint8_t>(root_pos.king_sq(WHITE));
-    ksq_[0][BLACK] = static_cast<uint8_t>(root_pos.king_sq(BLACK));
+    const Square wk = root_pos.king_sq(WHITE);
+    const Square bk = root_pos.king_sq(BLACK);
+    ksq_[0][WHITE] = static_cast<uint8_t>(wk);
+    ksq_[0][BLACK] = static_cast<uint8_t>(bk);
     slot_[0][WHITE] = 0;
     slot_[0][BLACK] = 0;
     recs_[0] = {};
     has_delta_[0] = 0;
     computed_[0][WHITE] = 1;
     computed_[0][BLACK] = 1;
-    refresh_flat(weights, root_pos, slot_ptr(0, WHITE), slot_ptr(0, BLACK));
+
+    const int kb_w = king_bucket(WHITE, wk, weights.king_buckets, weights.mirrored);
+    const int mir_w = king_mirror_mask(WHITE, wk, weights.mirrored);
+    const int kb_b = king_bucket(BLACK, bk, weights.king_buckets, weights.mirrored);
+    const int mir_b = king_mirror_mask(BLACK, bk, weights.mirrored);
+    refresh_persp_finny(weights, root_pos, WHITE, kb_w, mir_w, slot_ptr(0, WHITE));
+    refresh_persp_finny(weights, root_pos, BLACK, kb_b, mir_b, slot_ptr(0, BLACK));
+
     std::memset(computed_ + 1, 0, static_cast<size_t>(STACK_SIZE - 1) * sizeof(computed_[0]));
 }
 
@@ -907,7 +1016,7 @@ void NnueAccStack::ensure_computed_ptrs(const NnueWeights& weights, const Positi
 
         if (need_refresh) {
             slot_[ply][ci] = static_cast<uint8_t>(ply);
-            refresh_persp_flat(weights, pos, c, slot_ptr(ply, c));
+            refresh_persp_finny(weights, pos, c, target_kb, target_mir, slot_ptr(ply, c));
             computed_[ply][ci] = 1;
             // Back-propagate refreshed accumulator up to the crossing ply `base` so all siblings
             // in this subtree reuse it incrementally instead of re-refreshing from scratch!
@@ -1085,6 +1194,7 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
         synthetic->flags = FLAG_RESIDUAL | FLAG_WDL_TRAINED;
         uint64_t rng = 0x56494A4F3033ULL;
         const size_t ft_cnt = static_cast<size_t>(KING_BUCKETS_V3) * INPUT_SIZE * HIDDEN_SIZE_V2;
+        synthetic->alloc_ft_weights(ft_cnt);
         for (size_t i = 0; i < ft_cnt; ++i) {
             synthetic->ft_weights[i] = static_cast<int16_t>(static_cast<int>(splitmix64(rng) % 193ULL) - 96);
         }

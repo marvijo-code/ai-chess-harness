@@ -4,9 +4,11 @@
 #include "types.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <string>
 
 namespace vijo::nnue {
@@ -15,11 +17,11 @@ namespace vijo::nnue {
 //   v1 ("VNNUE01\0"): Perspective HalfKP-768 (768 -> 512)x2 -> 1 SCReLU (789,538 / 789,542 B)
 //   v2 ("VNNUE02\0", ver=2): Perspective HalfKP-768 (768 -> 128|256|512)x2 -> B SCReLU (B in 1..8 buckets, 36-byte header)
 //   v2-res ("VNNUE02\0", ver=3): Same payload + 40-byte header with flags (FLAG_RESIDUAL = 1u for classical + clamped residual)
-//   v3-kb ("VNNUE03\0", ver=3): Mirrored King-Bucketed (K*768 -> 128|256|512)x2 -> B SCReLU (K in 1..4, 48-byte header)
+//   v3-kb ("VNNUE03\0", ver=3): Mirrored King-Bucketed (K*768 -> 128|256|512)x2 -> B SCReLU (K in 1..8, 48-byte header)
 constexpr int INPUT_SIZE       = 768;
-constexpr int MAX_KING_BUCKETS = 4;
-constexpr int KING_BUCKETS_V3  = 4;
-constexpr int MAX_FEATURES     = MAX_KING_BUCKETS * INPUT_SIZE; // 3072
+constexpr int MAX_KING_BUCKETS = 8;
+constexpr int KING_BUCKETS_V3  = 8;
+constexpr int MAX_FEATURES     = MAX_KING_BUCKETS * INPUT_SIZE; // 6144
 constexpr int MAX_HIDDEN_SIZE  = 512;
 constexpr int HIDDEN_SIZE      = 512; // v1 default hidden size
 constexpr int HIDDEN_SIZE_V2   = 256; // v2/v3 medium hidden size
@@ -104,7 +106,9 @@ constexpr size_t FILE_BYTES_V2_128_8 = HEADER_BYTES_36 + payload_bytes_v2(HIDDEN
 constexpr size_t FILE_BYTES_V3_128_8 = HEADER_BYTES_40 + payload_bytes_v2(HIDDEN_SIZE_V3, OUT_BUCKETS_V2); // 201,016
 constexpr size_t FILE_BYTES_V2_256_8 = HEADER_BYTES_36 + payload_bytes_v2(HIDDEN_SIZE_V2, OUT_BUCKETS_V2); // 401,972
 constexpr size_t FILE_BYTES_V3_256_8 = HEADER_BYTES_40 + payload_bytes_v2(HIDDEN_SIZE_V2, OUT_BUCKETS_V2); // 401,976
-constexpr size_t FILE_BYTES_V3_KB4_256_8 = HEADER_BYTES_48 + payload_bytes_v3(KING_BUCKETS_V3, HIDDEN_SIZE_V2, OUT_BUCKETS_V2); // 1,581,632
+constexpr size_t FILE_BYTES_V3_KB4_256_8 = HEADER_BYTES_48 + payload_bytes_v3(4, HIDDEN_SIZE_V2, OUT_BUCKETS_V2); // 1,581,632
+constexpr size_t FILE_BYTES_V3_KB8_256_8 = HEADER_BYTES_48 + payload_bytes_v3(8, HIDDEN_SIZE_V2, OUT_BUCKETS_V2); // 3,154,496
+constexpr size_t FILE_BYTES_V3_KB8_512_8 = HEADER_BYTES_48 + payload_bytes_v3(8, HIDDEN_SIZE, OUT_BUCKETS_V2);    // 6,308,928
 
 // Piece-count output bucket index in [0..num_buckets-1]
 inline int output_bucket(int piece_count, int num_buckets) {
@@ -121,11 +125,21 @@ inline int king_mirror_mask(Color persp, Square ksq, bool mirrored) {
     return ((rel_ksq & 7) >= 4) ? 7 : 0;
 }
 
-// Mirrored 4-king-bucket index in [0..num_king_buckets-1]:
-//   0: rank <= 1 && file <= 1 (castled corner a1,b1,a2,b2 / mirrored g1,h1,g2,h2)
-//   1: rank <= 1 && file >= 2 (back-rank center c1,d1,c2,d2 / mirrored e1,f1,e2,f2)
-//   2: rank 2..3 (active rank 3-4 king)
-//   3: rank 4..7 (deep endgame rank 5-8 king)
+// Mirrored king-bucket index in [0..num_king_buckets-1]:
+//   When num_king_buckets == 8:
+//     0: rank == 0 && mfile <= 1 (a1,b1 / g1,h1 castled back-rank corner)
+//     1: rank == 0 && mfile >= 2 (c1,d1 / e1,f1 center back-rank / uncastled)
+//     2: rank == 1 && mfile <= 1 (a2,b2 / g2,h2 lofted/fianchetto castled king)
+//     3: rank == 1 && mfile >= 2 (c2,d2 / e2,f2 2nd rank center king)
+//     4: rank == 2 && mfile <= 1 (a3,b3 / g3,h3)
+//     5: rank == 2 && mfile >= 2 (c3,d3 / e3,f3)
+//     6: rank == 3               (a4..d4 / e4..h4 active rank 4 king)
+//     7: rank >= 4               (a5..d8 deep active endgame king)
+//   When num_king_buckets == 4 (preserved verbatim for v5-kb-res):
+//     0: rank <= 1 && mfile <= 1
+//     1: rank <= 1 && mfile >= 2
+//     2: rank 2..3
+//     3: rank 4..7
 inline int king_bucket(Color persp, Square ksq, int num_king_buckets, bool mirrored) {
     if (num_king_buckets <= 1) return 0;
     int rel_ksq = (persp == WHITE) ? static_cast<int>(ksq) : (static_cast<int>(ksq) ^ 56);
@@ -133,6 +147,13 @@ inline int king_bucket(Color persp, Square ksq, int num_king_buckets, bool mirro
     int m_ksq = rel_ksq ^ m_mask;
     int f = m_ksq & 7;
     int r = m_ksq >> 3;
+    if (num_king_buckets == 8) {
+        if (r == 0) return (f <= 1) ? 0 : 1;
+        if (r == 1) return (f <= 1) ? 2 : 3;
+        if (r == 2) return (f <= 1) ? 4 : 5;
+        if (r == 3) return 6;
+        return 7;
+    }
     int b;
     if (r <= 1) {
         b = (f <= 1) ? 0 : 1;
@@ -160,10 +181,33 @@ inline int feature_index_kb(Color persp, int kb, int mirror_mask, Piece p, Squar
     return kb * INPUT_SIZE + rel_color * 384 + pt_idx * 64 + (rel_sq ^ mirror_mask);
 }
 
+struct AlignedI16Deleter {
+    void operator()(int16_t* p) const noexcept {
+        if (p) ::operator delete[](p, std::align_val_t{32});
+    }
+};
+
 struct alignas(32) NnueWeights {
-    alignas(32) int16_t ft_weights[MAX_FEATURES * MAX_HIDDEN_SIZE];
-    alignas(32) int16_t ft_biases[MAX_HIDDEN_SIZE];
-    alignas(32) int16_t out_weights[MAX_OUT_BUCKETS][2][MAX_HIDDEN_SIZE];
+    static uint64_t next_weights_id() {
+        static std::atomic<uint64_t> counter{1};
+        return counter.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    NnueWeights() : id(next_weights_id()) {}
+
+    void alloc_ft_weights(size_t count) {
+        const size_t padded = (count + 15ULL) & ~size_t(15ULL);
+        int16_t* p = static_cast<int16_t*>(::operator new[](padded * sizeof(int16_t), std::align_val_t{32}));
+        std::fill_n(p, padded, int16_t{0});
+        ft_weights.reset(p);
+        ft_weights_count = count;
+    }
+
+    uint64_t id = 0;
+    std::unique_ptr<int16_t[], AlignedI16Deleter> ft_weights;
+    size_t ft_weights_count = 0;
+    alignas(32) int16_t ft_biases[MAX_HIDDEN_SIZE] = {};
+    alignas(32) int16_t out_weights[MAX_OUT_BUCKETS][2][MAX_HIDDEN_SIZE] = {};
     int16_t out_biases[MAX_OUT_BUCKETS] = {};
     int32_t king_buckets = 1;
     bool mirrored = false;
@@ -187,7 +231,7 @@ struct alignas(32) NnueWeights {
     }
 
     const int16_t* ft_row(int feat) const {
-        return ft_weights + static_cast<size_t>(feat) * static_cast<size_t>(hidden_size);
+        return ft_weights.get() + static_cast<size_t>(feat) * static_cast<size_t>(hidden_size);
     }
 };
 
@@ -406,6 +450,7 @@ public:
     static constexpr int STACK_SIZE = MAX_PLY + 8;
 
     void reset(const NnueWeights& weights, const Position& root_pos);
+    void invalidate_finny();
 
     // Ultra-fast deferred 4-byte push (zero feature_index math or accumulator cacheline writes on skipped nodes)
     inline void push_move(int next_ply, Move m, Piece moved, Piece captured) {
@@ -459,9 +504,19 @@ public:
                               const int16_t*& out_w, const int16_t*& out_b);
 
 private:
+    struct alignas(32) FinnyEntry {
+        Bitboard by_color[COLOR_NB] = {};
+        Bitboard by_type[PIECE_TYPE_NB] = {};
+        alignas(32) int16_t acc[MAX_HIDDEN_SIZE] = {};
+        bool valid = false;
+    };
+
     inline int16_t* slot_ptr(int slot, Color c) {
         return acc_data_ + (static_cast<size_t>(slot) * COLOR_NB + static_cast<size_t>(c)) * static_cast<size_t>(stride_);
     }
+
+    void refresh_persp_finny(const NnueWeights& weights, const Position& pos,
+                             Color persp, int kb, int mir, int16_t* dst);
 
     // Hot compact metadata arrays (L1-resident: ~2.6 KB total)
     NnueMoveRec recs_[STACK_SIZE] = {};
@@ -470,9 +525,13 @@ private:
     uint8_t has_delta_[STACK_SIZE] = {};
     uint8_t slot_[STACK_SIZE][COLOR_NB] = {};
     int32_t stride_ = HIDDEN_SIZE_V2;
+    uint64_t finny_weights_id_ = 0;
 
     // Cold explicit delta fallback (only used by legacy push_delta)
     NnueDelta deltas_[STACK_SIZE] = {};
+
+    // Compact per-worker Finny Table (~35 KB, L2-resident) for fast king-crossing & root refreshes
+    alignas(32) FinnyEntry finny_[COLOR_NB][MAX_KING_BUCKETS][2] = {};
 
     // Packed accumulator slab: ply p uses [2*p*H .. 2*(p+1)*H)
     alignas(32) int16_t acc_data_[STACK_SIZE * COLOR_NB * MAX_HIDDEN_SIZE];
