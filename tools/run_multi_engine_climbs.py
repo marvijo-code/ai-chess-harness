@@ -605,6 +605,9 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
 
                 _, after_holder = tunnel.probe_slot(relay_url, args.grace_seconds)
+                if rc != 0 and after_holder == prev_holder:
+                    log(f"skipping yield after failed slot={slot} exit={rc} (slot not claimed)")
+                    break
                 yield_between_turns(
                     tunnel,
                     relay_url,
