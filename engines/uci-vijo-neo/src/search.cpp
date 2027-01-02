@@ -326,6 +326,15 @@ int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply) const {
     return clamp_eval(w.eval.evaluate(pos));
 }
 
+int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply, int alpha, int beta, bool* was_lazy) const {
+    if (w.active_nnue) {
+        if (was_lazy) *was_lazy = false;
+        const nnue::NnueAccumulator& acc = w.nnue_stack->ensure_computed(*w.active_nnue, ply);
+        return clamp_eval(nnue::evaluate(*w.active_nnue, acc, pos.side_to_move()));
+    }
+    return clamp_eval(w.eval.evaluate(pos, alpha, beta, was_lazy));
+}
+
 int Searcher::adjust_eval(const WorkerState& w, const Position& pos, int raw_eval, const StackEntry* ss) const {
     Color stm = pos.side_to_move();
     int p_corr = static_cast<int>(w.pawn_corr[stm][pos.pawn_hash() & CORR_HIST_MASK]);
@@ -601,14 +610,19 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
     int orig_alpha = alpha;
     int best_score = -SCORE_INF;
     int raw_eval = SCORE_NONE;
+    int tt_raw_eval = SCORE_NONE;
     int stand_pat = SCORE_NONE;
 
     if (!in_check) {
+        bool eval_lazy = false;
         if (tt_hit && tte.eval != SCORE_NONE) {
             raw_eval = tte.eval;
         } else {
-            raw_eval = evaluate_raw(w, pos, ply);
+            int lazy_a = (alpha > -SCORE_MATE_IN_MAX_PLY) ? (alpha - 1150) : -SCORE_INF;
+            int lazy_b = (beta < SCORE_MATE_IN_MAX_PLY) ? (beta + 120) : SCORE_INF;
+            raw_eval = evaluate_raw(w, pos, ply, lazy_a, lazy_b, &eval_lazy);
         }
+        tt_raw_eval = eval_lazy ? SCORE_NONE : raw_eval;
         stand_pat = adjust_eval(w, pos, raw_eval, ss);
 
         best_score = stand_pat;
@@ -623,7 +637,7 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
 
         if (best_score >= beta) {
             if (!tt_hit) {
-                tt_.store(pos.hash(), MOVE_NONE, best_score, raw_eval, 0, BOUND_LOWER, ply, tt_pv);
+                tt_.store(pos.hash(), MOVE_NONE, best_score, tt_raw_eval, 0, BOUND_LOWER, ply, tt_pv);
             }
             return best_score;
         }
@@ -639,7 +653,7 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
         movegen::generate_captures(pos, list);
         if (list.count == 0) {
             Bound bound = (best_score > orig_alpha) ? BOUND_EXACT : BOUND_UPPER;
-            tt_.store(pos.hash(), MOVE_NONE, best_score, raw_eval, 0, bound, ply, tt_pv);
+            tt_.store(pos.hash(), MOVE_NONE, best_score, tt_raw_eval, 0, bound, ply, tt_pv);
             return best_score;
         }
     }
@@ -731,7 +745,7 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
     Bound bound = (best_score >= beta) ? BOUND_LOWER :
                   (best_score > orig_alpha) ? BOUND_EXACT : BOUND_UPPER;
     tt_.store(pos.hash(), best_move, best_score,
-              in_check ? SCORE_NONE : raw_eval, 0, bound, ply, tt_pv);
+              in_check ? SCORE_NONE : tt_raw_eval, 0, bound, ply, tt_pv);
 
     return best_score;
 }
@@ -803,8 +817,10 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
 
     // Static evaluation (raw + multi-term correction history) & TT-refined eval & improving flag
     int raw_eval = SCORE_NONE;
+    int tt_raw_eval = SCORE_NONE;
     int static_eval = SCORE_NONE;
     int eval = SCORE_NONE;
+    bool eval_lazy = false;
     if (in_check) {
         ss->static_eval = SCORE_NONE;
     } else if (excluded != MOVE_NONE && ss->static_eval != SCORE_NONE) {
@@ -813,9 +829,14 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
     } else {
         if (tt_hit && tte.eval != SCORE_NONE) {
             raw_eval = tte.eval;
+        } else if (!pv_node && excluded == MOVE_NONE) {
+            int lazy_a = (alpha > -SCORE_MATE_IN_MAX_PLY) ? (alpha - 120) : -SCORE_INF;
+            int lazy_b = (beta < SCORE_MATE_IN_MAX_PLY) ? (beta + 120) : SCORE_INF;
+            raw_eval = evaluate_raw(w, pos, ply, lazy_a, lazy_b, &eval_lazy);
         } else {
             raw_eval = evaluate_raw(w, pos, ply);
         }
+        tt_raw_eval = eval_lazy ? SCORE_NONE : raw_eval;
         static_eval = adjust_eval(w, pos, raw_eval, ss);
         ss->static_eval = static_eval;
 
@@ -972,7 +993,7 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                     if (stop_flag_.load(std::memory_order_relaxed)) return 0;
 
                     if (pc_score >= pc_beta) {
-                        tt_.store(pos.hash(), m, pc_score, raw_eval, pc_depth + 1, BOUND_LOWER, ply, tt_pv);
+                        tt_.store(pos.hash(), m, pc_score, tt_raw_eval, pc_depth + 1, BOUND_LOWER, ply, tt_pv);
                         return pc_score;
                     }
                 }
@@ -1539,9 +1560,9 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
     if (excluded == MOVE_NONE) {
         Bound bound = (best_score >= beta) ? BOUND_LOWER :
                       (best_score > orig_alpha) ? BOUND_EXACT : BOUND_UPPER;
-        tt_.store(pos.hash(), best_move, best_score, raw_eval, depth, bound, ply, tt_pv);
+        tt_.store(pos.hash(), best_move, best_score, tt_raw_eval, depth, bound, ply, tt_pv);
 
-        if (!in_check &&
+        if (!in_check && !eval_lazy &&
             (best_move == MOVE_NONE || !is_tactical(best_move)) &&
             std::abs(best_score) < SCORE_MATE_IN_MAX_PLY &&
             std::abs(static_eval) < SCORE_MATE_IN_MAX_PLY &&

@@ -15,7 +15,7 @@ SRCS := \
 
 all: $(TARGET)
 
-$(TARGET): $(SRCS)
+$(TARGET): $(SRCS) ../src/eval_weights.inc
 	@mkdir -p bin
 	$(CXX) $(CXXFLAGS) $(SRCS) -o $(TARGET) $(LDFLAGS)
 
