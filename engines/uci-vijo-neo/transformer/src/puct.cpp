@@ -15,7 +15,7 @@ namespace vijo::tf {
 namespace {
 
 constexpr int PIECE_CP[PIECE_TYPE_NB] = {0, 100, 320, 330, 500, 950, 10000};
-constexpr const char* TF_VERSION_STR = "0.9.0-tf";
+constexpr const char* TF_VERSION_STR = "0.10.0-tf";
 
 std::array<int, 3> wdl_probs_to_uci_permille(const std::array<float, 3>& ldw) {
     // Internal order is [Loss, Draw, Win]; UCI WDL order is [Win, Draw, Loss] summing to 1000.
@@ -577,6 +577,182 @@ PuctResult PuctSearcher::search_hybrid(
         return res;
     }
 
+    const Color stm = pos.side_to_move();
+    const bool fixed_time_mode = (limits.movetime >= 0);
+    const bool fixed_depth_mode = (limits.depth < MAX_PLY - 1);
+    const bool fixed_nodes_mode = (limits.nodes > 0);
+    const bool is_clock_game = !limits.infinite && !fixed_time_mode &&
+                               ((stm == WHITE && limits.wtime >= 0) ||
+                                (stm == BLACK && limits.btime >= 0));
+    const int raw_my_time = (stm == WHITE) ? limits.wtime : limits.btime;
+    const int raw_my_inc = (stm == WHITE) ? limits.winc : limits.binc;
+    const bool sd_emergency = is_clock_game && raw_my_inc == 0 && raw_my_time <= 3000;
+    const bool sd_fast_explain = sd_emergency && raw_my_time <= 1500;
+
+    auto emit_fast_explanation = [&](const PuctResult& r) {
+        if (r.best_move == MOVE_NONE) return;
+        const std::string mv_uci = move_to_uci(r.best_move);
+        std::ostringstream fj;
+        fj << "{\"version\":1,\"move_uci\":\"" << mv_uci << "\",\"move_san\":\"" << mv_uci << "\"";
+        if (r.mate_in != 0) {
+            fj << ",\"score_cp\":null,\"mate_in\":" << r.mate_in;
+        } else {
+            fj << ",\"score_cp\":" << r.score_cp << ",\"mate_in\":null";
+        }
+        fj << ",\"wdl\":[" << r.wdl_permille[0] << "," << r.wdl_permille[1] << "," << r.wdl_permille[2] << "]";
+        fj << ",\"pv_san\":[\"" << mv_uci << "\"],\"tactical_tags\":[],\"positional_tags\":[],\"key_squares\":[],\"runner_up\":null";
+        fj << ",\"plain_template\":\"" << mv_uci << " played on low clock.\"}";
+        std::cout << "info string EXPLAIN_FACTS " << fj.str() << "\n";
+        std::cout << "info string COMMENT " << mv_uci << " played on low clock.\n";
+    };
+
+    // Emergency sudden-death low-clock fast path (inc == 0 && rem <= 3000ms):
+    // skip root Transformer forward pass, force 1 thread, skip post-search candidate check,
+    // and emit zero-cost lightweight EXPLAIN_FACTS/COMMENT when rem <= 1500ms.
+    if (sd_emergency) {
+        if (legal.count == 1) {
+            Move only = legal.moves[0];
+            res.best_move = only;
+            res.score_cp = 0;
+            res.wdl_permille = {333, 334, 333};
+            res.mlh = 20.0f;
+            res.depth = 1;
+            res.seldepth = 1;
+            res.nodes = 1;
+            res.pv = {only};
+            res.tf_eval_ms = 0;
+            res.time_ms = static_cast<uint64_t>(std::max<int64_t>(0, elapsed_since_t0()));
+            if (!silent) {
+                std::cout << "info depth 1 seldepth 1 score cp 0 wdl 333 334 333 nodes 1 nps 1000 time "
+                          << res.time_ms << " pv " << move_to_uci(only) << "\n";
+                std::cout << "info string vijo_neo version=" << TF_VERSION_STR << " mode=transformer_hybrid"
+                          << " depth=1 nodes=1 nps=1000 threads=1"
+                          << " rss_mb=" << std::fixed << std::setprecision(1) << get_rss_mb()
+                          << " top_policy=none wdl=333/334/333 mlh=20.0 tf_ms=0 tf_pick=0 fast_sd=1"
+                          << " nnue=" << (nnue_active() ? "1" : "0")
+                          << " model=" << res.model_label << " simd=" << simd_backend_name() << "\n";
+                if (cfg.explain_moves) {
+                    if (sd_fast_explain) emit_fast_explanation(res);
+                    else emit_move_explanation(pos, res);
+                }
+                std::cout << "bestmove " << move_to_uci(only) << std::endl;
+            }
+            return res;
+        }
+
+        if (cfg.tactical_guard_depth >= 1) {
+            Move m1 = find_mate_in_1(pos);
+            if (m1 != MOVE_NONE) {
+                res.best_move = m1;
+                res.mate_in = 1;
+                res.score_cp = SCORE_MATE - 1;
+                res.wdl_permille = {1000, 0, 0};
+                res.mlh = 1.0f;
+                res.depth = 1;
+                res.seldepth = 1;
+                res.nodes = 1;
+                res.pv = {m1};
+                res.tactical_override = true;
+                res.tf_eval_ms = 0;
+                res.time_ms = static_cast<uint64_t>(std::max<int64_t>(0, elapsed_since_t0()));
+                if (!silent) {
+                    std::cout << "info depth 1 seldepth 1 score mate 1 wdl 1000 0 0 nodes 1 nps 1000 time "
+                              << res.time_ms << " pv " << move_to_uci(m1) << "\n";
+                    std::cout << "info string vijo_neo version=" << TF_VERSION_STR << " mode=transformer_hybrid"
+                              << " depth=1 nodes=1 nps=1000 threads=1"
+                              << " rss_mb=" << std::fixed << std::setprecision(1) << get_rss_mb()
+                              << " top_policy=none wdl=1000/0/0 mlh=1.0 tf_ms=0 tf_pick=0 fast_sd=1 guard=mate1"
+                              << " nnue=" << (nnue_active() ? "1" : "0")
+                              << " model=" << res.model_label << " simd=" << simd_backend_name() << "\n";
+                    if (cfg.explain_moves) {
+                        if (sd_fast_explain) emit_fast_explanation(res);
+                        else emit_move_explanation(pos, res);
+                    }
+                    std::cout << "bestmove " << move_to_uci(m1) << std::endl;
+                }
+                return res;
+            }
+        }
+
+        SearchLimits main_lim;
+        main_lim.depth = limits.depth;
+        main_lim.nodes = limits.nodes;
+        main_lim.infinite = false;
+        main_lim.wtime = limits.wtime;
+        main_lim.btime = limits.btime;
+        main_lim.winc = limits.winc;
+        main_lim.binc = limits.binc;
+        main_lim.movestogo = limits.movestogo;
+        main_lim.move_overhead = std::clamp(limits.move_overhead + 55, 55, 500);
+
+        guard_searcher_.set_threads(1);
+        guard_searcher_.clear_root_priors();
+        guard_stop_.store(stop_flag_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        SearchResult ab_res = guard_searcher_.go(pos, main_lim, true);
+
+        Move ab_best = ab_res.best_move;
+        if (ab_best == MOVE_NONE || !pos.is_legal(ab_best)) {
+            ab_best = legal.moves[0];
+        }
+        res.best_move = ab_best;
+        res.score_cp = ab_res.score;
+        res.depth = std::max(1, ab_res.depth);
+        res.seldepth = std::max(res.depth, ab_res.seldepth);
+        res.nodes = std::max<uint64_t>(1, ab_res.nodes);
+        res.mlh = 20.0f;
+        res.tf_eval_ms = 0;
+        res.pv = sd_fast_explain ? std::vector<Move>{ab_best} : extract_tt_pv(pos, ab_best, 6);
+        if (res.pv.empty()) res.pv.push_back(ab_best);
+
+        if (res.score_cp >= SCORE_MATE_IN_MAX_PLY) {
+            res.wdl_permille = {1000, 0, 0};
+        } else if (res.score_cp <= SCORE_MATED_IN_MAX_PLY) {
+            res.wdl_permille = {0, 0, 1000};
+        } else {
+            res.wdl_permille = wdl_probs_to_uci_permille(cp_to_ldw_probs(res.score_cp));
+        }
+
+        int mate_in = 0;
+        std::string score_str = format_uci_score(res.score_cp, mate_in);
+        res.mate_in = mate_in;
+        res.time_ms = static_cast<uint64_t>(std::max<int64_t>(0, elapsed_since_t0()));
+        const uint64_t nps = (res.time_ms > 0) ? (res.nodes * 1000ULL) / res.time_ms : res.nodes * 1000ULL;
+
+        if (!silent) {
+            std::cout << "info depth " << res.depth
+                      << " seldepth " << res.seldepth
+                      << " score " << score_str
+                      << " wdl " << res.wdl_permille[0] << " " << res.wdl_permille[1] << " " << res.wdl_permille[2]
+                      << " nodes " << res.nodes
+                      << " nps " << nps
+                      << " time " << res.time_ms
+                      << " pv";
+            for (Move mv : res.pv) std::cout << " " << move_to_uci(mv);
+            std::cout << "\n";
+
+            std::cout << "info string vijo_neo version=" << TF_VERSION_STR << " mode=transformer_hybrid"
+                      << " depth=" << res.depth
+                      << " nodes=" << res.nodes
+                      << " nps=" << nps
+                      << " threads=1"
+                      << " rss_mb=" << std::fixed << std::setprecision(1) << (sd_fast_explain ? 0.0 : get_rss_mb())
+                      << " top_policy=none"
+                      << " wdl=" << res.wdl_permille[0] << "/" << res.wdl_permille[1] << "/" << res.wdl_permille[2]
+                      << " mlh=20.0 tf_ms=0 tf_pick=0 fast_sd=1"
+                      << " nnue=" << (nnue_active() ? "1" : "0")
+                      << " model=" << res.model_label
+                      << " simd=" << simd_backend_name()
+                      << "\n";
+
+            if (cfg.explain_moves) {
+                if (sd_fast_explain) emit_fast_explanation(res);
+                else emit_move_explanation(pos, res);
+            }
+            std::cout << "bestmove " << move_to_uci(res.best_move) << std::endl;
+        }
+        return res;
+    }
+
     // Step 1: ONE root Transformer forward pass -> GM policy priors P(m), WDL, MLH
     auto tf_t0 = std::chrono::steady_clock::now();
     EvalOutput root_eo;
@@ -584,7 +760,6 @@ PuctResult PuctSearcher::search_hybrid(
     auto tf_t1 = std::chrono::steady_clock::now();
     res.tf_eval_ms = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(tf_t1 - tf_t0).count());
 
-    const Color stm = pos.side_to_move();
     std::vector<float> priors(static_cast<size_t>(legal.count), 0.0f);
     float max_l = -1e30f;
     for (int i = 0; i < legal.count; ++i) {
@@ -690,27 +865,25 @@ PuctResult PuctSearcher::search_hybrid(
     // Step 2: Single-pass deep tactical search with real dynamic time management
     // and GM Transformer root-prior move ordering.
     const int64_t elapsed_after_tf = elapsed_since_t0();
-    const bool fixed_time_mode = (limits.movetime >= 0);
-    const bool fixed_depth_mode = (limits.depth < MAX_PLY - 1);
-    const bool fixed_nodes_mode = (limits.nodes > 0);
-    const bool is_clock_game = !limits.infinite && !fixed_time_mode &&
-                               ((stm == WHITE && limits.wtime >= 0) ||
-                                (stm == BLACK && limits.btime >= 0));
-    const int raw_my_time = (stm == WHITE) ? limits.wtime : limits.btime;
 
     const Move tf_top_move = legal.moves[prior_ord[0]];
     const float tf_top_prior = priors[prior_ord[0]];
 
-    // Account for the root Transformer forward pass + small safety buffer so dynamic TM
-    // in guard_searcher_ sees true remaining clock and never flags in 3+0 sudden death.
+    // Account for the root Transformer forward pass + conservative safety buffer so dynamic TM
+    // in guard_searcher_ sees true remaining clock and never flags in 3+0 / 60+0 sudden death.
     const int tf_overhead_ms = static_cast<int>(std::clamp<uint64_t>(res.tf_eval_ms, 0, 250));
-    const int spent_adj_ms = static_cast<int>(std::clamp<int64_t>(elapsed_after_tf + 25, 0, 5000));
+    const int extra_overhead = (is_clock_game && raw_my_inc == 0)
+        ? std::max(45, tf_overhead_ms + 35)
+        : (tf_overhead_ms + 30);
+    const int spent_adj_ms = static_cast<int>(
+        std::clamp<int64_t>(elapsed_after_tf + ((is_clock_game && raw_my_inc == 0) ? 30 : 25), 0, 5000));
 
     SearchLimits main_lim;
     main_lim.depth = limits.depth;
     main_lim.nodes = limits.nodes;
     main_lim.infinite = limits.infinite;
-    main_lim.move_overhead = std::clamp(limits.move_overhead + tf_overhead_ms + 30, 20, 500);
+    main_lim.move_overhead = std::clamp(limits.move_overhead + extra_overhead,
+                                        (is_clock_game && raw_my_inc == 0) ? 45 : 20, 500);
 
     if (fixed_time_mode) {
         main_lim.move_overhead = std::clamp(limits.move_overhead, 0, 500);

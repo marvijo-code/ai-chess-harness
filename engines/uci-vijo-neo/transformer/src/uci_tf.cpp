@@ -14,7 +14,7 @@ namespace vijo::tf {
 namespace {
 
 constexpr const char* TF_ENGINE_NAME = "uci-vijo-neo-tf";
-constexpr const char* TF_ENGINE_VERSION = "0.9.0-tf";
+constexpr const char* TF_ENGINE_VERSION = "0.10.0-tf";
 
 std::string to_lower(std::string s) {
     for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -199,6 +199,16 @@ void UciTfEngine::handle_go(const std::string& line) {
         else if (token == "depth") iss >> limits.depth;
         else if (token == "nodes") iss >> limits.nodes;
         else if (token == "infinite") limits.infinite = true;
+    }
+
+    const Color stm = pos_.side_to_move();
+    const int my_t = (stm == WHITE) ? limits.wtime : limits.btime;
+    const int my_i = (stm == WHITE) ? limits.winc : limits.binc;
+    const bool sync_low_sd = !limits.infinite && limits.movetime < 0 &&
+                             my_t >= 0 && my_t <= 1500 && my_i == 0;
+    if (sync_low_sd) {
+        searcher_.search(pos_, limits, cfg_, false);
+        return;
     }
 
     Position search_pos = pos_;
