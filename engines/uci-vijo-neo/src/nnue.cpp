@@ -409,7 +409,7 @@ std::string find_default_eval_file(const std::string& argv0) {
     std::vector<fs::path> candidates;
 
     std::string exe_dir = executable_dir(argv0);
-    static const char* NAMES[2] = {"vijo-neo-v2.vnnue", "vijo-neo-v1.vnnue"};
+    static const char* NAMES[3] = {"vijo-neo-v3-res.vnnue", "vijo-neo-v2.vnnue", "vijo-neo-v1.vnnue"};
     for (const char* name : NAMES) {
         if (!exe_dir.empty()) {
             fs::path ed(exe_dir);
@@ -466,7 +466,9 @@ std::shared_ptr<const NnueWeights> load_weights(const std::string& path, std::st
         uint32_t qb          = read_u32_le(raw.data() + 28);
         uint32_t eval_scale  = read_u32_le(raw.data() + 32);
 
-        if (version != FORMAT_VERSION_V2) return fail("unsupported .vnnue v2 version: " + std::to_string(version));
+        if (version != FORMAT_VERSION_V2 && version != FORMAT_VERSION_V3) {
+            return fail("unsupported .vnnue v2/v3 version: " + std::to_string(version));
+        }
         if (input_size != static_cast<uint32_t>(INPUT_SIZE)) return fail("invalid input_size");
         if (hidden_size != 256u && hidden_size != 512u) return fail("invalid v2 hidden_size (expected 256 or 512)");
         if (out_buckets < 1u || out_buckets > static_cast<uint32_t>(MAX_OUT_BUCKETS)) return fail("invalid out_buckets");
@@ -474,10 +476,27 @@ std::shared_ptr<const NnueWeights> load_weights(const std::string& path, std::st
         if (qb != static_cast<uint32_t>(QB)) return fail("invalid QB");
         if (eval_scale == 0 || eval_scale > 4096) return fail("invalid eval_scale");
 
-        size_t expected = HEADER_BYTES_36 + payload_bytes_v2(static_cast<int>(hidden_size), static_cast<int>(out_buckets));
-        if (file_size != expected) {
+        const size_t payload_sz = payload_bytes_v2(static_cast<int>(hidden_size), static_cast<int>(out_buckets));
+        const size_t expected_36 = HEADER_BYTES_36 + payload_sz;
+        const size_t expected_40 = HEADER_BYTES_40 + payload_sz;
+        size_t header_size = HEADER_BYTES_36;
+        uint32_t flags = 0u;
+        if (version == FORMAT_VERSION_V3) {
+            if (file_size != expected_40) {
+                return fail("unexpected .vnnue v3 file size: " + std::to_string(file_size) +
+                            " (expected " + std::to_string(expected_40) + ")");
+            }
+            header_size = HEADER_BYTES_40;
+            flags = read_u32_le(raw.data() + 36);
+        } else if (file_size == expected_40) {
+            header_size = HEADER_BYTES_40;
+            flags = read_u32_le(raw.data() + 36);
+        } else if (file_size != expected_36) {
             return fail("unexpected .vnnue v2 file size: " + std::to_string(file_size) +
-                        " (expected " + std::to_string(expected) + ")");
+                        " (expected " + std::to_string(expected_36) + ")");
+        }
+        if ((flags & ~FLAG_RESIDUAL) != 0u) {
+            return fail("unsupported .vnnue flags: " + std::to_string(flags));
         }
 
         auto weights = std::make_shared<NnueWeights>();
@@ -488,10 +507,11 @@ std::shared_ptr<const NnueWeights> load_weights(const std::string& path, std::st
         weights->hidden_size = static_cast<int32_t>(hidden_size);
         weights->out_buckets = static_cast<int32_t>(out_buckets);
         weights->eval_scale = static_cast<int32_t>(eval_scale);
-        weights->format_version = FORMAT_VERSION_V2;
+        weights->format_version = version;
+        weights->flags = flags;
         weights->path = path;
 
-        const uint8_t* ptr = raw.data() + HEADER_BYTES_36;
+        const uint8_t* ptr = raw.data() + header_size;
         const size_t ft_w_count = static_cast<size_t>(INPUT_SIZE) * static_cast<size_t>(hidden_size);
         for (size_t i = 0; i < ft_w_count; ++i) {
             weights->ft_weights[i] = read_i16_le(ptr);

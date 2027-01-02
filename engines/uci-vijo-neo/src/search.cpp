@@ -354,6 +354,16 @@ void Searcher::set_use_nnue(bool enable) {
 
 int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply) const {
     if (w.active_nnue) {
+        if (w.active_nnue->is_residual()) {
+            int base = w.eval.evaluate(pos);
+            if (std::abs(base) >= nnue::RESIDUAL_LAZY_SKIP_CP) {
+                return clamp_eval(base);
+            }
+            const nnue::NnueAccumulator& acc = w.nnue_stack->ensure_computed(*w.active_nnue, ply);
+            int raw_res = nnue::evaluate(*w.active_nnue, acc, pos.side_to_move(), bb::popcount(pos.pieces()));
+            int res = nnue::scale_clamp_residual(raw_res, pos.halfmove_clock());
+            return clamp_eval(base + res);
+        }
         const nnue::NnueAccumulator& acc = w.nnue_stack->ensure_computed(*w.active_nnue, ply);
         int cp = nnue::evaluate(*w.active_nnue, acc, pos.side_to_move(), bb::popcount(pos.pieces()));
         int hmc = pos.halfmove_clock();
@@ -365,8 +375,33 @@ int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply) const {
     return clamp_eval(w.eval.evaluate(pos));
 }
 
-int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply, int alpha, int beta, bool* was_lazy) const {
+int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply, int alpha, int beta, bool* was_lazy,
+                           int res_alpha, int res_beta) const {
     if (w.active_nnue) {
+        if (w.active_nnue->is_residual()) {
+            bool lazy_hit = false;
+            int base = w.eval.evaluate(pos, alpha, beta, &lazy_hit);
+            if (lazy_hit) {
+                if (was_lazy) *was_lazy = true;
+                return clamp_eval(base);
+            }
+            if (std::abs(base) >= nnue::RESIDUAL_LAZY_SKIP_CP) {
+                if (was_lazy) *was_lazy = false;
+                return clamp_eval(base);
+            }
+            const int ra = (res_alpha > -SCORE_MATE_IN_MAX_PLY) ? res_alpha : alpha;
+            const int rb = (res_beta < SCORE_MATE_IN_MAX_PLY) ? res_beta : beta;
+            if ((ra > -SCORE_MATE_IN_MAX_PLY && base + nnue::RESIDUAL_LAZY_MARGIN_CP <= ra) ||
+                (rb < SCORE_MATE_IN_MAX_PLY && base - nnue::RESIDUAL_LAZY_MARGIN_CP >= rb)) {
+                if (was_lazy) *was_lazy = true;
+                return clamp_eval(base);
+            }
+            if (was_lazy) *was_lazy = false;
+            const nnue::NnueAccumulator& acc = w.nnue_stack->ensure_computed(*w.active_nnue, ply);
+            int raw_res = nnue::evaluate(*w.active_nnue, acc, pos.side_to_move(), bb::popcount(pos.pieces()));
+            int res = nnue::scale_clamp_residual(raw_res, pos.halfmove_clock());
+            return clamp_eval(base + res);
+        }
         if (was_lazy) *was_lazy = false;
         const nnue::NnueAccumulator& acc = w.nnue_stack->ensure_computed(*w.active_nnue, ply);
         int cp = nnue::evaluate(*w.active_nnue, acc, pos.side_to_move(), bb::popcount(pos.pieces()));
@@ -666,7 +701,7 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
         } else {
             int lazy_a = (alpha > -SCORE_MATE_IN_MAX_PLY) ? (alpha - 1150) : -SCORE_INF;
             int lazy_b = (beta < SCORE_MATE_IN_MAX_PLY) ? (beta + 120) : SCORE_INF;
-            raw_eval = evaluate_raw(w, pos, ply, lazy_a, lazy_b, &eval_lazy);
+            raw_eval = evaluate_raw(w, pos, ply, lazy_a, lazy_b, &eval_lazy, alpha, beta);
         }
         tt_raw_eval = eval_lazy ? SCORE_NONE : raw_eval;
         stand_pat = adjust_eval(w, pos, raw_eval, ss);
@@ -886,7 +921,7 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
         } else if (!pv_node && excluded == MOVE_NONE) {
             int lazy_a = (alpha > -SCORE_MATE_IN_MAX_PLY) ? (alpha - 120) : -SCORE_INF;
             int lazy_b = (beta < SCORE_MATE_IN_MAX_PLY) ? (beta + 120) : SCORE_INF;
-            raw_eval = evaluate_raw(w, pos, ply, lazy_a, lazy_b, &eval_lazy);
+            raw_eval = evaluate_raw(w, pos, ply, lazy_a, lazy_b, &eval_lazy, alpha, beta);
         } else {
             raw_eval = evaluate_raw(w, pos, ply);
         }

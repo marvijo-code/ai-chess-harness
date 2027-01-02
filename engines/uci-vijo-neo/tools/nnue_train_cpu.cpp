@@ -1,8 +1,10 @@
-// Pure C++20 AVX2 Sparse NNUE v2 CPU Trainer + In-Memory Hybrid Datagen for uci-vijo-neo (v0.15.0)
+// Pure C++20 AVX2 Sparse NNUE v2/v3-Residual CPU Trainer + In-Memory Datagen for uci-vijo-neo (v0.16.0)
 //
-// .vnnue v2 architecture:
+// .vnnue v2/v3 architecture:
 //   Perspective HalfKP-768: (768 -> 256)x2 -> 8 piece-count output buckets, SCReLU (clamp(x, 0, 1)^2)
-//   QA = 255, QB = 64, EVAL_SCALE = 400, file size = 401,972 bytes (36-byte header, magic "VNNUE02\0")
+//   QA = 255, QB = 64, EVAL_SCALE = 400
+//   v2 standalone: 401,972 bytes (36-byte header, magic "VNNUE02\0", ver=2)
+//   v3 residual:   401,976 bytes (40-byte header, magic "VNNUE02\0", ver=3, flags=FLAG_RESIDUAL=1)
 //
 // In-memory hybrid corpus (zero temp disk bloat):
 //   1. Quiet GM [%eval] positions streamed from .pgn.gz / .pgn (game-level 10% held-out GM val split)
@@ -90,11 +92,12 @@ inline double stable_bce(double logit, double target) {
 // Compact Training Sample (inline feature indices for cache-local streaming)
 // =========================================================================
 enum SampleSplit : uint8_t {
-    SPLIT_TRAIN    = 0,
-    SPLIT_VAL_GM   = 1,
-    SPLIT_VAL_SP   = 2,
-    SPLIT_TRAIN_SP = 3,
-    SPLIT_TRAIN_EG = 4
+    SPLIT_TRAIN        = 0,
+    SPLIT_VAL_GM       = 1,
+    SPLIT_VAL_SP       = 2,
+    SPLIT_TRAIN_SP     = 3,
+    SPLIT_TRAIN_EG     = 4,
+    SPLIT_TRAIN_ANCHOR = 5
 };
 
 struct TrainSample {
@@ -104,9 +107,10 @@ struct TrainSample {
     uint8_t  split = SPLIT_TRAIN;
     uint8_t  stm = 0;
     uint8_t  bucket = 0;
-    int16_t  eval_stm_cp = 0; // STM-POV centipawns
-    float    wdl_stm = 0.5f;  // STM-POV result in {0.0, 0.5, 1.0}
-    float    target = 0.5f;   // Blended WDL target
+    int16_t  eval_stm_cp = 0;      // Target STM-POV centipawns
+    int16_t  classical_stm_cp = 0; // Precomputed classical eval.cpp STM-POV centipawns
+    float    wdl_stm = 0.5f;       // STM-POV result in {0.0, 0.5, 1.0}
+    float    target = 0.5f;        // Blended WDL target
 };
 
 // 32-byte packed VijoTrainSample record matching format.py / datagen.cpp
@@ -237,7 +241,8 @@ bool is_tactically_quiet(const Position& pos) {
 }
 
 void extract_nnue_sample(const Position& pos, int eval_white_cp, float res_white,
-                         double eval_blend, SampleSplit split, TrainSample& s, bool mirror_files = false) {
+                         double eval_blend, SampleSplit split, TrainSample& s,
+                         bool mirror_files = false, int classical_stm_cp = 0) {
     Color stm = pos.side_to_move();
     Color opp = ~stm;
 
@@ -248,6 +253,7 @@ void extract_nnue_sample(const Position& pos, int eval_white_cp, float res_white
     s.split = split;
     s.stm = static_cast<uint8_t>(stm);
     s.eval_stm_cp = static_cast<int16_t>(std::clamp(eval_stm, -15000, 15000));
+    s.classical_stm_cp = static_cast<int16_t>(std::clamp(classical_stm_cp, -15000, 15000));
     s.wdl_stm = wdl_stm;
     double sf_wdl = 1.0 / (1.0 + std::exp(-std::clamp(static_cast<double>(eval_stm) / static_cast<double>(EVAL_SCALE), -20.0, 20.0)));
     s.target = static_cast<float>(std::clamp(eval_blend * sf_wdl + (1.0 - eval_blend) * static_cast<double>(wdl_stm), 1e-6, 1.0 - 1e-6));
@@ -408,6 +414,7 @@ struct LoadStats {
     size_t train_sp = 0;
     size_t val_sp = 0;
     size_t train_eg = 0;
+    size_t train_anchor = 0;
     EvalMetrics classical_gm_val;
     EvalMetrics classical_sp_val;
 };
@@ -678,15 +685,15 @@ bool load_from_pgn_stream(FILE* fp,
                             } else if (skip_see_filter && pos.in_check()) {
                                 ++stats.skipped_see;
                             } else {
+                                int cl_cp = classical_ev.evaluate(pos);
                                 TrainSample s;
                                 extract_nnue_sample(pos, eval_cp, res_white, eval_blend,
-                                                    is_val ? SPLIT_VAL_GM : SPLIT_TRAIN, s);
+                                                    is_val ? SPLIT_VAL_GM : SPLIT_TRAIN, s, false, cl_cp);
                                 samples.push_back(s);
                                 ++kept_this_game;
                                 if (is_val) {
                                     ++stats.val_gm;
                                     if (measure_classical_val) {
-                                        int cl_cp = classical_ev.evaluate(pos);
                                         accumulate_eval_metric(stats.classical_gm_val, static_cast<double>(cl_cp),
                                                                s.eval_stm_cp, s.target);
                                     }
@@ -697,7 +704,7 @@ bool load_from_pgn_stream(FILE* fp,
                                     }
                                     if (mirror_aug && pos.castling_rights() == 0 && pos.ep_square() == SQ_NONE) {
                                         TrainSample sm;
-                                        extract_nnue_sample(pos, eval_cp, res_white, eval_blend, SPLIT_TRAIN, sm, true);
+                                        extract_nnue_sample(pos, eval_cp, res_white, eval_blend, SPLIT_TRAIN, sm, true, cl_cp);
                                         samples.push_back(sm);
                                         ++stats.train_gm;
                                     }
@@ -1111,6 +1118,88 @@ void generate_endgame_imbalance_samples(size_t target_samples,
               << std::fixed << std::setprecision(1) << sec << "s\n" << std::flush;
 }
 
+// Fast in-memory 0-cp residual anchor generator for search-tree, tactical, imbalance, and endgame positions.
+void generate_residual_anchor_samples(size_t target_samples,
+                                      int threads,
+                                      uint64_t seed,
+                                      const std::vector<std::string>& seed_fens,
+                                      std::vector<TrainSample>& samples,
+                                      LoadStats& stats) {
+    if (target_samples == 0) return;
+
+    auto t0 = std::chrono::steady_clock::now();
+    std::atomic<size_t> produced{0};
+    std::vector<std::vector<TrainSample>> per_thread(static_cast<size_t>(threads));
+
+    auto worker = [&](int tid) {
+        std::mt19937_64 rng((seed + 99991ULL) ^ (0x94D049BB133111EBULL * static_cast<uint64_t>(tid + 1)));
+        Evaluator cl_ev;
+        auto& out = per_thread[static_cast<size_t>(tid)];
+        out.reserve(target_samples / static_cast<size_t>(threads) + 4096);
+
+        while (produced.load(std::memory_order_relaxed) < target_samples) {
+            Position pos;
+            bool ok = false;
+            uint64_t pick = rng() % 100ULL;
+
+            if (pick < 45ULL) {
+                // Random search-tree plies (including captures, sacrifices, and hanging pieces)
+                if (!seed_fens.empty() && (rng() % 5ULL) != 0ULL) {
+                    ok = pos.set_fen(seed_fens[rng() % seed_fens.size()]);
+                } else {
+                    pos.set_startpos();
+                    ok = true;
+                }
+                if (ok) {
+                    int steps = 1 + static_cast<int>(rng() % 4ULL);
+                    for (int s = 0; s < steps; ++s) {
+                        MoveList ml;
+                        movegen::generate_legal(pos, ml);
+                        if (ml.count == 0) { ok = false; break; }
+                        pos.make_move(ml.moves[rng() % static_cast<uint64_t>(ml.count)]);
+                    }
+                }
+                if (ok && (pos.in_check() || pos.is_insufficient_material())) ok = false;
+            } else if (pick < 75ULL && !seed_fens.empty()) {
+                // Random 1-2 piece material imbalance from GM middlegames
+                Position src;
+                if (src.set_fen(seed_fens[rng() % seed_fens.size()])) {
+                    ok = make_imbalanced_pos(src, rng, pos);
+                }
+            } else {
+                // Synthetic endgame positions
+                ok = make_synthetic_endgame_pos(rng, pos);
+            }
+            if (!ok) continue;
+
+            int cl_stm = cl_ev.evaluate(pos);
+            if (std::abs(cl_stm) > 1200) continue;
+            int cl_white = (pos.side_to_move() == WHITE) ? cl_stm : -cl_stm;
+
+            TrainSample s;
+            extract_nnue_sample(pos, cl_white, 0.5f, 1.0, SPLIT_TRAIN_ANCHOR, s, false, cl_stm);
+            out.push_back(s);
+            produced.fetch_add(1, std::memory_order_relaxed);
+        }
+    };
+
+    std::vector<std::thread> ths;
+    for (int t = 1; t < threads; ++t) ths.emplace_back(worker, t);
+    worker(0);
+    for (auto& th : ths) th.join();
+
+    for (int t = 0; t < threads; ++t) {
+        stats.train_anchor += per_thread[static_cast<size_t>(t)].size();
+        samples.insert(samples.end(), per_thread[static_cast<size_t>(t)].begin(),
+                       per_thread[static_cast<size_t>(t)].end());
+    }
+
+    double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::cout << "[nnue_train_cpu] Residual anchor datagen (0-cp target): "
+              << stats.train_anchor << " search-tree/imbalance/endgame samples in "
+              << std::fixed << std::setprecision(2) << sec << "s\n" << std::flush;
+}
+
 // =========================================================================
 // Float NNUE v2 Model ((768 -> 256)x2 -> 8 SCReLU) + AVX2 Sparse AdamW
 // =========================================================================
@@ -1120,10 +1209,10 @@ struct alignas(32) FloatNnueV2 {
     alignas(32) float out_w[BUCKETS_V2][2][HIDDEN_V2];
     float out_b[BUCKETS_V2] = {};
 
-    void init_random(uint64_t seed) {
+    void init_random(uint64_t seed, bool residual_mode = false) {
         std::mt19937_64 rng(seed);
-        std::normal_distribution<float> dist_ft(0.0f, 0.06f);
-        std::normal_distribution<float> dist_out(0.0f, 0.04f);
+        std::normal_distribution<float> dist_ft(0.0f, residual_mode ? 0.05f : 0.06f);
+        std::normal_distribution<float> dist_out(0.0f, residual_mode ? 0.01f : 0.04f);
 
         for (int i = 0; i < INPUT_SIZE * HIDDEN_V2; ++i) {
             ft_w[i] = std::clamp(dist_ft(rng), -FT_FLOAT_CLAMP, FT_FLOAT_CLAMP);
@@ -1308,7 +1397,7 @@ inline float forward_float_v2(const FloatNnueV2& net, const TrainSample& s) {
 }
 
 inline double forward_backward_sample_v2(const FloatNnueV2& net, const TrainSample& s,
-                                         bool use_mse_loss, GradAccumV2& g) {
+                                         bool use_mse_loss, bool residual_mode, GradAccumV2& g) {
     alignas(32) float acc_us[HIDDEN_V2];
     alignas(32) float acc_them[HIDDEN_V2];
     std::memcpy(acc_us, net.ft_b, sizeof(acc_us));
@@ -1357,7 +1446,10 @@ inline double forward_backward_sample_v2(const FloatNnueV2& net, const TrainSamp
     }
 #endif
 
-    float p = fast_sigmoid(logit);
+    float total_logit = residual_mode
+        ? (static_cast<float>(s.classical_stm_cp) / static_cast<float>(EVAL_SCALE) + logit)
+        : logit;
+    float p = fast_sigmoid(total_logit);
     float diff = p - s.target;
     float d_logit = use_mse_loss ? (2.0f * diff * p * (1.0f - p)) : diff;
     g.d_out_b[b] += d_logit;
@@ -1415,7 +1507,7 @@ inline double forward_backward_sample_v2(const FloatNnueV2& net, const TrainSamp
     }
 
     return use_mse_loss ? static_cast<double>(diff) * static_cast<double>(diff)
-                        : stable_bce(static_cast<double>(logit), static_cast<double>(s.target));
+                        : stable_bce(static_cast<double>(total_logit), static_cast<double>(s.target));
 }
 
 void adamw_update_slice(float* __restrict w,
@@ -1504,6 +1596,7 @@ void adamw_update_slice(float* __restrict w,
 EvalMetrics evaluate_float_split_v2(const FloatNnueV2& net,
                                     const std::vector<TrainSample>& samples,
                                     const std::vector<uint32_t>& indices,
+                                    bool residual_mode,
                                     ParallelPool& pool) {
     if (indices.empty()) return {};
     const int n_t = pool.size();
@@ -1518,6 +1611,12 @@ EvalMetrics evaluate_float_split_v2(const FloatNnueV2& net,
             const TrainSample& s = samples[indices[k]];
             float logit = forward_float_v2(net, s);
             double pred_cp = static_cast<double>(logit) * static_cast<double>(EVAL_SCALE);
+            if (residual_mode) {
+                double base_cp = static_cast<double>(s.classical_stm_cp);
+                pred_cp = (std::abs(base_cp) >= static_cast<double>(nnue::RESIDUAL_LAZY_SKIP_CP))
+                    ? base_cp
+                    : (base_cp + static_cast<double>(nnue::scale_clamp_residual(static_cast<int>(std::lround(pred_cp)), 0)));
+            }
             accumulate_eval_metric(m, pred_cp, s.eval_stm_cp, s.target);
         }
         partial[static_cast<size_t>(tid)] = m;
@@ -1555,7 +1654,8 @@ void write_i16_le(uint8_t* p, int16_t v) {
     p[1] = static_cast<uint8_t>((u >> 8) & 0xFFu);
 }
 
-bool export_vnnue_v2_atomic(const FloatNnueV2& net, const std::string& out_path, std::string* err_out = nullptr) {
+bool export_vnnue_v2_atomic(const FloatNnueV2& net, const std::string& out_path,
+                            bool residual_mode = false, std::string* err_out = nullptr) {
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::path p(out_path);
@@ -1567,17 +1667,22 @@ bool export_vnnue_v2_atomic(const FloatNnueV2& net, const std::string& out_path,
         }
     }
 
-    std::vector<uint8_t> buf(nnue::FILE_BYTES_V2_256_8, 0);
+    const size_t header_bytes = residual_mode ? nnue::HEADER_BYTES_40 : nnue::HEADER_BYTES_36;
+    const size_t total_bytes  = residual_mode ? nnue::FILE_BYTES_V3_256_8 : nnue::FILE_BYTES_V2_256_8;
+    std::vector<uint8_t> buf(total_bytes, 0);
     std::memcpy(buf.data(), nnue::FORMAT_MAGIC_V2, 8);
-    write_u32_le(buf.data() + 8,  nnue::FORMAT_VERSION_V2);
+    write_u32_le(buf.data() + 8,  residual_mode ? nnue::FORMAT_VERSION_V3 : nnue::FORMAT_VERSION_V2);
     write_u32_le(buf.data() + 12, INPUT_SIZE);
     write_u32_le(buf.data() + 16, HIDDEN_V2);
     write_u32_le(buf.data() + 20, BUCKETS_V2);
     write_u32_le(buf.data() + 24, QA);
     write_u32_le(buf.data() + 28, QB);
     write_u32_le(buf.data() + 32, EVAL_SCALE);
+    if (residual_mode) {
+        write_u32_le(buf.data() + 36, nnue::FLAG_RESIDUAL);
+    }
 
-    uint8_t* ptr = buf.data() + nnue::HEADER_BYTES_36;
+    uint8_t* ptr = buf.data() + header_bytes;
 
     for (int i = 0; i < INPUT_SIZE * HIDDEN_V2; ++i) {
         double v = std::clamp(static_cast<double>(net.ft_w[i]), -static_cast<double>(FT_FLOAT_CLAMP), static_cast<double>(FT_FLOAT_CLAMP));
@@ -1611,7 +1716,7 @@ bool export_vnnue_v2_atomic(const FloatNnueV2& net, const std::string& out_path,
         ptr += 2;
     }
 
-    if (static_cast<size_t>(ptr - buf.data()) != nnue::FILE_BYTES_V2_256_8) {
+    if (static_cast<size_t>(ptr - buf.data()) != total_bytes) {
         if (err_out) *err_out = "internal serialization size mismatch";
         return false;
     }
@@ -1752,6 +1857,12 @@ EvalMetrics evaluate_quantized_split(const nnue::NnueWeights& qw,
             const TrainSample& s = samples[indices[k]];
             refresh_sample_int16(qw, s, acc);
             int q_cp = nnue::evaluate(qw, acc, static_cast<Color>(s.stm), s.count);
+            if (qw.is_residual()) {
+                int base_cp = static_cast<int>(s.classical_stm_cp);
+                q_cp = (std::abs(base_cp) >= nnue::RESIDUAL_LAZY_SKIP_CP)
+                    ? base_cp
+                    : (base_cp + nnue::scale_clamp_residual(q_cp, 0));
+            }
             accumulate_eval_metric(m, static_cast<double>(q_cp), s.eval_stm_cp, s.target);
         }
         partial[static_cast<size_t>(tid)] = m;
@@ -1794,6 +1905,25 @@ void print_sanity_table(const nnue::NnueWeights& qw) {
     };
     Evaluator ev;
     nnue::NnueAccumulator acc{};
+    if (qw.is_residual()) {
+        std::cout << "\n--- Sanity Table (Classical vs Residual NNUE v3) ---\n";
+        for (const auto& kv : SANITY) {
+            Position p;
+            p.set_fen(kv.second);
+            int cl = ev.evaluate(p);
+            nnue::refresh(qw, p, acc);
+            int raw_res = nnue::evaluate(qw, acc, p.side_to_move(), bb::popcount(p.pieces()));
+            int res = (std::abs(cl) >= nnue::RESIDUAL_LAZY_SKIP_CP)
+                ? 0
+                : nnue::scale_clamp_residual(raw_res, 0);
+            int comb = cl + res;
+            std::cout << std::left << std::setw(14) << kv.first
+                      << " | cl=" << std::right << std::setw(6) << std::showpos << cl
+                      << " | res=" << std::setw(5) << res
+                      << " | comb=" << std::setw(6) << comb << std::noshowpos << "\n";
+        }
+        return;
+    }
     std::cout << "\n--- Sanity Table (Classical vs NNUE v2) ---\n";
     for (const auto& kv : SANITY) {
         Position p;
@@ -1877,6 +2007,7 @@ int main(int argc, char** argv) {
     size_t endgame_samples = 160000;
     int endgame_depth = 3;
     double endgame_max_sec = 25.0;
+    size_t anchor_samples = 0;
     int sp_repeat = 3;
     int eg_repeat = 3;
     int verify_parity = 0;
@@ -1885,11 +2016,22 @@ int main(int argc, char** argv) {
     float weight_decay = 1e-5f;
     double eval_blend = 0.95;
     bool use_mse_loss = false;
+    bool residual_mode = false;
     bool skip_see_filter = false;
     bool measure_classical = true;
     bool mirror_aug = true;
     bool use_qat = true;
     int eval_every = 1;
+
+    bool out_set = false;
+    bool epochs_set = false;
+    bool lr_set = false;
+    bool wd_set = false;
+    bool blend_set = false;
+    bool loss_set = false;
+    bool sp_set = false;
+    bool eg_set = false;
+    bool anchor_set = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -1898,31 +2040,34 @@ int main(int argc, char** argv) {
         };
         if (arg == "--pgn-gz") pgn_gz_path = next();
         else if (arg == "--pgn") pgn_path = next();
-        else if (arg == "--out") out_path = next();
+        else if (arg == "--out") { out_path = next(); out_set = true; }
         else if (arg == "--out-json") out_json = next();
         else if (arg == "--net") verify_net_path = next();
-        else if (arg == "--epochs") epochs = std::stoi(next());
+        else if (arg == "--epochs") { epochs = std::stoi(next()); epochs_set = true; }
         else if (arg == "--batch-size") batch_size = std::max(32, std::stoi(next()));
         else if (arg == "-t" || arg == "--threads") threads = std::clamp(std::stoi(next()), 1, 4);
         else if (arg == "--min-ply") min_ply = std::max(0, std::stoi(next()));
         else if (arg == "--max-abs-cp") max_abs_cp = std::max(100, std::stoi(next()));
         else if (arg == "--max-per-game") max_per_game = std::max(0, std::stoi(next()));
         else if (arg == "--max-samples") max_samples = static_cast<size_t>(std::stoull(next()));
-        else if (arg == "--selfplay-samples") selfplay_samples = static_cast<size_t>(std::stoull(next()));
+        else if (arg == "--selfplay-samples") { selfplay_samples = static_cast<size_t>(std::stoull(next())); sp_set = true; }
         else if (arg == "--selfplay-depth") selfplay_depth = std::clamp(std::stoi(next()), 1, 6);
         else if (arg == "--selfplay-max-sec") selfplay_max_sec = std::stod(next());
-        else if (arg == "--endgame-samples") endgame_samples = static_cast<size_t>(std::stoull(next()));
+        else if (arg == "--endgame-samples") { endgame_samples = static_cast<size_t>(std::stoull(next())); eg_set = true; }
         else if (arg == "--endgame-depth") endgame_depth = std::clamp(std::stoi(next()), 1, 6);
         else if (arg == "--endgame-max-sec") endgame_max_sec = std::stod(next());
+        else if (arg == "--anchor-samples") { anchor_samples = static_cast<size_t>(std::stoull(next())); anchor_set = true; }
         else if (arg == "--sp-repeat") sp_repeat = std::clamp(std::stoi(next()), 1, 10);
         else if (arg == "--eg-repeat") eg_repeat = std::clamp(std::stoi(next()), 1, 10);
-        else if (arg == "--lr") lr = std::stof(next());
-        else if (arg == "--weight-decay") weight_decay = std::stof(next());
-        else if (arg == "--eval-blend") eval_blend = std::clamp(std::stod(next()), 0.0, 1.0);
+        else if (arg == "--lr") { lr = std::stof(next()); lr_set = true; }
+        else if (arg == "--weight-decay") { weight_decay = std::stof(next()); wd_set = true; }
+        else if (arg == "--eval-blend") { eval_blend = std::clamp(std::stod(next()), 0.0, 1.0); blend_set = true; }
         else if (arg == "--loss") {
             std::string lm = next();
             use_mse_loss = (lm == "mse");
+            loss_set = true;
         }
+        else if (arg == "--residual") residual_mode = true;
         else if (arg == "--seed") seed = static_cast<uint64_t>(std::stoull(next()));
         else if (arg == "--skip-see-filter") skip_see_filter = true;
         else if (arg == "--no-classical-val") measure_classical = false;
@@ -1932,19 +2077,33 @@ int main(int argc, char** argv) {
         else if (arg == "--verify-parity") verify_parity = std::stoi(next());
         else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: nnue_train_cpu (--pgn-gz <file> | --pgn <file>) [options]\n"
-                      << "  --out <path>              Output .vnnue v2 path\n"
-                      << "  --epochs <N>              Epochs (default: 24)\n"
+                      << "  --residual                Train v3 Residual NNUE (classical + clamped NNUE residual)\n"
+                      << "  --out <path>              Output .vnnue path\n"
+                      << "  --epochs <N>              Epochs (default: 24, residual: 12)\n"
                       << "  --batch-size <N>          Mini-batch size (default: 2048)\n"
                       << "  -t, --threads <N>         Worker threads (default: 2)\n"
-                      << "  --selfplay-samples <N>    In-memory self-play target (default: 500000)\n"
+                      << "  --anchor-samples <N>      0-cp residual anchor positions (residual default: 180000)\n"
+                      << "  --selfplay-samples <N>    In-memory self-play target (default: 500000, residual: 0)\n"
                       << "  --selfplay-depth <D>      Classical self-play depth (default: 3)\n"
                       << "  --selfplay-max-sec <S>    Max self-play datagen wall seconds (default: 60)\n"
-                      << "  --endgame-samples <N>     Endgame/imbalance target (default: 160000)\n"
+                      << "  --endgame-samples <N>     Endgame/imbalance target (default: 160000, residual: 0)\n"
                       << "  --endgame-depth <D>       Endgame/imbalance search depth (default: 3)\n"
                       << "  --endgame-max-sec <S>     Max endgame datagen wall seconds (default: 25)\n"
                       << "  --verify-parity <N>       Verify quantized parity on N positions (--net)\n";
             return 0;
         }
+    }
+
+    if (residual_mode) {
+        if (!out_set) out_path = "/home/marvijo/data/vijo_nets/vijo-neo-v3-res.vnnue";
+        if (!epochs_set) epochs = 12;
+        if (!lr_set) lr = 0.003f;
+        if (!wd_set) weight_decay = 0.005f;
+        if (!blend_set) eval_blend = 0.90;
+        if (!loss_set) use_mse_loss = true;
+        if (!sp_set) selfplay_samples = 0;
+        if (!eg_set) endgame_samples = 0;
+        if (!anchor_set) anchor_samples = 180000;
     }
 
     if (verify_parity > 0) {
@@ -1995,6 +2154,7 @@ int main(int argc, char** argv) {
 
         std::cout << "PARITY_CHECK net=" << net_file
                   << " ver=" << qw->format_version
+                  << " residual=" << (qw->is_residual() ? 1 : 0)
                   << " arch=(768->" << qw->hidden_size << ")x2->" << qw->out_buckets
                   << " backend=" << nnue::simd_backend_name()
                   << " checked=" << psum.checked
@@ -2021,9 +2181,12 @@ int main(int argc, char** argv) {
     seed_fens.reserve(24000);
     LoadStats lstats;
 
-    std::cout << "[nnue_train_cpu] Starting NNUE v2 hybrid training (simd=" << nnue::simd_backend_name()
+    std::cout << "[nnue_train_cpu] Starting NNUE " << (residual_mode ? "v3-RESIDUAL" : "v2")
+              << " training (simd=" << nnue::simd_backend_name()
               << ", threads=" << threads
               << ", arch=(768->" << HIDDEN_V2 << ")x2->" << BUCKETS_V2 << " SCReLU"
+              << ", loss=" << (use_mse_loss ? "mse" : "bce")
+              << ", blend=" << eval_blend
               << ", lr=" << lr << ", wd=" << weight_decay << ")...\n" << std::flush;
 
     if (!pgn_gz_path.empty() || !pgn_path.empty()) {
@@ -2045,6 +2208,10 @@ int main(int argc, char** argv) {
 
     generate_endgame_imbalance_samples(endgame_samples, endgame_depth, endgame_max_sec, threads,
                                        seed + 2002, mirror_aug, seed_fens, samples, lstats);
+
+    if (anchor_samples > 0) {
+        generate_residual_anchor_samples(anchor_samples, threads, seed + 3003, seed_fens, samples, lstats);
+    }
 
     if (lstats.classical_gm_val.count > 0) {
         std::cout << std::fixed << std::setprecision(6)
@@ -2095,7 +2262,7 @@ int main(int argc, char** argv) {
     auto qnet = std::make_unique<FloatNnueV2>();
     auto best_net = std::make_unique<FloatNnueV2>();
     auto adam = std::make_unique<AdamStateV2>();
-    net->init_random(seed);
+    net->init_random(seed, residual_mode);
     adam->zero();
 
     std::vector<std::unique_ptr<GradAccumV2>> tgrads;
@@ -2174,7 +2341,7 @@ int main(int argc, char** argv) {
                 size_t hi = b_start + (b_len * static_cast<size_t>(tid + 1)) / static_cast<size_t>(threads);
                 double local_loss = 0.0;
                 for (size_t k = lo; k < hi; ++k) {
-                    local_loss += forward_backward_sample_v2(*fwd_net, samples[train_idx[k]], use_mse_loss, g);
+                    local_loss += forward_backward_sample_v2(*fwd_net, samples[train_idx[k]], use_mse_loss, residual_mode, g);
                 }
                 t_loss[static_cast<size_t>(tid)] = local_loss;
             });
@@ -2222,8 +2389,8 @@ int main(int argc, char** argv) {
 
         if (ep % eval_every == 0 || ep == epochs) {
             net->quantize_shadow(*qnet, true);
-            EvalMetrics vgm = evaluate_float_split_v2(*qnet, samples, val_gm_idx, pool);
-            EvalMetrics vsp = evaluate_float_split_v2(*qnet, samples, val_sp_idx, pool);
+            EvalMetrics vgm = evaluate_float_split_v2(*qnet, samples, val_gm_idx, residual_mode, pool);
+            EvalMetrics vsp = evaluate_float_split_v2(*qnet, samples, val_sp_idx, residual_mode, pool);
             double metric = combined_metric(vgm, vsp);
             bool is_best = metric < best_val_metric;
             if (is_best) {
@@ -2247,15 +2414,15 @@ int main(int argc, char** argv) {
 
     best_net->clamp_weights();
     std::string export_err;
-    if (!export_vnnue_v2_atomic(*best_net, out_path, &export_err)) {
-        std::cerr << "Error exporting .vnnue v2: " << export_err << "\n";
+    if (!export_vnnue_v2_atomic(*best_net, out_path, residual_mode, &export_err)) {
+        std::cerr << "Error exporting .vnnue: " << export_err << "\n";
         return 1;
     }
 
     std::string load_err;
     auto qw = nnue::load_weights(out_path, &load_err);
     if (!qw) {
-        std::cerr << "Error reloading exported .vnnue v2: " << load_err << "\n";
+        std::cerr << "Error reloading exported .vnnue: " << load_err << "\n";
         return 1;
     }
 
@@ -2264,19 +2431,21 @@ int main(int argc, char** argv) {
     EvalMetrics q_gm = evaluate_quantized_split(*qw, samples, val_gm_idx, pool);
     EvalMetrics q_sp = evaluate_quantized_split(*qw, samples, val_sp_idx, pool);
     nnue::ParityReport inc_rep = nnue::run_parity_check(qw, 10000);
+    const size_t file_bytes = residual_mode ? nnue::FILE_BYTES_V3_256_8 : nnue::FILE_BYTES_V2_256_8;
 
-    std::cout << "\n=== FINAL TRAINED NNUE v2 (" << out_path << ", " << nnue::FILE_BYTES_V2_256_8 << " B) ===\n"
+    std::cout << "\n=== FINAL TRAINED NNUE " << (residual_mode ? "v3-RESIDUAL" : "v2")
+              << " (" << out_path << ", " << file_bytes << " B) ===\n"
               << "Best epoch      : " << best_epoch << "/" << epochs << " (train_sec="
               << std::fixed << std::setprecision(1) << train_sec << "s)\n"
               << std::setprecision(6)
-              << "GM Val NNUE v2  : bce=" << q_gm.bce << " mse=" << q_gm.mse
+              << "GM Val NNUE     : bce=" << q_gm.bce << " mse=" << q_gm.mse
               << " rmse=" << std::setprecision(1) << q_gm.rmse_cp << " std=" << q_gm.std_pred() << "\n"
               << std::setprecision(6)
               << "GM Val Classical: bce=" << lstats.classical_gm_val.bce << " mse=" << lstats.classical_gm_val.mse
               << " rmse=" << std::setprecision(1) << lstats.classical_gm_val.rmse_cp
               << " std=" << lstats.classical_gm_val.std_pred() << "\n"
               << std::setprecision(6)
-              << "SP Val NNUE v2  : bce=" << q_sp.bce << " mse=" << q_sp.mse
+              << "SP Val NNUE     : bce=" << q_sp.bce << " mse=" << q_sp.mse
               << " rmse=" << std::setprecision(1) << q_sp.rmse_cp << " std=" << q_sp.std_pred() << "\n"
               << std::setprecision(6)
               << "SP Val Classical: bce=" << lstats.classical_sp_val.bce << " mse=" << lstats.classical_sp_val.mse
@@ -2296,8 +2465,9 @@ int main(int argc, char** argv) {
             jf << std::fixed << std::setprecision(6)
                << "{\n"
                << "  \"out_path\": \"" << out_path << "\",\n"
-               << "  \"format_version\": 2,\n"
-               << "  \"file_bytes\": " << nnue::FILE_BYTES_V2_256_8 << ",\n"
+               << "  \"format_version\": " << (residual_mode ? 3 : 2) << ",\n"
+               << "  \"residual\": " << (residual_mode ? "true" : "false") << ",\n"
+               << "  \"file_bytes\": " << file_bytes << ",\n"
                << "  \"arch\": \"(768->256)x2->8\",\n"
                << "  \"train_samples\": " << train_idx.size() << ",\n"
                << "  \"val_gm_samples\": " << val_gm_idx.size() << ",\n"

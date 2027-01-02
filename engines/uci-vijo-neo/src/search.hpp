@@ -126,7 +126,8 @@ private:
     int elapsed_ms() const;
 
     int evaluate_raw(WorkerState& w, const Position& pos, int ply) const;
-    int evaluate_raw(WorkerState& w, const Position& pos, int ply, int alpha, int beta, bool* was_lazy) const;
+    int evaluate_raw(WorkerState& w, const Position& pos, int ply, int alpha, int beta, bool* was_lazy,
+                     int res_alpha = -SCORE_INF, int res_beta = SCORE_INF) const;
     int adjust_eval(const WorkerState& w, const Position& pos, int raw_eval, const StackEntry* ss = nullptr) const;
     void update_corr_hist(WorkerState& w, const Position& pos, int depth, int static_eval, int best_score, const StackEntry* ss);
 

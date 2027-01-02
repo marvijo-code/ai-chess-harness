@@ -1,6 +1,6 @@
 CXX := g++
-CXXFLAGS := -O3 -std=c++20 -march=native -flto=2 -pthread -Wall -Wextra -Isrc -I../src -I../explainer/slm/cpp
-LDFLAGS := -O3 -flto=2 -pthread -s
+CXXFLAGS := -O3 -std=c++20 -march=native -pthread -Wall -Wextra -Werror -Isrc -I../src -I../explainer/slm/cpp
+LDFLAGS := -O3 -pthread -s
 
 TARGET := bin/uci-vijo-neo-tf
 
