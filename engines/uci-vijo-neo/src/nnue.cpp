@@ -319,10 +319,15 @@ std::string find_default_eval_file(const std::string& argv0) {
     std::string exe_dir = executable_dir(argv0);
     if (!exe_dir.empty()) {
         fs::path ed(exe_dir);
+        candidates.push_back(ed / ".." / "nets" / "vijo-neo-v1.vnnue");
+        candidates.push_back(ed / "nets" / "vijo-neo-v1.vnnue");
         candidates.push_back(ed / ".." / "weights" / "vijo-neo-v1.vnnue");
         candidates.push_back(ed / "weights" / "vijo-neo-v1.vnnue");
+        candidates.push_back(ed / "engines" / "uci-vijo-neo" / "nets" / "vijo-neo-v1.vnnue");
         candidates.push_back(ed / "engines" / "uci-vijo-neo" / "weights" / "vijo-neo-v1.vnnue");
     }
+    candidates.push_back(fs::path("engines") / "uci-vijo-neo" / "nets" / "vijo-neo-v1.vnnue");
+    candidates.push_back(fs::path("nets") / "vijo-neo-v1.vnnue");
     candidates.push_back(fs::path("engines") / "uci-vijo-neo" / "weights" / "vijo-neo-v1.vnnue");
     candidates.push_back(fs::path("weights") / "vijo-neo-v1.vnnue");
 
