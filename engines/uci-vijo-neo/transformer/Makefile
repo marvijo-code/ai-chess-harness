@@ -37,6 +37,10 @@ $(TARGET): $(OBJS)
 	@mkdir -p bin
 	$(CXX) $(OBJS) -o $(TARGET) $(LDFLAGS)
 
+obj/base_eval.o: ../src/eval.cpp ../src/eval.hpp ../src/eval_weights.inc
+	@mkdir -p obj
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
 obj/base_%.o: ../src/%.cpp
 	@mkdir -p obj
 	$(CXX) $(CXXFLAGS) -c $< -o $@

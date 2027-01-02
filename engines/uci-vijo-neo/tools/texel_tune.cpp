@@ -1,8 +1,8 @@
-// Native C++20 Texel Tuner for uci-vijo-neo v0.11.0 Eval v3 (1:1 parity with src/eval.cpp)
+// Native C++20 Texel Tuner for uci-vijo-neo v0.12.0 Eval v4 (4-Bucket King-Relative PSQT, 1:1 parity with src/eval.cpp)
 //
 // Usage:
-//   texel_tune --epd /tmp/texel_gm_v0110.epd --out-inc /tmp/texel_v0110_weights.inc --out-json /tmp/texel_v0110_summary.json --epochs 200 --threads 2
-//   texel_tune --epd /tmp/texel_gm_v0110.epd --verify-parity 2000
+//   texel_tune --epd /tmp/vijo-v0120-epd/texel_gm_v0120.epd --out-inc /tmp/vijo-v0120-epd/eval_weights.inc --out-json /tmp/vijo-v0120-epd/summary.json --epochs 120 --threads 2
+//   texel_tune --epd /tmp/vijo-v0120-epd/texel_gm_v0120.epd --verify-parity 2000 --weights-raw /tmp/vijo-v0120-epd/weights.txt
 
 #include "../src/bitboard.hpp"
 #include "../src/eval.hpp"
@@ -197,8 +197,32 @@ enum TaperedOffset : int {
     P_STORM_BLOCKED_3,
     P_STORM_BLOCKED_4,
 
-    NUM_TAPERED
+    // Horizontal-mirrored 4-bucket own-king PSQT deltas (PAWN..QUEEN: 4 * 5 * 64 = 1280)
+    P_KB_DELTA_BASE,
+    NUM_TAPERED = P_KB_DELTA_BASE + 4 * 5 * 64
 };
+
+constexpr int NUM_KING_BUCKETS = 4;
+
+inline int king_bucket(Color c, Square ksq) {
+    int kr = relative_rank(c, ksq);
+    if (kr <= 1) {
+        int kf = file_of(ksq);
+        int mf = (kf < 4) ? (kf ^ 7) : kf;
+        return (mf >= 6) ? 0 : 1;
+    }
+    return (kr <= 3) ? 2 : 3;
+}
+
+inline int kb_sq_idx(Color c, Square ksq, Square sq) {
+    int flip = (file_of(ksq) < 4) ? 7 : 0;
+    int rel_flip = ((c == WHITE) ? 56 : 0) ^ flip;
+    return static_cast<int>(sq) ^ rel_flip;
+}
+
+inline int kb_delta_param(int bucket, int pt_i, int idx) {
+    return P_KB_DELTA_BASE + (bucket * 5 + pt_i) * 64 + idx;
+}
 
 enum KsParam : int {
     KS_KNIGHT = 0,
@@ -236,8 +260,8 @@ inline int eg_idx(int p) { return p * 2 + 1; }
 inline int ks_idx(int k) { return NUM_TAPERED * 2 + k; }
 inline int init_idx(int i) { return NUM_TAPERED * 2 + NUM_KS + i; }
 
-// v0.10.0 initial weights (exact copy of v0.10.0 eval.cpp; new v0.11.0 Eval v3 terms start at 0)
-void init_v0100_weights(std::vector<double>& w, std::vector<uint8_t>& frozen) {
+// v0.11.0 initial weights (exact copy of v0.11.0 eval.cpp; new v0.12.0 delta_kb terms start at 0)
+void init_v0110_weights(std::vector<double>& w, std::vector<uint8_t>& frozen) {
     w.assign(TOTAL_PARAMS, 0.0);
     frozen.assign(TOTAL_PARAMS, 0);
 
@@ -248,132 +272,132 @@ void init_v0100_weights(std::vector<double>& w, std::vector<uint8_t>& frozen) {
         if (freeze_eg) frozen[eg_idx(p)] = 1;
     };
 
-    // Material (v0.10.0 / v0.6.0 exact)
-    set_p(P_MAT_BASE + 0, 100, 144);
-    set_p(P_MAT_BASE + 1, 358, 371);
-    set_p(P_MAT_BASE + 2, 362, 407);
-    set_p(P_MAT_BASE + 3, 503, 637);
-    set_p(P_MAT_BASE + 4, 1138, 1091);
+    // Material (v0.11.0 exact)
+    set_p(P_MAT_BASE + 0, 96, 145);
+    set_p(P_MAT_BASE + 1, 356, 379);
+    set_p(P_MAT_BASE + 2, 360, 403);
+    set_p(P_MAT_BASE + 3, 494, 631);
+    set_p(P_MAT_BASE + 4, 1152, 1111);
 
     static constexpr int MG_PAWN[64] = {
            0,    0,    0,    0,    0,    0,    0,    0,
-         119,   93,   59,   98,  106,  129,   41,  -39,
-         -14,   38,    1,    8,   57,   71,   39,   -9,
-         -24,  -15,  -28,   -4,   21,   35,   19,   19,
-           6,  -17,   -9,   -1,   -8,    1,  -32,   -9,
-         -12,  -38,  -22,   -8,  -15,    3,    3,  -15,
-           0,   -6,   11,   44,   33,   34,   33,  -13,
+         126,   63,   55,  108,  123,  132,   40,  -48,
+         -22,   52,   -4,    0,   31,   79,   40,   -7,
+         -29,  -16,  -31,   -5,   16,   27,   20,   23,
+           6,  -19,   -6,   -4,   -9,    0,  -35,  -11,
+         -13,  -31,  -23,   -6,  -12,   -4,    1,  -13,
+           3,    4,   13,   45,   38,   34,   35,   -9,
            0,    0,    0,    0,    0,    0,    0,    0
     };
     static constexpr int EG_PAWN[64] = {
            0,    0,    0,    0,    0,    0,    0,    0,
-         150,  167,  163,  117,  171,  119,  157,  186,
-         122,   85,   78,   52,  115,   50,   92,   70,
-          71,   28,   30,  -16,  -12,  -20,  -12,    6,
-          16,    0,    0,    7,   22,   -6,    5,    6,
-          38,    1,   -5,  -17,   18,    8,   -7,   12,
-          35,  -22,  -13,   33,    9,   -7,  -25,   25,
+         127,  164,  157,  105,  189,  123,  157,  194,
+         118,   68,   82,   57,  135,   40,   87,   57,
+          61,   23,   27,  -17,  -19,  -17,  -14,   -4,
+          15,    5,    0,    3,   25,   -1,    8,    8,
+          43,    9,    5,   -9,   18,   14,    1,   15,
+          32,  -20,   -8,   41,   -2,   -4,  -18,   21,
            0,    0,    0,    0,    0,    0,    0,    0
     };
     static constexpr int MG_KNIGHT[64] = {
-        -170,  -89,  -30,  -59,   69,  -85,  -10, -110,
-         -70,  -43,   40,   34,   18,   53,   13,  -16,
-         -43,   64,    1,   45,   86,  162,   70,   57,
-           7,   49,    9,   35,   29,   79,   24,   11,
-          24,  -11,   -5,   17,   19,   20,   57,   23,
-         -10,    7,    1,   -9,   21,    2,   31,  -62,
-         -57,  -46,   15,   -1,    1,  -22,  -29,  -35,
-        -102,   12,  -49,  -57,   -1,    5,   10,  -33
+        -173,  -89,  -28,  -64,   77,  -80,   -8, -116,
+         -67,  -44,   28,   33,   17,   49,   16,  -15,
+         -39,   59,   -9,   32,   84,  169,   69,   62,
+          12,   44,    8,   28,   32,   68,   15,   -2,
+          28,  -18,    0,   25,   18,   27,   67,   30,
+          -7,   17,    1,  -14,   17,    1,   28,  -62,
+         -71,  -49,   24,    5,    7,  -25,  -34,  -26,
+         -99,   18,  -46,  -63,   -3,   15,   19,  -36
     };
     static constexpr int EG_KNIGHT[64] = {
-         -65,  -35,    8,  -32,  -18,  -10,  -52, -103,
-         -11,   17,  -32,   13,   -9,  -27,  -33,  -46,
-         -26,   -9,   11,   31,  -12,   19,  -32,  -31,
-          -2,    4,    9,   34,   18,    3,   31,  -22,
-         -35,  -21,   36,    0,   18,   -4,   12,   28,
-         -16,   -7,  -15,   -9,   11,  -16,   -3,  -35,
-         -40,  -15,  -16,  -24,  -24,  -15,  -13,  -53,
-         -30,  -45,   -5,    1,  -33,  -38,  -60,  -62
+         -68,  -33,   20,  -33,   -5,   -3,  -47, -106,
+          -3,   23,  -31,   20,  -11,  -30,  -40,  -43,
+         -28,  -11,   10,   33,  -22,   30,  -30,  -20,
+           8,    0,    0,   22,    9,   -4,   27,  -26,
+         -43,  -23,   27,   -9,   12,  -15,    5,   38,
+         -11,  -10,  -19,  -10,    7,  -14,   -2,  -33,
+         -37,  -11,  -12,  -25,  -28,   -6,   -9,  -55,
+         -30,  -41,    4,    9,  -35,  -45,  -57,  -61
     };
     static constexpr int MG_BISHOP[64] = {
-         -34,    7,  -86,  -42,  -28,  -45,   22,    3,
-           2,  -21,  -23,  -20,   19,   56,    3,  -30,
-           9,   79,   41,    4,   28,   43,   60,   -6,
-          -2,   -3,   21,   23,   66,   41,   24,   11,
-          32,   31,   -2,   23,   13,   -7,   11,   45,
-         -21,   18,   17,   -5,  -18,   -9,   20,  -48,
-           1,   -1,   -4,  -22,  -20,   38,   18,   17,
-          35,   13,  -25,  -30,    6,   -4,  -41,   31
+         -41,    4,  -87,  -48,  -30,  -45,   32,    6,
+          10,  -31,  -22,  -27,   15,   50,   -2,  -22,
+          13,   95,   40,  -12,   25,   37,   70,  -15,
+           0,  -13,   19,    6,   59,   41,   16,    8,
+          33,   34,    3,   24,   13,   -1,   15,   50,
+         -22,   17,   20,    0,  -18,   -9,   29,  -59,
+           0,   -2,   -4,  -20,  -17,   29,   17,   17,
+          50,   35,  -29,  -32,    3,   -8,  -41,   51
     };
     static constexpr int EG_BISHOP[64] = {
-          -9,   -4,    9,  -25,   -9,   -6,   -1,  -21,
-          -6,    6,   17,   -5,   -7,   11,  -13,   -3,
-          -7,    8,  -19,  -26,  -46,    0,  -13,   12,
-          15,  -22,   12,   46,    2,   10,    7,   -8,
-         -48,    1,    7,   21,   12,   35,  -26,  -32,
-          -3,   49,   -2,   42,   41,  -27,  -45,  -39,
-         -34,  -32,    3,   11,    8,   17,  -29,  -29,
-          -8,    1,    6,   -7,   11,   18,    5,    9
+          -9,    0,    9,  -44,  -11,    2,   10,  -20,
+         -23,   13,   24,    2,   -5,   11,  -13,   -2,
+         -16,    5,  -30,  -21,  -63,   -2,  -24,    8,
+          26,  -29,   11,   48,   -5,   17,    6,  -14,
+         -70,    3,   12,   20,   22,   40,  -23,  -32,
+           2,   49,   -1,   37,   44,  -24,  -56,  -44,
+         -43,  -34,    1,   21,    5,   16,  -25,  -22,
+          -8,    8,   11,  -12,   19,   21,   10,   23
     };
     static constexpr int MG_ROOK[64] = {
-          11,   40,   26,   56,   71,    8,   31,   41,
-          22,   13,   29,   57,   86,   91,    8,   64,
-          24,   13,   18,   70,   31,   52,   71,   15,
-         -25,  -24,    4,    3,   27,   59,   -5,    0,
-         -45,  -30,  -31,    1,   -2,  -14,   20,   -3,
-         -17,  -36,  -44,  -43,   34,  -21,   -6,  -25,
-         -18,  -27,   -1,  -39,   14,   37,  -15,  -29,
-         -24,  -40,  -32,   -2,  -11,  -12,   22,  -21
+          10,   39,   24,   53,   75,    8,   33,   36,
+          30,   12,   13,   46,   86,  105,    0,   73,
+          29,    5,    5,   75,   40,   69,   71,   23,
+         -32,  -31,    3,   -8,    6,   63,   -6,   12,
+         -49,  -32,  -32,  -12,    0,  -20,   25,    1,
+         -18,  -43,  -59,  -40,   37,  -27,  -10,  -26,
+         -14,  -15,   -1,  -41,   19,   39,  -27,  -17,
+         -20,  -30,  -26,   -3,   -7,   -9,   29,  -23
     };
     static constexpr int EG_ROOK[64] = {
-         -15,   11,    1,   18,   27,    6,    7,   -6,
-         -12,   -8,   21,   23,  -24,    9,    7,   21,
-          44,   49,   20,    1,   -1,  -32,  -14,  -22,
-           8,   26,   15,   15,    7,   12,   10,    9,
-          30,  -31,   -4,  -15,   -5,   -3,    6,    3,
-           0,   -6,  -12,   15,  -12,    0,   17,  -12,
-           8,  -20,   24,    8,  -35,  -13,   -2,   22,
-          22,   18,   16,  -33,  -24,  -11,    4,   -8
+         -24,   10,   -6,   14,   37,    4,    8,  -11,
+         -16,  -22,   18,   20,  -35,    8,    6,   20,
+          45,   56,   17,  -17,    2,  -44,  -26,  -18,
+           2,   38,   18,   18,   12,    1,   29,    3,
+          40,  -35,  -14,  -19,    6,    7,   12,   -4,
+          -1,  -13,   -1,   16,  -17,    9,   39,  -19,
+           7,  -23,   33,   15,  -35,  -11,   10,   32,
+          13,   19,    7,  -27,  -21,  -14,   -2,   -4
     };
     static constexpr int MG_QUEEN[64] = {
-         -22,   -1,   19,   20,   52,   51,   50,   37,
-           3,  -12,   -7,  -15,  -25,   82,   36,   68,
-          19,   -9,   26,  -32,   31,   45,   56,   54,
-         -23,  -38,  -22,  -29,  -27,    1,   10,   65,
-          -1,    5,  -34,  -14,  -38,    1,   24,   41,
-          -8,    0,   25,   -3,    7,   13,   43,  -25,
-         -10,   21,   -9,   -2,    3,    9,    2,  -23,
-         -39,  -40,   -1,    2,  -30,  -57,  -24,  -41
+         -23,   10,   13,   26,   40,   58,   53,   23,
+          19,    0,   -3,  -31,  -27,   88,   39,   69,
+          30,   -4,   35,  -42,   30,   44,   51,   49,
+         -23,  -41,  -24,  -27,  -41,   -8,   11,   63,
+           6,    6,  -23,  -17,  -44,    0,   30,   49,
+          -4,    5,   31,    4,   10,   12,   36,  -30,
+           2,   15,  -13,   -7,    2,   14,   -3,  -28,
+         -51,  -45,   -8,   -6,  -33,  -54,  -18,  -32
     };
     static constexpr int EG_QUEEN[64] = {
-          -2,   19,   22,   37,   17,   29,   12,   30,
-         -10,   23,   34,   34,   56,   56,   33,    3,
-          -3,    7,   27,   53,   38,   22,   18,   13,
-          13,   19,   41,   50,   74,   50,   70,   32,
-          -4,   38,   10,   64,   41,    6,   37,   29,
-          -3,   -7,   15,  -18,    1,   -2,   17,  -18,
-         -11,  -23,  -14,   -2,   -5,  -34,  -38,  -41,
-         -46,  -27,  -27,  -29,   -5,  -46,  -14,  -40
+          -2,   25,   20,   44,    4,   35,   12,   26,
+          -7,   22,   36,   27,   57,   66,   35,    6,
+           3,   10,   32,   58,   32,   13,   13,   17,
+          17,   23,   49,   46,   72,   55,   72,   24,
+           0,   30,    4,   74,   53,   -9,   33,   32,
+           2,    5,   10,  -29,   -8,   -5,   11,  -29,
+          -4,  -30,   -4,    7,    0,  -45,  -44,  -43,
+         -49,  -22,  -23,  -15,   -5,  -51,  -10,  -38
     };
     static constexpr int MG_KING[64] = {
-         -66,   23,   16,  -17,  -58,  -34,    2,   13,
-          25,    2,  -18,  -10,   -8,   -1,  -34,  -28,
-         -10,   24,    6,  -16,  -24,    7,   23,  -20,
-         -20,  -17,   -7,  -32,  -26,  -18,  -24,  -43,
-         -60,  -19,  -29,  -41,  -27,  -51,  -23,  -59,
-         -27,   -8,  -41,  -39,  -64,  -30,  -16,  -32,
-          10,   28,  -19,  -35,   -4,  -35,    2,  -12,
-         -36,   55,   70,  -60,    6,   -6,   -2,   -7
+         -67,   25,   15,  -18,  -59,  -34,    2,   13,
+          24,    3,  -17,  -14,   -9,    1,  -29,  -28,
+          -8,   24,    9,  -17,  -27,    9,   24,  -17,
+         -22,  -18,   -6,  -33,  -25,   -9,  -27,  -46,
+         -67,  -31,  -30,  -41,  -13,  -53,  -24,  -61,
+         -33,   -9,  -53,  -36,  -78,  -24,  -22,  -33,
+          11,   46,  -27,  -22,   10,  -34,   -1,  -18,
+         -23,   59,   69,  -59,  -11,   -5,    3,   -7
     };
     static constexpr int EG_KING[64] = {
-         -85,  -33,  -18,  -23,  -14,   16,    5,  -18,
-           0,   38,   29,   10,   18,   51,   34,   15,
-          13,   25,   44,   37,   16,   50,   52,   21,
-         -33,   35,   60,   36,   72,   47,   18,   -1,
-         -32,  -13,   38,   32,   31,   35,   21,  -30,
-         -53,   -5,   20,   18,   29,   -2,   13,  -34,
-         -19,  -16,   18,    7,    4,    0,  -30,  -21,
-         -61,  -56,  -21,   -7,  -46,   -7,  -37, -116
+         -90,  -23,  -19,  -27,  -14,   16,    7,  -18,
+          16,   53,   42,   26,   19,   58,   49,   16,
+          10,   30,   56,   53,   19,   58,   56,   31,
+         -51,   32,   63,   53,   83,   63,   22,    0,
+         -38,  -17,   43,   35,   30,   31,   15,  -42,
+         -64,  -13,   21,   13,   22,   -4,    6,  -49,
+         -14,  -31,   10,   -4,   -8,  -13,  -34,  -22,
+         -61,  -56,  -23,  -19,  -49,  -13,  -46, -118
     };
 
     for (int i = 0; i < 64; ++i) {
@@ -383,26 +407,36 @@ void init_v0100_weights(std::vector<double>& w, std::vector<uint8_t>& frozen) {
         set_p(P_PST_BISHOP + i, MG_BISHOP[i], EG_BISHOP[i]);
         set_p(P_PST_ROOK + i, MG_ROOK[i], EG_ROOK[i]);
         set_p(P_PST_QUEEN + i, MG_QUEEN[i], EG_QUEEN[i]);
-        set_p(P_PST_KING + i, MG_KING[i], EG_KING[i]);
+        bool king_unused = ((i & 7) < 4);
+        set_p(P_PST_KING + i, king_unused ? 0 : MG_KING[i], king_unused ? 0 : EG_KING[i], king_unused, king_unused);
+    }
+    for (int b = 0; b < NUM_KING_BUCKETS; ++b) {
+        for (int i = 0; i < 64; ++i) {
+            bool pawn_edge = (i < 8 || i >= 56);
+            set_p(kb_delta_param(b, 0, i), 0.0, 0.0, pawn_edge, pawn_edge);
+            for (int pt_i = 1; pt_i < 5; ++pt_i) {
+                set_p(kb_delta_param(b, pt_i, i), 0.0, 0.0);
+            }
+        }
     }
 
-    // Pawn structure (v0.10.0 exact)
-    set_p(P_DOUBLED_PAWN, -17, -11);
-    set_p(P_DOUBLED_ISOLATED_PAWN, -5, -17);
-    set_p(P_ISOLATED_PAWN, -7, -5);
-    set_p(P_ISOLATED_SEMIOPEN, -11, -18);
-    set_p(P_BACKWARD_PAWN, -14, -9);
-    set_p(P_BACKWARD_SEMIOPEN, -7, 22);
-    set_p(P_WEAK_UNOPPOSED_PAWN, -5, -6);
+    // Pawn structure (v0.11.0 exact)
+    set_p(P_DOUBLED_PAWN, -20, -8);
+    set_p(P_DOUBLED_ISOLATED_PAWN, 6, -40);
+    set_p(P_ISOLATED_PAWN, -5, 2);
+    set_p(P_ISOLATED_SEMIOPEN, -10, -26);
+    set_p(P_BACKWARD_PAWN, -12, -7);
+    set_p(P_BACKWARD_SEMIOPEN, 1, 22);
+    set_p(P_WEAK_UNOPPOSED_PAWN, -6, -10);
 
-    static constexpr int CONN_MG[8] = {0, 4, 16, 10, 16, 55, 66, 0};
-    static constexpr int CONN_EG[8] = {0, 3, 21, -5, 20, 26, 46, 0};
-    static constexpr int PHAL_MG[8] = {0, -1, 17, 13, 33, 34, 52, 0};
-    static constexpr int PHAL_EG[8] = {0, 6, -6, 11, 23, 15, 52, 0};
-    static constexpr int CAND_MG[8] = {0, -12, 13, -11, -14, -11, 0, 0};
-    static constexpr int CAND_EG[8] = {0, -15, -13, 2, 26, 25, 0, 0};
-    static constexpr int PASS_MG[8] = {0, -29, -35, -3, 41, 107, 150, 0};
-    static constexpr int PASS_EG[8] = {0, 32, 16, 63, 97, 127, 180, 0};
+    static constexpr int CONN_MG[8] = {0, 4, 13, 9, 13, 69, 70, 0};
+    static constexpr int CONN_EG[8] = {0, 3, 13, -12, 20, 17, 41, 0};
+    static constexpr int PHAL_MG[8] = {0, -3, 15, 10, 33, 40, 53, 0};
+    static constexpr int PHAL_EG[8] = {0, 5, -7, 11, 26, 10, 56, 0};
+    static constexpr int CAND_MG[8] = {0, -15, 12, -14, -16, -27, 0, 0};
+    static constexpr int CAND_EG[8] = {0, -20, -19, 1, 17, 14, 0, 0};
+    static constexpr int PASS_MG[8] = {0, -35, -29, -1, 51, 105, 144, 0};
+    static constexpr int PASS_EG[8] = {0, 30, 16, 69, 106, 126, 168, 0};
 
     for (int r = 0; r < 8; ++r) {
         bool edge = (r == 0 || r == 7);
@@ -413,135 +447,135 @@ void init_v0100_weights(std::vector<double>& w, std::vector<uint8_t>& frozen) {
         set_p(P_PASSED_RANK + r, PASS_MG[r], PASS_EG[r], edge, edge);
     }
 
-    set_p(P_PASSED_PROTECTED, 8, 1);
-    set_p(P_PASSED_CONNECTED, -2, -3);
-    set_p(P_PASSED_NOT_BLOCKED, -16, -11);
-    set_p(P_PASSED_SAFE_ADVANCE, -8, 3);
-    set_p(P_PASSED_FREE_PATH, 11, 7);
-    set_p(P_PASSED_SUPPORTED_STOP, 11, 8);
-    set_p(P_PASSED_BLOCKADED, -14, -22);
-    set_p(P_PASSED_ROOK_BEHIND_OWN, -28, 43);
-    set_p(P_PASSED_ROOK_BEHIND_ENEMY, -21, -51);
+    set_p(P_PASSED_PROTECTED, 6, 3);
+    set_p(P_PASSED_CONNECTED, -4, -1);
+    set_p(P_PASSED_NOT_BLOCKED, -15, -22);
+    set_p(P_PASSED_SAFE_ADVANCE, -2, 1);
+    set_p(P_PASSED_FREE_PATH, 8, 0);
+    set_p(P_PASSED_SUPPORTED_STOP, 8, 10);
+    set_p(P_PASSED_BLOCKADED, -14, -27);
+    set_p(P_PASSED_ROOK_BEHIND_OWN, -31, 48);
+    set_p(P_PASSED_ROOK_BEHIND_ENEMY, -25, -60);
     set_p(P_PASSED_KING_DIST_ENEMY, 0, 3, true, false);
-    set_p(P_PASSED_KING_DIST_OWN, 0, -3, true, false);
-    set_p(P_PASSED_OUTSIDE, 0, 15);
-    set_p(P_PASSED_CLEAR_PATH, 0, 0);
-    set_p(P_PASSED_SAFE_PATH, 0, 0);
-    set_p(P_PASSED_BLOCKED_OWN, 0, 0);
+    set_p(P_PASSED_KING_DIST_OWN, 0, -2, true, false);
+    set_p(P_PASSED_OUTSIDE, -8, 9);
+    set_p(P_PASSED_CLEAR_PATH, 2, 5);
+    set_p(P_PASSED_SAFE_PATH, -8, 14);
+    set_p(P_PASSED_BLOCKED_OWN, -1, -9);
 
-    static constexpr int KM_MG[9] = {-47, -2, -2, -4, 11, 14, 26, 33, 45};
-    static constexpr int KM_EG[9] = {-32, -32, -4, 29, 16, 41, 40, 26, 38};
+    static constexpr int KM_MG[9] = {-45, -1, -3, -5, 12, 14, 25, 32, 43};
+    static constexpr int KM_EG[9] = {-33, -36, 6, 32, 19, 41, 38, 31, 34};
     for (int i = 0; i < 9; ++i) set_p(P_KNIGHT_MOB + i, KM_MG[i], KM_EG[i]);
 
-    static constexpr int BM_MG[14] = {-35, -15, 1, 0, 14, 14, 23, 17, 24, 17, 38, 57, 39, 42};
-    static constexpr int BM_EG[14] = {-35, -23, 4, 19, 15, 46, 31, 53, 51, 48, 25, 27, 37, -3};
+    static constexpr int BM_MG[14] = {-35, -19, 0, 2, 13, 14, 21, 14, 23, 15, 43, 66, 38, 40};
+    static constexpr int BM_EG[14] = {-38, -8, 11, 25, 22, 42, 30, 51, 49, 41, 25, 19, 36, -15};
     for (int i = 0; i < 14; ++i) set_p(P_BISHOP_MOB + i, BM_MG[i], BM_EG[i]);
 
-    static constexpr int RM_MG[15] = {-23, -13, 7, 11, 2, 16, 3, 19, 21, 48, 27, 16, 28, 41, 37};
-    static constexpr int RM_EG[15] = {-30, -7, -8, -11, 10, 20, 35, 28, 37, 32, 51, 58, 70, 66, 62};
+    static constexpr int RM_MG[15] = {-27, -15, 6, 10, 2, 15, 4, 20, 23, 46, 25, 12, 22, 45, 41};
+    static constexpr int RM_EG[15] = {-34, -9, 2, -4, 19, 25, 33, 27, 33, 30, 46, 53, 60, 66, 58};
     for (int i = 0; i < 15; ++i) set_p(P_ROOK_MOB + i, RM_MG[i], RM_EG[i]);
 
     static constexpr int QM_MG[28] = {
-        -16, -1, -4, 9, 10, 2, 3, -3, -2, -2, 9, 16, 20, 16,
-         17, 37, 34, 38, 42, 40, 48, 48, 30, 25, 39, 30, 33, 34
+        -16, 10, 5, 9, 4, -4, 1, -6, -4, -2, 7, 16, 19, 15,
+         14, 41, 28, 38, 43, 47, 52, 51, 30, 25, 43, 28, 33, 33
     };
     static constexpr int QM_EG[28] = {
-        -20, -13, -5, -16, -19, -9, 1, 11, 35, 25, 1, 31, 43, 45,
-         61, 38, 60, 60, 60, 60, 53, 65, 54, 45, 54, 46, 49, 49
+        -20, -12, -4, -21, -25, -14, -4, 16, 36, 26, 18, 32, 44, 50,
+         61, 33, 64, 67, 59, 58, 58, 72, 52, 42, 57, 44, 49, 45
     };
     for (int i = 0; i < 28; ++i) set_p(P_QUEEN_MOB + i, QM_MG[i], QM_EG[i]);
 
-    set_p(P_BISHOP_PAIR, 36, 83);
-    set_p(P_BISHOP_OUTPOST, 59, 18);
-    set_p(P_BISHOP_LONG_DIAG, 10, 23);
-    set_p(P_BISHOP_TRAPPED, -120, -120);
-    set_p(P_ROOK_OPEN_FILE, 29, 10);
-    set_p(P_ROOK_SEMIOPEN_FILE, 5, -9);
-    set_p(P_ROOK_ON_SEVENTH, -6, 24);
-    set_p(P_ROOK_CONNECTED, -11, 1);
-    set_p(P_ROOK_TRAPPED, 11, -9);
-    set_p(P_ROOK_ON_QUEEN_FILE, 15, 4);
-    set_p(P_ROOK_ON_KING_FILE_OPEN, 15, 0, false, true);
-    set_p(P_ROOK_DOUBLED_FILE, 15, 2);
-    set_p(P_KNIGHT_OUTPOST, -7, 2);
-    set_p(P_KNIGHT_OUTPOST_CTR, 37, 7);
-    set_p(P_MINOR_BEHIND_PAWN, 17, 2);
-    set_p(P_KNIGHT_PAWN_ADJ, 1, 0);
-    set_p(P_ROOK_PAWN_ADJ, -6, -12);
-    set_p(P_BAD_BISHOP_SAME_PAWN, 4, -18);
-    set_p(P_BAD_BISHOP_BLOCKED_CTR, -6, -9);
-    set_p(P_SPACE_BONUS, 7, 0, false, true);
+    set_p(P_BISHOP_PAIR, 35, 66);
+    set_p(P_BISHOP_OUTPOST, 61, 18);
+    set_p(P_BISHOP_LONG_DIAG, 4, 25);
+    set_p(P_BISHOP_TRAPPED, -118, -119);
+    set_p(P_ROOK_OPEN_FILE, 23, 12);
+    set_p(P_ROOK_SEMIOPEN_FILE, 5, -21);
+    set_p(P_ROOK_ON_SEVENTH, -11, 6);
+    set_p(P_ROOK_CONNECTED, -12, 1);
+    set_p(P_ROOK_TRAPPED, 21, -8);
+    set_p(P_ROOK_ON_QUEEN_FILE, 23, -1);
+    set_p(P_ROOK_ON_KING_FILE_OPEN, 20, 0, false, true);
+    set_p(P_ROOK_DOUBLED_FILE, 34, -19);
+    set_p(P_KNIGHT_OUTPOST, -14, 0);
+    set_p(P_KNIGHT_OUTPOST_CTR, 46, 4);
+    set_p(P_MINOR_BEHIND_PAWN, 15, -5);
+    set_p(P_KNIGHT_PAWN_ADJ, 0, 0);
+    set_p(P_ROOK_PAWN_ADJ, -4, -15);
+    set_p(P_BAD_BISHOP_SAME_PAWN, 7, -16);
+    set_p(P_BAD_BISHOP_BLOCKED_CTR, -7, -8);
+    set_p(P_SPACE_BONUS, 6, 0, false, true);
     set_p(P_TEMPO_BONUS, 24, 22);
 
-    // Eval v3 fast zero-magic-lookup positional, imbalance & king-coord terms (start at 0)
-    set_p(P_BISHOP_PAIR_OPEN, 0, 0);
-    set_p(P_KNIGHT_OUTPOST_UNSUP, 0, 0, false, true);
-    set_p(P_BISHOP_OUTPOST_UNSUP, 0, 0, false, true);
-    set_p(P_KNIGHT_REACH_OUTPOST, 0, 0);
-    set_p(P_CASTLING_RIGHT_K, 0, 0, false, true);
-    set_p(P_CASTLING_RIGHT_Q, 0, 0, false, true);
-    set_p(P_KING_PAWNLESS_FLANK, 0, 0);
+    // Eval v3 positional, imbalance & king-coord terms (v0.11.0 exact)
+    set_p(P_BISHOP_PAIR_OPEN, 2, 2);
+    set_p(P_KNIGHT_OUTPOST_UNSUP, 11, 0, false, true);
+    set_p(P_BISHOP_OUTPOST_UNSUP, 10, 0, false, true);
+    set_p(P_KNIGHT_REACH_OUTPOST, 21, 8);
+    set_p(P_CASTLING_RIGHT_K, 22, 0, false, true);
+    set_p(P_CASTLING_RIGHT_Q, 5, 0, false, true);
+    set_p(P_KING_PAWNLESS_FLANK, -8, -51);
 
-    // Threats (v0.10.0 values for existing, 0 for new)
-    set_p(P_THREAT_PAWN_KNIGHT, 48, 26);
-    set_p(P_THREAT_PAWN_BISHOP, 48, 26);
-    set_p(P_THREAT_PAWN_ROOK, 62, 46);
-    set_p(P_THREAT_PAWN_QUEEN, 51, 27);
-    set_p(P_THREAT_PAWN_PUSH, 16, 45);
-    set_p(P_THREAT_MINOR_PAWN, 0, 0);
-    set_p(P_THREAT_MINOR_KNIGHT, 0, 0);
-    set_p(P_THREAT_MINOR_BISHOP, 0, 0);
-    set_p(P_THREAT_MINOR_ROOK, 33, 49);
-    set_p(P_THREAT_MINOR_QUEEN, 52, 15);
-    set_p(P_THREAT_ROOK_PAWN, 0, 0);
-    set_p(P_THREAT_ROOK_MINOR, 0, 0);
-    set_p(P_THREAT_ROOK_QUEEN, 33, 5);
-    set_p(P_THREAT_HANGING_PC, 24, 11);
-    set_p(P_THREAT_HANGING_MULTI, 0, 0);
-    set_p(P_THREAT_HANGING_PAWN, 13, 46);
-    set_p(P_THREAT_WEAK_MINOR, 32, 40);
-    set_p(P_THREAT_KING_ATTACK, 26, 63);
-    set_p(P_THREAT_RESTRICTED, 0, 0, false, true);
-    set_p(P_THREAT_KNIGHT_ON_QUEEN, 0, 0, false, true);
+    // Threats (v0.11.0 exact)
+    set_p(P_THREAT_PAWN_KNIGHT, 56, 37);
+    set_p(P_THREAT_PAWN_BISHOP, 50, 36);
+    set_p(P_THREAT_PAWN_ROOK, 68, 45);
+    set_p(P_THREAT_PAWN_QUEEN, 54, 27);
+    set_p(P_THREAT_PAWN_PUSH, 11, 38);
+    set_p(P_THREAT_MINOR_PAWN, 1, 11);
+    set_p(P_THREAT_MINOR_KNIGHT, 13, 18);
+    set_p(P_THREAT_MINOR_BISHOP, 51, 7);
+    set_p(P_THREAT_MINOR_ROOK, 31, 55);
+    set_p(P_THREAT_MINOR_QUEEN, 47, 16);
+    set_p(P_THREAT_ROOK_PAWN, 4, 22);
+    set_p(P_THREAT_ROOK_MINOR, 29, 31);
+    set_p(P_THREAT_ROOK_QUEEN, 45, 9);
+    set_p(P_THREAT_HANGING_PC, 11, 1);
+    set_p(P_THREAT_HANGING_MULTI, 20, 8);
+    set_p(P_THREAT_HANGING_PAWN, 8, 29);
+    set_p(P_THREAT_WEAK_MINOR, 18, 38);
+    set_p(P_THREAT_KING_ATTACK, 26, 57);
+    set_p(P_THREAT_RESTRICTED, 4, 0, false, true);
+    set_p(P_THREAT_KNIGHT_ON_QUEEN, 13, 0, false, true);
 
-    // King shield & storm (v0.10.0 exact)
-    set_p(P_SHIELD_MISS_CTR, -3, 0, false, true);
-    set_p(P_SHIELD_MISS_SIDE, 4, 0, false, true);
-    set_p(P_SHIELD_OPEN_FILE, -19, 0, false, true);
-    set_p(P_SHIELD_DIST_1, 27, 0, false, true);
+    // King shield & storm (v0.11.0 exact)
+    set_p(P_SHIELD_MISS_CTR, -2, 0, false, true);
+    set_p(P_SHIELD_MISS_SIDE, 5, 0, false, true);
+    set_p(P_SHIELD_OPEN_FILE, -11, 0, false, true);
+    set_p(P_SHIELD_DIST_1, 26, 0, false, true);
     set_p(P_SHIELD_DIST_2, 20, 0, false, true);
-    set_p(P_SHIELD_DIST_3, 18, 0, false, true);
-    set_p(P_SHIELD_DIST_FAR, 15, 0, false, true);
-    set_p(P_STORM_RANK_2, -21, 0, false, true);
-    set_p(P_STORM_RANK_3, -16, 0, false, true);
-    set_p(P_STORM_RANK_4, -9, 0, false, true);
-    set_p(P_STORM_BLOCKED_2, -11, 0, false, true);
-    set_p(P_STORM_BLOCKED_3, -3, 0, false, true);
+    set_p(P_SHIELD_DIST_3, 16, 0, false, true);
+    set_p(P_SHIELD_DIST_FAR, 14, 0, false, true);
+    set_p(P_STORM_RANK_2, -25, 0, false, true);
+    set_p(P_STORM_RANK_3, -20, 0, false, true);
+    set_p(P_STORM_RANK_4, -13, 0, false, true);
+    set_p(P_STORM_BLOCKED_2, -25, 0, false, true);
+    set_p(P_STORM_BLOCKED_3, -6, 0, false, true);
     set_p(P_STORM_BLOCKED_4, 0, 0, false, true);
 
-    // Non-linear king safety attacker weights (v0.10.0 exact + 0 for new v0.11.0 terms)
-    w[ks_idx(KS_KNIGHT)]         = 10.0;
+    // Non-linear king safety attacker weights (v0.11.0 exact)
+    w[ks_idx(KS_KNIGHT)]         = 9.0;
     w[ks_idx(KS_BISHOP)]         = 7.0;
-    w[ks_idx(KS_ROOK)]           = 5.0;
+    w[ks_idx(KS_ROOK)]           = 4.0;
     w[ks_idx(KS_QUEEN)]          = 7.0;
-    w[ks_idx(KS_OPEN_NEAR)]      = 5.0;
-    w[ks_idx(KS_SEMI_NEAR)]      = 8.0;
-    w[ks_idx(KS_N_CHK)]          = 25.0;
+    w[ks_idx(KS_OPEN_NEAR)]      = 4.0;
+    w[ks_idx(KS_SEMI_NEAR)]      = 7.0;
+    w[ks_idx(KS_N_CHK)]          = 24.0;
     w[ks_idx(KS_B_CHK)]          = 16.0;
-    w[ks_idx(KS_R_CHK)]          = 20.0;
-    w[ks_idx(KS_Q_CHK)]          = 23.0;
-    w[ks_idx(KS_Q_CONTACT)]      = 1.0;
-    w[ks_idx(KS_R_CONTACT)]      = 6.0;
-    w[ks_idx(KS_WEAK_SQ)]        = 6.0;
-    w[ks_idx(KS_DEFENDER)]       = -5.0;
-    w[ks_idx(KS_NO_QUEEN)]       = -7.0;
-    w[ks_idx(KS_UNSAFE_CHK)]     = 0.0;
-    w[ks_idx(KS_FLANK_ATT)]      = 0.0;
-    w[ks_idx(KS_BASE)]           = 0.0;
+    w[ks_idx(KS_R_CHK)]          = 22.0;
+    w[ks_idx(KS_Q_CHK)]          = 22.0;
+    w[ks_idx(KS_Q_CONTACT)]      = 0.0;
+    w[ks_idx(KS_R_CONTACT)]      = 5.0;
+    w[ks_idx(KS_WEAK_SQ)]        = 4.0;
+    w[ks_idx(KS_DEFENDER)]       = -4.0;
+    w[ks_idx(KS_NO_QUEEN)]       = 0.0;
+    w[ks_idx(KS_UNSAFE_CHK)]     = 5.0;
+    w[ks_idx(KS_FLANK_ATT)]      = 2.0;
+    w[ks_idx(KS_BASE)]           = -14.0;
 
-    // Endgame initiative / complexity (v0.10.0 had both_flanks=12)
-    w[init_idx(INIT_BOTH_FLANKS)] = 12.0;
-    w[init_idx(INIT_PAWN_BONUS)]  = 0.0;
+    // Endgame initiative / complexity (v0.11.0 exact)
+    w[init_idx(INIT_BOTH_FLANKS)] = 32.0;
+    w[init_idx(INIT_PAWN_BONUS)]  = 3.0;
     w[init_idx(INIT_PAWN_EG)]     = 0.0;
 }
 
@@ -647,22 +681,26 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
         pawn_att[BLACK] & king_att[BLACK]
     };
 
-    // 1. Material + PSQT + Phase
+    // 1. Material + Horizontal-Mirrored 4-Bucket Own-King PSQT + Phase
     for (int ci = 0; ci < COLOR_NB; ++ci) {
         Color c = static_cast<Color>(ci);
         int sign = (ci == WHITE) ? 1 : -1;
         Square ksq = pos.king_sq(c);
-        int kidx = (ci == WHITE) ? (ksq ^ 56) : ksq;
+        int bucket = king_bucket(c, ksq);
+        int kidx = kb_sq_idx(c, ksq, ksq);
         add(P_PST_KING + kidx, sign, 1);
 
         for (int pt = PAWN; pt <= QUEEN; ++pt) {
             Bitboard b = pos.pieces(c, static_cast<PieceType>(pt));
-            int pst_base = P_PST_PAWN + (pt - PAWN) * 64;
+            int pt_i = pt - PAWN;
+            int pst_base = P_PST_PAWN + pt_i * 64;
+            int kb_base = kb_delta_param(bucket, pt_i, 0);
             while (b) {
                 Square sq = bb::pop_lsb(b);
-                int idx = (ci == WHITE) ? (sq ^ 56) : sq;
-                add(P_MAT_BASE + (pt - PAWN), sign, 1);
+                int idx = kb_sq_idx(c, ksq, sq);
+                add(P_MAT_BASE + pt_i, sign, 1);
                 add(pst_base + idx, sign, 1);
+                add(kb_base + idx, sign, 1);
                 phase += PHASE_WEIGHT[pt];
             }
         }
@@ -1613,43 +1651,38 @@ void write_weights_inc(const std::string& path, const std::vector<double>& w) {
     auto ks = [&](int k) -> int { return r(w[ks_idx(k)]); };
     auto ini = [&](int i) -> int { return r(w[init_idx(i)]); };
 
-    out << "// Auto-generated by engines/uci-vijo-neo/tools/texel_tune.cpp (v0.11.0 Eval v3 Texel-tuned weights)\n\n";
+    out << "// Auto-generated by engines/uci-vijo-neo/tools/texel_tune.cpp (v0.12.0 Eval v4 4-Bucket King-Relative PSQT)\n\n";
 
-    out << "constexpr int32_t PIECE_VALUE[PIECE_TYPE_NB] = {\n";
-    out << "    S(0, 0),\n";
-    for (int pt = 0; pt < 5; ++pt) {
-        out << "    S(" << mg(P_MAT_BASE + pt) << ", " << eg(P_MAT_BASE + pt) << "),\n";
-    }
-    out << "    S(0, 0)\n};\n\n";
-
-    auto emit_pst = [&](const char* name, int base, bool is_eg) {
-        out << "constexpr int " << name << "[64] = {\n";
-        for (int row = 0; row < 8; ++row) {
-            out << "    ";
-            for (int col = 0; col < 8; ++col) {
-                int idx = row * 8 + col;
-                int v = is_eg ? eg(base + idx) : mg(base + idx);
-                out << std::setw(4) << v;
-                if (idx < 63) out << ",";
-                if (col < 7) out << " ";
+    // Pre-baked Material + Base PSQT + King-Bucket Delta lookup table:
+    // Indexed as KB_PSQT[bucket][pt][sq ^ rel_flip] (0..3, NO_PIECE_TYPE..KING, 0..63).
+    out << "constexpr int32_t KB_PSQT[4][PIECE_TYPE_NB][64] = {\n";
+    for (int b = 0; b < NUM_KING_BUCKETS; ++b) {
+        out << "    { // Bucket " << b << "\n";
+        for (int pt = 0; pt < PIECE_TYPE_NB; ++pt) {
+            out << "        { // PieceType " << pt << "\n";
+            for (int row = 0; row < 8; ++row) {
+                out << "            ";
+                for (int col = 0; col < 8; ++col) {
+                    int idx = row * 8 + col;
+                    int mv = 0, ev = 0;
+                    if (pt >= PAWN && pt <= QUEEN) {
+                        int pt_i = pt - PAWN;
+                        mv = mg(P_MAT_BASE + pt_i) + mg(P_PST_PAWN + pt_i * 64 + idx) + mg(kb_delta_param(b, pt_i, idx));
+                        ev = eg(P_MAT_BASE + pt_i) + eg(P_PST_PAWN + pt_i * 64 + idx) + eg(kb_delta_param(b, pt_i, idx));
+                    } else if (pt == KING) {
+                        mv = mg(P_PST_KING + idx);
+                        ev = eg(P_PST_KING + idx);
+                    }
+                    out << "S(" << std::setw(4) << mv << "," << std::setw(4) << ev << ")";
+                    if (idx < 63) out << ", ";
+                }
+                out << "\n";
             }
-            out << "\n";
+            out << "        }" << (pt + 1 < PIECE_TYPE_NB ? "," : "") << "\n";
         }
-        out << "};\n\n";
-    };
-
-    emit_pst("MG_PAWN_PST", P_PST_PAWN, false);
-    emit_pst("EG_PAWN_PST", P_PST_PAWN, true);
-    emit_pst("MG_KNIGHT_PST", P_PST_KNIGHT, false);
-    emit_pst("EG_KNIGHT_PST", P_PST_KNIGHT, true);
-    emit_pst("MG_BISHOP_PST", P_PST_BISHOP, false);
-    emit_pst("EG_BISHOP_PST", P_PST_BISHOP, true);
-    emit_pst("MG_ROOK_PST", P_PST_ROOK, false);
-    emit_pst("EG_ROOK_PST", P_PST_ROOK, true);
-    emit_pst("MG_QUEEN_PST", P_PST_QUEEN, false);
-    emit_pst("EG_QUEEN_PST", P_PST_QUEEN, true);
-    emit_pst("MG_KING_PST", P_PST_KING, false);
-    emit_pst("EG_KING_PST", P_PST_KING, true);
+        out << "    }" << (b + 1 < NUM_KING_BUCKETS ? "," : "") << "\n";
+    }
+    out << "};\n\n";
 
     auto emit_s = [&](const char* name, int p) {
         out << "constexpr int32_t " << name << " = S(" << mg(p) << ", " << eg(p) << ");\n";
@@ -1814,15 +1847,16 @@ int main(int argc, char** argv) {
     zobrist::init();
 
     std::string epd_path;
-    std::string out_inc = "/tmp/texel_v0110_weights.inc";
-    std::string out_raw = "/tmp/texel_v0110_weights.txt";
-    std::string out_json = "/tmp/texel_v0110_summary.json";
+    std::string out_inc = "/tmp/vijo-v0120-epd/eval_weights.inc";
+    std::string out_raw = "/tmp/vijo-v0120-epd/texel_v0120_weights.txt";
+    std::string out_json = "/tmp/vijo-v0120-epd/texel_v0120_summary.json";
     std::string verify_weights_path;
-    int epochs = 200;
+    int epochs = 120;
     int threads = 2;
     int verify_parity = 0;
-    double lr = 1.8;
+    double lr = 1.6;
     double l2 = 1.5e-9;
+    double l2_kb = 5.0e-9;
     double eval_blend = 0.75;
     double sf_scale = 400.0;
     double fixed_K = 315.0;
@@ -1839,9 +1873,10 @@ int main(int argc, char** argv) {
         else if (arg == "--out-raw") out_raw = next();
         else if (arg == "--out-json") out_json = next();
         else if (arg == "--epochs") epochs = std::stoi(next());
-        else if (arg == "--threads") threads = std::clamp(std::stoi(next()), 1, 2);
+        else if (arg == "--threads") threads = std::clamp(std::stoi(next()), 1, 3);
         else if (arg == "--lr") lr = std::stod(next());
         else if (arg == "--l2") l2 = std::stod(next());
+        else if (arg == "--l2-kb") l2_kb = std::stod(next());
         else if (arg == "--eval-blend") eval_blend = std::stod(next());
         else if (arg == "--sf-scale") sf_scale = std::stod(next());
         else if (arg == "--K") fixed_K = std::stod(next());
@@ -1852,14 +1887,14 @@ int main(int argc, char** argv) {
     }
 
     if (epd_path.empty()) {
-        std::cerr << "Usage: texel_tune --epd <path> [--epochs 150] [--threads 2] [--verify-parity N]\n";
+        std::cerr << "Usage: texel_tune --epd <path> [--epochs 120] [--threads 2] [--verify-parity N]\n";
         return 1;
     }
 
-    std::vector<double> w_prior, w_v0100;
+    std::vector<double> w_prior, w_v0110;
     std::vector<uint8_t> frozen;
-    init_v0100_weights(w_prior, frozen);
-    w_v0100 = w_prior;
+    init_v0110_weights(w_prior, frozen);
+    w_v0110 = w_prior;
 
     // Parity verification mode: compare Evaluator::evaluate() against forward_sample(rounded_w)
     if (verify_parity > 0) {
@@ -1935,8 +1970,8 @@ int main(int argc, char** argv) {
 
     std::vector<Sample> samples;
     std::vector<SparseFeat> pool;
-    samples.reserve(950000);
-    pool.reserve(950000 * 68);
+    samples.reserve(1150000);
+    pool.reserve(1150000ULL * 88ULL);
 
     Evaluator base_ev;
     Metrics eval_cpp_val;
@@ -1944,6 +1979,7 @@ int main(int argc, char** argv) {
     size_t skipped_see = 0;
     size_t train_cnt = 0;
     size_t val_cnt = 0;
+    std::array<size_t, NUM_KING_BUCKETS> bucket_counts{};
 
     std::string line;
     Position pos;
@@ -1989,6 +2025,8 @@ int main(int argc, char** argv) {
             ++eval_cpp_val.count;
         }
 
+        ++bucket_counts[king_bucket(WHITE, pos.king_sq(WHITE))];
+        ++bucket_counts[king_bucket(BLACK, pos.king_sq(BLACK))];
         extract_features(pos, s, pool);
         samples.push_back(s);
         if (s.is_val) ++val_cnt;
@@ -2007,36 +2045,40 @@ int main(int argc, char** argv) {
     std::cout << "Loaded " << samples.size() << " quiet positions (from " << lines_read
               << " lines, SEE-filtered=" << skipped_see
               << ", train=" << train_cnt << ", val=" << val_cnt
-              << ", sparse_nnz=" << pool.size() << ")\n" << std::flush;
+              << ", sparse_nnz=" << pool.size() << ")\n"
+              << "King bucket counts (sides): B0=" << bucket_counts[0]
+              << " B1=" << bucket_counts[1]
+              << " B2=" << bucket_counts[2]
+              << " B3=" << bucket_counts[3] << "\n" << std::flush;
 
     if (train_cnt < 1000 || val_cnt < 100) {
         std::cerr << "Insufficient samples!\n";
         return 1;
     }
 
-    double K = (fixed_K > 0.0) ? fixed_K : find_optimal_K(samples, pool, w_v0100, threads);
-    Metrics init_tr = evaluate_split(samples, pool, w_v0100, K, false, threads);
-    Metrics init_va = evaluate_split(samples, pool, w_v0100, K, true, threads);
+    double K = (fixed_K > 0.0) ? fixed_K : find_optimal_K(samples, pool, w_v0110, threads);
+    Metrics init_tr = evaluate_split(samples, pool, w_v0110, K, false, threads);
+    Metrics init_va = evaluate_split(samples, pool, w_v0110, K, true, threads);
 
     std::cout << std::fixed << std::setprecision(2)
               << "Calibrated K: " << K << " | TOTAL_PARAMS=" << TOTAL_PARAMS << "\n"
               << std::setprecision(6)
-              << "Baseline v0.10.0 (tuner) | train_bce=" << init_tr.bce << " val_bce=" << init_va.bce
+              << "Baseline v0.11.0 (tuner init) | train_bce=" << init_tr.bce << " val_bce=" << init_va.bce
               << " | val_mse=" << init_va.mse
               << " | val_rmse_cp=" << std::setprecision(1) << init_va.rmse_cp
               << " | mean|pred|=" << init_va.mean_abs_pred
               << " mean|sf|=" << init_va.mean_abs_sf << "\n" << std::flush;
     if (measure_eval_cpp_val && eval_cpp_val.count > 0) {
         std::cout << std::fixed << std::setprecision(6)
-                  << "Baseline v0.10.0 (eval.cpp exact) | val_bce=" << eval_cpp_val.bce
+                  << "Baseline v0.11.0 (eval.cpp exact) | val_bce=" << eval_cpp_val.bce
                   << " | val_mse=" << eval_cpp_val.mse
                   << " | val_rmse_cp=" << std::setprecision(1) << eval_cpp_val.rmse_cp
                   << " | mean|pred|=" << eval_cpp_val.mean_abs_pred << "\n" << std::flush;
     }
 
-    // Adam optimization with mild L2 regularization towards priors
+    // Adam optimization with mild L2 regularization towards priors (stronger L2 on delta_kb)
     std::vector<double> w = w_prior;
-    std::vector<double> best_w = w_v0100;
+    std::vector<double> best_w = w_v0110;
     double best_val_bce = init_va.bce;
 
     std::vector<double> m1(TOTAL_PARAMS, 0.0);
@@ -2128,17 +2170,25 @@ int main(int argc, char** argv) {
             double b1_corr = 1.0 - std::pow(BETA1, step);
             double b2_corr = 1.0 - std::pow(BETA2, step);
 
+            const int kb_p_start = mg_idx(P_KB_DELTA_BASE);
+            const int kb_p_end = NUM_TAPERED * 2;
             for (int p = 0; p < TOTAL_PARAMS; ++p) {
                 if (frozen[p]) continue;
                 double gp = 0.0;
                 for (int t = 0; t < threads; ++t) gp += thread_grads[t][p];
-                gp = gp * inv_n + 2.0 * l2 * (w[p] - w_prior[p]);
+                double reg = (p >= kb_p_start && p < kb_p_end) ? l2_kb : l2;
+                gp = gp * inv_n + 2.0 * reg * (w[p] - w_prior[p]);
 
                 m1[p] = BETA1 * m1[p] + (1.0 - BETA1) * gp;
                 m2[p] = BETA2 * m2[p] + (1.0 - BETA2) * gp * gp;
                 double mhat = m1[p] / b1_corr;
                 double vhat = m2[p] / b2_corr;
                 w[p] -= cos_lr * mhat / (std::sqrt(vhat) + EPS);
+            }
+
+            // Clamp king-bucket PSQT deltas to prevent overfitting on rare squares
+            for (int p = kb_p_start; p < kb_p_end; ++p) {
+                w[p] = std::clamp(w[p], -120.0, 120.0);
             }
 
             // Clamp non-linear king safety and structural parameters to physically sane bounds
@@ -2207,7 +2257,7 @@ int main(int argc, char** argv) {
     Metrics fin_tr = evaluate_split(samples, pool, w_round, K, false, threads);
     Metrics fin_va = evaluate_split(samples, pool, w_round, K, true, threads);
 
-    std::cout << "\n=== FINAL ROUNDED v0.11.0 EVAL V3 WEIGHTS ===\n"
+    std::cout << "\n=== FINAL ROUNDED v0.12.0 EVAL V4 (KB-PSQT) WEIGHTS ===\n"
               << std::fixed << std::setprecision(6)
               << "Train BCE: " << init_tr.bce << " -> " << fin_tr.bce
               << " (delta=" << std::showpos << (fin_tr.bce - init_tr.bce) << std::noshowpos << ")\n"
@@ -2263,9 +2313,9 @@ int main(int argc, char** argv) {
        << "  \"epochs\": " << epochs << ",\n"
        << "  \"l2\": " << std::scientific << l2 << std::fixed << ",\n"
        << std::setprecision(6)
-       << "  \"v0100_eval_cpp_val_bce\": " << eval_cpp_val.bce << ",\n"
-       << "  \"v0100_eval_cpp_val_mse\": " << eval_cpp_val.mse << ",\n"
-       << "  \"v0100_eval_cpp_val_rmse_cp\": " << std::setprecision(2) << eval_cpp_val.rmse_cp << ",\n"
+       << "  \"v0110_eval_cpp_val_bce\": " << eval_cpp_val.bce << ",\n"
+       << "  \"v0110_eval_cpp_val_mse\": " << eval_cpp_val.mse << ",\n"
+       << "  \"v0110_eval_cpp_val_rmse_cp\": " << std::setprecision(2) << eval_cpp_val.rmse_cp << ",\n"
        << std::setprecision(6)
        << "  \"init_train_bce\": " << init_tr.bce << ",\n"
        << "  \"init_val_bce\": " << init_va.bce << ",\n"
