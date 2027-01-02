@@ -214,6 +214,16 @@ def build_neo_uci_options(neo_cmd: list[str], args: argparse.Namespace) -> dict[
                 f"[neo] --explainer-model file not found ({exp_path}); skipping ExplainModelFile",
                 flush=True,
             )
+
+    nnue_file = getattr(args, "nnue_file", None)
+    if nnue_file:
+        nnue_path = Path(nnue_file).expanduser()
+        if not nnue_path.is_file():
+            print(
+                f"[neo] --nnue-file not found ({nnue_path}); passing EvalFile anyway",
+                flush=True,
+            )
+        opts["EvalFile"] = str(nnue_path)
     return opts
 
 
@@ -1369,6 +1379,8 @@ def run_rung(
             neo_model_parts.append(f"Model={Path(neo_options['ModelFile']).name}")
     if neo_options.get("ExplainModelFile"):
         neo_model_parts.append(f"Explainer={Path(neo_options['ExplainModelFile']).name}")
+    if neo_options.get("EvalFile"):
+        neo_model_parts.append(f"NNUE={Path(neo_options['EvalFile']).name}")
     neo_model_desc = f"{NEO_NAME} ({', '.join(neo_model_parts)})"
 
     state: dict[str, Any] = {
@@ -2241,6 +2253,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--explainer-model",
         default=None,
         help="Optional Explainer .vslm model path (ExplainModelFile UCI option).",
+    )
+    parser.add_argument(
+        "--nnue-file",
+        default=None,
+        help="Optional NNUE .vnnue eval file path (EvalFile UCI option).",
     )
     parser.add_argument(
         "--explain-moves",

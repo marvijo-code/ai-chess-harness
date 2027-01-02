@@ -49,6 +49,7 @@ const char* BENCH_FENS[] = {
 UciTfEngine::UciTfEngine(const std::string& argv0) : searcher_(stop_flag_) {
     pos_.set_startpos();
     searcher_.auto_load_model(argv0);
+    searcher_.auto_load_eval_file(argv0);
     searcher_.auto_load_explainer_model(argv0);
 }
 
@@ -129,6 +130,17 @@ void UciTfEngine::handle_setoption(const std::string& line) {
         if (!searcher_.load_explainer_model(value, &err)) {
             std::cout << "info string vslm load failed (" << err << "), using plain_template_v1" << std::endl;
         }
+    } else if (lname == "evalfile") {
+        if (value == "<empty>") value.clear();
+        std::string err;
+        bool ok = searcher_.set_eval_file(value, &err);
+        if (!value.empty() && !ok) {
+            std::cout << "info string nnue load failed (" << err << "), falling back to HCE" << std::endl;
+        }
+    } else if (lname == "usennue") {
+        std::string lv = to_lower(value);
+        bool enable = (lv == "true" || lv == "1" || lv == "on" || lv == "yes");
+        searcher_.set_use_nnue(enable);
     }
 }
 
@@ -307,6 +319,8 @@ void UciTfEngine::loop() {
             std::cout << "id name " << TF_ENGINE_NAME << " " << TF_ENGINE_VERSION << "\n"
                       << "id author " << ENGINE_AUTHOR << "\n"
                       << "option name ModelFile type string default <empty>\n"
+                      << "option name EvalFile type string default <empty>\n"
+                      << "option name UseNNUE type check default true\n"
                       << "option name SearchMode type combo default hybrid var hybrid var puct\n"
                       << "option name Threads type spin default 1 min 1 max 4\n"
                       << "option name MaxNodes type spin default 256 min 1 max 100000\n"
