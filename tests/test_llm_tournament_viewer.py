@@ -1382,17 +1382,21 @@ console.log(JSON.stringify({ canonCases, grouped, climbs, board }));
         )
         self.assertNotIn("Stockfish 19", board_models)
         board_map = {r["model"]: r for r in res["board"]}
-        self.assertEqual(board_map["uci_carlsen_mind"]["depthLabel"], "Depth 7")
+        self.assertEqual(board_map["uci_carlsen_mind"]["depthLabel"], "Beat D6 \u00b7 at D7")
+        self.assertEqual(board_map["uci_carlsen_mind"]["beatenDepth"], 6)
+        self.assertEqual(board_map["uci_carlsen_mind"]["activeDepth"], 7)
         self.assertEqual(board_map["uci_carlsen_mind"]["wins"], 10)
         self.assertEqual(board_map["uci_carlsen_mind"]["runners_up"], 3)
-        self.assertEqual(board_map["uci_natural_theory"]["depthLabel"], "Depth 5")
+        self.assertEqual(board_map["uci_natural_theory"]["depthLabel"], "Beat D4 \u00b7 at D5")
         self.assertEqual(board_map["uci_natural_theory"]["runners_up"], 2)
-        self.assertEqual(board_map["Queen (pawn-8 4-bit)"]["depthLabel"], "Depth 4")
-        self.assertEqual(board_map["uci-vijo-neo"]["depthLabel"], "Depth 3")
+        self.assertEqual(board_map["Queen (pawn-8 4-bit)"]["depthLabel"], "Beat D3 \u00b7 at D4")
+        self.assertEqual(board_map["uci-vijo-neo"]["depthLabel"], "Beat D2 \u00b7 at D3")
         self.assertEqual(board_map["uci-vijo-neo"]["status"], "LIVE")
-        self.assertEqual(board_map["uci-vijo-op"]["depthLabel"], "Depth 2")
+        self.assertEqual(board_map["uci-vijo-op"]["depthLabel"], "Beat D2")
+        self.assertEqual(board_map["uci-vijo-op"]["beatenDepth"], 2)
         self.assertEqual(board_map["uci-vijo-op"]["wins"], 2)
-        self.assertEqual(board_map["ai_natural_neon"]["depthLabel"], "Depth 1")
+        self.assertEqual(board_map["ai_natural_neon"]["depthLabel"], "Trying D1")
+        self.assertEqual(board_map["ai_natural_neon"]["beatenDepth"], 0)
 
     @unittest.skipUnless(NODE, "node is not installed")
     def test_vijo_neo_3m0_renders_cleanly_in_viewer(self):
@@ -1494,9 +1498,195 @@ console.log(JSON.stringify({ idsBefore, idsAfter, board }));
         )
         self.assertEqual(res["idsAfter"], [])
         board_map = {r["model"]: r for r in res["board"]}
-        self.assertEqual(board_map["Queen (pawn-8 4-bit)"]["depthLabel"], "Depth 5")
-        self.assertEqual(board_map["uci_carlsen_mind"]["depthLabel"], "Depth 7")
-        self.assertEqual(board_map["uci_natural_theory"]["depthLabel"], "Depth 5")
+        self.assertEqual(board_map["Queen (pawn-8 4-bit)"]["depthLabel"], "Beat D4 \u00b7 at D5")
+        self.assertEqual(board_map["uci_carlsen_mind"]["depthLabel"], "Beat D6 \u00b7 at D7")
+        self.assertEqual(board_map["uci_natural_theory"]["depthLabel"], "Beat D4 \u00b7 at D5")
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_leaderboard_beaten_vs_active_depth_sorting_and_labels(self):
+        page = viewer.PAGE
+        self.assertIn('<th class="num">SF19 Rung</th>', page)
+        self.assertIn("#engineLeaderboardCard td.elb-depth {", page)
+        self.assertIn('class="elb-depth" title="${esc(r.depthTitle)}"', page)
+
+        src = page[page.index("// CLIMBS-START"):page.index("// CLIMBS-END")]
+        script = src + r"""
+const tours = {
+  current: "vijo-neo-sf19-d8-a1-x",
+  tournaments: [
+    // Explicit steps: beat 1..7, currently live at 8
+    {
+      id: "vijo-neo-sf19-d8-a1-x",
+      title: "uci-vijo-neo vs Stockfish 19 Depth 8",
+      finished: false,
+      updated_epoch_ms: 990000,
+      players: ["uci-vijo-neo", "Stockfish 19"],
+      created_at: "2027-01-02T00:00:00Z",
+    },
+    // Won D5 cleanly, no higher rung -> Beat D5 (must outrank Beat D4 * at D6!)
+    {
+      id: "vijo-op-d5-a1-x",
+      title: "uci-vijo-op ladder depth 5",
+      finished: true,
+      champion: "uci-vijo-op v0.2.0",
+      players: ["uci-vijo-op v0.2.0", "Stockfish 19"],
+      created_at: "2027-01-01T18:00:00Z",
+    },
+    // Won D4, lost D6 -> Beat D4 * at D6 (ranks BELOW Beat D5, ABOVE Beat D4 * at D5)
+    {
+      id: "carlsen-mind-v0.50-c1-x",
+      title: "Carlsen Mind v0.50",
+      finished: true,
+      champion: "Stockfish 19",
+      players: ["uci_carlsen_mind v0.50", "Stockfish 19"],
+      created_at: "2027-01-01T15:00:00Z",
+    },
+    // Multi-player archive at D5 without steps -> Beat D4 * at D5
+    {
+      id: "carlsen-mind-v0.40-c2-x",
+      title: "Queen vs Natural Theory",
+      finished: true,
+      champion: "Queen (pawn-8 4-bit)",
+      players: ["Queen (pawn-8 4-bit)", "uci_natural_theory", "Stockfish 19"],
+      created_at: "2027-01-01T12:00:00Z",
+    },
+    // Abandoned match with champion set must NOT count as beaten
+    {
+      id: "aichess-neon-d4-a1-x",
+      title: "ai_natural_neon vs SF19 depth 4",
+      finished: true,
+      abandoned: true,
+      champion: "ai_natural_neon",
+      players: ["ai_natural_neon", "Stockfish 19"],
+      created_at: "2027-01-01T10:00:00Z",
+    },
+    // Lost D1 -> Trying D1 (1v1 match ladder state with no steps cleared)
+    {
+      id: "other-no-win-d1",
+      title: "NoWinEngine vs SF19 depth 1",
+      finished: true,
+      champion: "Stockfish 19",
+      players: ["NoWinEngine", "Stockfish 19"],
+      created_at: "2027-01-01T08:00:00Z",
+    },
+    // No ladder or depth recorded anywhere -> "-"
+    {
+      id: "other-no-depth",
+      title: "NoDepthEngine vs Stockfish 19",
+      finished: true,
+      champion: "Stockfish 19",
+      players: ["NoDepthEngine", "Stockfish 19"],
+      created_at: "2027-01-01T06:00:00Z",
+    },
+  ],
+};
+const live = {
+  id: "vijo-neo-sf19-d8-a1-x",
+  title: "uci-vijo-neo vs Stockfish 19 Depth 8",
+  finished: false,
+  updated_epoch_ms: 990000,
+  players: [{ name: "uci-vijo-neo" }, { name: "Stockfish 19" }],
+  ladder: {
+    player: "Stockfish 19",
+    start_depth: 1,
+    players: {
+      "uci-vijo-neo": {
+        depth: 8,
+        steps: [{ depth: 1 }, { depth: 2 }, { depth: 3 }, { depth: 4 }, { depth: 5 }, { depth: 6 }, { depth: 7 }],
+      },
+    },
+  },
+};
+const cache = {
+  "carlsen-mind-v0.50-c1-x": {
+    id: "carlsen-mind-v0.50-c1-x",
+    ladder: {
+      start_depth: 1,
+      players: {
+        "uci_carlsen_mind v0.50": {
+          depth: 6,
+          steps: [{ depth: 1 }, { depth: 2 }, { depth: 3 }, { depth: 4 }],
+        },
+      },
+    },
+  },
+  "carlsen-mind-v0.40-c2-x": {
+    id: "carlsen-mind-v0.40-c2-x",
+    ladder: {
+      start_depth: 1,
+      players: {
+        "Queen (pawn-8 4-bit)": { depth: 5 },
+        "uci_natural_theory": { depth: 3 },
+      },
+    },
+  },
+  "aichess-neon-d4-a1-x": {
+    id: "aichess-neon-d4-a1-x",
+    abandoned: true,
+    ladder: {
+      start_depth: 4,
+      players: {
+        "ai_natural_neon": { depth: 4, steps: [] },
+      },
+    },
+  },
+  "other-no-win-d1": {
+    id: "other-no-win-d1",
+    ladder: {
+      start_depth: 1,
+      players: {
+        "NoWinEngine": { depth: 1, steps: [] },
+      },
+    },
+  },
+};
+const board = engineLeaderboardRows(tours, live, null, cache, 1000000);
+const labels = {
+  none: formatDepthLabel(null, null),
+  d7_d8: formatDepthLabel(7, 8),
+  d5_same: formatDepthLabel(5, 5),
+  d5_only: formatDepthLabel(5, null),
+  try_d1: formatDepthLabel(0, 1),
+  d8_unl: formatDepthLabel(8, "unlimited"),
+  unl: formatDepthLabel("unlimited", "unlimited"),
+};
+console.log(JSON.stringify({ board, labels }));
+"""
+        out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60, check=True)
+        res = json.loads(out.stdout)
+        models = [r["model"] for r in res["board"]]
+        self.assertEqual(
+            models,
+            ["uci-vijo-neo", "uci-vijo-op", "uci_carlsen_mind", "Queen (pawn-8 4-bit)", "uci_natural_theory", "ai_natural_neon", "NoWinEngine", "NoDepthEngine"],
+        )
+        by_m = {r["model"]: r for r in res["board"]}
+        self.assertEqual(by_m["uci-vijo-neo"]["depthLabel"], "Beat D7 \u00b7 at D8")
+        self.assertEqual(by_m["uci-vijo-neo"]["beatenDepth"], 7)
+        self.assertEqual(by_m["uci-vijo-neo"]["activeDepth"], 8)
+        self.assertEqual(by_m["uci-vijo-neo"]["depthTitle"], "Beat Stockfish 19 Depth 7; currently at Depth 8")
+        self.assertEqual(by_m["uci-vijo-op"]["depthLabel"], "Beat D5")
+        self.assertEqual(by_m["uci-vijo-op"]["beatenDepth"], 5)
+        self.assertEqual(by_m["uci_carlsen_mind"]["depthLabel"], "Beat D4 \u00b7 at D6")
+        self.assertEqual(by_m["uci_carlsen_mind"]["beatenDepth"], 4)
+        self.assertEqual(by_m["uci_carlsen_mind"]["activeDepth"], 6)
+        self.assertEqual(by_m["Queen (pawn-8 4-bit)"]["depthLabel"], "Beat D4 \u00b7 at D5")
+        self.assertEqual(by_m["uci_natural_theory"]["depthLabel"], "Beat D2 \u00b7 at D3")
+        self.assertEqual(by_m["ai_natural_neon"]["depthLabel"], "Trying D4")
+        self.assertEqual(by_m["ai_natural_neon"]["beatenDepth"], 0)
+        self.assertEqual(by_m["NoWinEngine"]["depthLabel"], "Trying D1")
+        self.assertEqual(by_m["NoWinEngine"]["beatenDepth"], 0)
+        self.assertEqual(by_m["NoDepthEngine"]["depthLabel"], "-")
+        self.assertIsNone(by_m["NoDepthEngine"]["beatenDepth"])
+
+        self.assertEqual(res["labels"], {
+            "none": "-",
+            "d7_d8": "Beat D7 \u00b7 at D8",
+            "d5_same": "Beat D5",
+            "d5_only": "Beat D5",
+            "try_d1": "Trying D1",
+            "d8_unl": "Beat D8 \u00b7 at Unl",
+            "unl": "Beat Unlimited",
+        })
 
 
 
