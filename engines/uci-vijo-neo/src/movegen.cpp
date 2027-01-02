@@ -1,6 +1,7 @@
 #include "movegen.hpp"
 #include "bitboard.hpp"
 
+#include <cassert>
 #include <iostream>
 
 namespace vijo::movegen {
@@ -289,6 +290,8 @@ uint64_t perft(Position& pos, int depth) {
     Bitboard pinned = chk ? 0ULL : pos.pinned_pieces(pos.side_to_move());
 
     if (depth == 1) {
+        assert(pos.minor_hash() == pos.compute_minor_hash_scratch());
+        assert(pos.major_hash() == pos.compute_major_hash_scratch());
         uint64_t legal = 0;
         for (int i = 0; i < list.count; ++i) {
             if (pos.is_legal_fast(list.moves[i], pinned, chk)) ++legal;
@@ -303,6 +306,10 @@ uint64_t perft(Position& pos, int depth) {
         pos.make_move(m);
         nodes += perft(pos, depth - 1);
         pos.unmake_move();
+        if (depth == 2) {
+            assert(pos.minor_hash() == pos.compute_minor_hash_scratch());
+            assert(pos.major_hash() == pos.compute_major_hash_scratch());
+        }
     }
     return nodes;
 }

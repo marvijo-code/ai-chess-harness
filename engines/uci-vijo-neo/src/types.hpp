@@ -9,7 +9,7 @@ using Bitboard = uint64_t;
 using Move = uint16_t;
 
 constexpr const char* ENGINE_NAME = "uci-vijo-neo";
-constexpr const char* ENGINE_VERSION = "v0.19.0";
+constexpr const char* ENGINE_VERSION = "v0.20.0";
 constexpr const char* ENGINE_AUTHOR = "Marvijo";
 
 constexpr int MAX_PLY = 128;

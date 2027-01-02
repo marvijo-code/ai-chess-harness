@@ -16,6 +16,8 @@ struct UndoInfo {
     uint64_t hash;
     uint64_t pawn_hash;
     uint64_t non_pawn_hash[COLOR_NB];
+    uint64_t minor_hash;
+    uint64_t major_hash;
 };
 
 class Position {
@@ -54,6 +56,10 @@ public:
     uint64_t hash() const { return hash_; }
     uint64_t pawn_hash() const { return pawn_hash_; }
     uint64_t non_pawn_hash(Color c) const { return non_pawn_hash_[c]; }
+    uint64_t minor_hash() const { return minor_hash_; }
+    uint64_t major_hash() const { return major_hash_; }
+    uint64_t compute_minor_hash_scratch() const;
+    uint64_t compute_major_hash_scratch() const;
     int game_ply() const { return static_cast<int>(history_.size()); }
 
     bool is_square_attacked(Square sq, Color by) const;
@@ -96,6 +102,8 @@ private:
     uint64_t hash_ = 0;
     uint64_t pawn_hash_ = 0;
     uint64_t non_pawn_hash_[COLOR_NB] = {};
+    uint64_t minor_hash_ = 0;
+    uint64_t major_hash_ = 0;
 
     std::vector<UndoInfo> history_;
 };

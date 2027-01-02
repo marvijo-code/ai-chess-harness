@@ -137,7 +137,7 @@ private:
     int adjust_eval(const WorkerState& w, const Position& pos, int raw_eval, const StackEntry* ss = nullptr) const;
     void update_corr_hist(WorkerState& w, const Position& pos, int depth, int static_eval, int best_score, const StackEntry* ss);
 
-    int qsearch(WorkerState& w, Position& pos, int alpha, int beta, int ply, StackEntry* ss);
+    int qsearch(WorkerState& w, Position& pos, int alpha, int beta, int ply, StackEntry* ss, int qs_ply = 0);
     int negamax(WorkerState& w, Position& pos, int depth, int alpha, int beta, int ply, bool pv_node, StackEntry* ss, bool cut_node, bool in_check);
 
     void score_moves(WorkerState& w, const Position& pos, const MoveList& list, int* scores, Move tt_move, int ply, const StackEntry* ss) const;
