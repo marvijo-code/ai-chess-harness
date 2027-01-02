@@ -149,6 +149,7 @@ private:
 
     std::vector<Node> nodes_;
     std::vector<Edge> edges_;
+    int last_tf_ms_ = 150;
 };
 
 } // namespace vijo::tf

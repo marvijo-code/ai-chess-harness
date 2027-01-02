@@ -35,9 +35,10 @@ constexpr int EVAL_SCALE       = 400;
 constexpr uint32_t FORMAT_VERSION    = 1;
 constexpr uint32_t FORMAT_VERSION_V2 = 2;
 constexpr uint32_t FORMAT_VERSION_V3 = 3;
-constexpr uint32_t FLAG_RESIDUAL     = 1u;
-constexpr uint32_t FLAG_WDL_TRAINED  = 2u;
-constexpr uint32_t FLAG_KNOWN_MASK   = FLAG_RESIDUAL | FLAG_WDL_TRAINED;
+constexpr uint32_t FLAG_RESIDUAL      = 1u;
+constexpr uint32_t FLAG_WDL_TRAINED   = 2u;
+constexpr uint32_t FLAG_WIDE_RESIDUAL = 4u;
+constexpr uint32_t FLAG_KNOWN_MASK    = FLAG_RESIDUAL | FLAG_WDL_TRAINED | FLAG_WIDE_RESIDUAL;
 constexpr char FORMAT_MAGIC[8]    = {'V', 'N', 'N', 'U', 'E', '0', '1', '\0'};
 constexpr char FORMAT_MAGIC_V2[8] = {'V', 'N', 'N', 'U', 'E', '0', '2', '\0'};
 constexpr char FORMAT_MAGIC_V3[8] = {'V', 'N', 'N', 'U', 'E', '0', '3', '\0'};
@@ -56,6 +57,14 @@ constexpr int RESIDUAL_V3_CLAMP_CP       = 140;
 constexpr int RESIDUAL_V3_LAZY_SKIP_CP   = 500;
 constexpr int RESIDUAL_V3_LAZY_MARGIN_CP = 160;
 
+// Wide-clamp Residual NNUE v3 guardrails (vijo-neo-v6-8kb-res, FLAG_WIDE_RESIDUAL or H >= 512)
+// Trained 1:1 against exact classical eval with +-500 cp authority for endgames and fortresses.
+constexpr int RESIDUAL_WIDE_SCALE_NUM      = 1;
+constexpr int RESIDUAL_WIDE_SCALE_DEN      = 1;
+constexpr int RESIDUAL_WIDE_CLAMP_CP       = 500;
+constexpr int RESIDUAL_WIDE_LAZY_SKIP_CP   = 1200;
+constexpr int RESIDUAL_WIDE_LAZY_MARGIN_CP = 520;
+
 inline int scale_clamp_residual(int raw_res, int halfmove_clock) {
     int res = (raw_res * RESIDUAL_SCALE_NUM) / RESIDUAL_SCALE_DEN;
     res = std::clamp(res, -RESIDUAL_CLAMP_CP, RESIDUAL_CLAMP_CP);
@@ -68,6 +77,15 @@ inline int scale_clamp_residual(int raw_res, int halfmove_clock) {
 inline int scale_clamp_residual_kb(int raw_res, int halfmove_clock) {
     int res = (raw_res * RESIDUAL_V3_SCALE_NUM) / RESIDUAL_V3_SCALE_DEN;
     res = std::clamp(res, -RESIDUAL_V3_CLAMP_CP, RESIDUAL_V3_CLAMP_CP);
+    if (halfmove_clock > 20) {
+        res = (res * (200 - std::min(halfmove_clock, 100))) / 180;
+    }
+    return res;
+}
+
+inline int scale_clamp_residual_wide(int raw_res, int halfmove_clock) {
+    int res = (raw_res * RESIDUAL_WIDE_SCALE_NUM) / RESIDUAL_WIDE_SCALE_DEN;
+    res = std::clamp(res, -RESIDUAL_WIDE_CLAMP_CP, RESIDUAL_WIDE_CLAMP_CP);
     if (halfmove_clock > 20) {
         res = (res * (200 - std::min(halfmove_clock, 100))) / 180;
     }
@@ -226,6 +244,10 @@ struct alignas(32) NnueWeights {
         return (flags & FLAG_WDL_TRAINED) != 0u;
     }
 
+    bool is_wide_residual() const {
+        return is_residual() && (((flags & FLAG_WIDE_RESIDUAL) != 0u) || (hidden_size >= 512));
+    }
+
     bool is_king_bucketed() const {
         return king_buckets > 1 || mirrored;
     }
@@ -236,14 +258,17 @@ struct alignas(32) NnueWeights {
 };
 
 inline int residual_lazy_skip_cp(const NnueWeights& w) {
+    if (w.is_wide_residual()) return RESIDUAL_WIDE_LAZY_SKIP_CP;
     return w.is_king_bucketed() ? RESIDUAL_V3_LAZY_SKIP_CP : RESIDUAL_LAZY_SKIP_CP;
 }
 
 inline int residual_lazy_margin_cp(const NnueWeights& w) {
+    if (w.is_wide_residual()) return RESIDUAL_WIDE_LAZY_MARGIN_CP;
     return w.is_king_bucketed() ? RESIDUAL_V3_LAZY_MARGIN_CP : RESIDUAL_LAZY_MARGIN_CP;
 }
 
 inline int scale_clamp_residual(int raw_res, int halfmove_clock, const NnueWeights& w) {
+    if (w.is_wide_residual()) return scale_clamp_residual_wide(raw_res, halfmove_clock);
     return w.is_king_bucketed()
         ? scale_clamp_residual_kb(raw_res, halfmove_clock)
         : scale_clamp_residual(raw_res, halfmove_clock);
