@@ -38,6 +38,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ENGINE_DIR = REPO_ROOT / "engines" / "uci-vijo-neo"
 DEFAULT_OUT_DIR = ENGINE_DIR / "nets"
+DEFAULT_LICHESS_EVAL_URL = "https://database.lichess.org/lichess_db_eval.jsonl.zst"
 EXPECTED_VNNUE_BYTES = 789_538
 _NO_WIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -168,13 +169,15 @@ def main() -> int:
         "gpu_name": gpu_name,
         "torch_version": str(torch.__version__),
         "cpu_count": cpu_count,
+        "colab_shard": None,
         "pgn_dataset": None,
         "datagen": None,
         "training": None,
         "parity": None,
+        "cpp_verify": None,
     }
 
-    # Convert bundled GM/master [%eval ...] PGNs into a 32-byte NNUE shard if present
+    val_shards_dir = WORK / "val_shards"
     pgn_files = sorted(
         p for p in pgn_dir.glob("*")
         if p.is_file() and (
@@ -183,7 +186,178 @@ def main() -> int:
             or p.name.lower().endswith(".pgn.zst")
         )
     ) if pgn_dir.is_dir() else []
-    if pgn_files:
+
+    colab_lichess_eval = str(cfg.get("colab_lichess_eval") or "").strip()
+    if colab_lichess_eval:
+        val_shards_dir.mkdir(parents=True, exist_ok=True)
+        build_jobs = max(1, min(cpu_count, 12))
+        rc, raw = run_step(["make", "-C", str(nnue_dir), f"-j{build_jobs}", "shard"])
+        shard_bin = nnue_dir / "bin" / "build_gpu_shard"
+        if rc != 0 or not shard_bin.is_file():
+            summary["ok"] = False
+            summary["error"] = f"build_gpu_shard_compile_failed_rc_{rc}"
+            summary["colab_shard"] = {"ok": False, "output_tail": raw[-800:]}
+            (OUT / "colab_nnue_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+            return 1
+
+        zstd_bin = shutil.which("zstd") or shutil.which("zstdcat")
+        if not zstd_bin:
+            run_step(["apt-get", "update", "-qq"])
+            run_step(["apt-get", "install", "-y", "-qq", "zstd"])
+            zstd_bin = shutil.which("zstd") or shutil.which("zstdcat")
+
+        if shutil.which("zstd"):
+            zstd_cmd = ["zstd", "-dc"]
+        elif shutil.which("zstdcat"):
+            zstd_cmd = ["zstdcat"]
+        else:
+            try:
+                import zstandard  # noqa: F401
+            except ImportError:
+                run_step([sys.executable, "-m", "pip", "install", "-q", "zstandard"])
+            zstd_cmd = [
+                sys.executable,
+                "-c",
+                (
+                    "import sys, zstandard\n"
+                    "try:\n"
+                    "    zstandard.ZstdDecompressor().copy_stream(sys.stdin.buffer, sys.stdout.buffer)\n"
+                    "except BrokenPipeError:\n"
+                    "    pass\n"
+                ),
+            ]
+
+        target_train = max(1, int(cfg.get("colab_target_train", 5_000_000)))
+        target_val = max(1, int(cfg.get("colab_target_val", 50_000)))
+        max_seconds = max(10, int(cfg.get("colab_shard_max_seconds", 180)))
+        colab_train_out = shards_dir / "vijo_colab_train.bin"
+        colab_val_out = val_shards_dir / "vijo_colab_val.bin"
+        shard_cmd = [
+            str(shard_bin),
+            "--train-out",
+            str(colab_train_out),
+            "--val-out",
+            str(colab_val_out),
+            "--target-train",
+            str(target_train),
+            "--target-val",
+            str(target_val),
+            "--max-seconds",
+            str(max_seconds),
+            "--seed",
+            str(int(cfg.get("seed", 42))),
+        ]
+        if str(cfg.get("mode", "pure")) == "residual":
+            shard_cmd.append("--with-classical")
+        for pgn_p in pgn_files:
+            shard_cmd.extend(["--pgn", str(pgn_p)])
+        shard_cmd.extend(["--lichess-eval", "-"])
+
+        print(
+            f"[vijo-colab] Streaming {colab_lichess_eval} -> {' '.join(zstd_cmd[:2])} -> "
+            f"{' '.join(shard_cmd)}",
+            flush=True,
+        )
+        t_sh = time.time()
+        curl_proc = subprocess.Popen(
+            ["curl", "-fsSL", colab_lichess_eval],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        zstd_proc = subprocess.Popen(
+            zstd_cmd,
+            stdin=curl_proc.stdout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if curl_proc.stdout is not None:
+            curl_proc.stdout.close()
+        shard_proc = subprocess.Popen(
+            shard_cmd,
+            stdin=zstd_proc.stdout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=str(nnue_dir),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if zstd_proc.stdout is not None:
+            zstd_proc.stdout.close()
+
+        shard_rc = -1
+        shard_stdout = ""
+        shard_stderr = ""
+        try:
+            shard_stdout, shard_stderr = shard_proc.communicate(timeout=max_seconds + 180)
+            shard_rc = int(shard_proc.returncode)
+        except subprocess.TimeoutExpired:
+            shard_proc.kill()
+            shard_stdout, shard_stderr = shard_proc.communicate()
+            shard_rc = -1
+        finally:
+            for up_proc in (zstd_proc, curl_proc):
+                if up_proc.poll() is None:
+                    up_proc.terminate()
+            for up_proc in (zstd_proc, curl_proc):
+                try:
+                    up_proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    up_proc.kill()
+                    up_proc.wait(timeout=5)
+                if up_proc.stderr is not None:
+                    try:
+                        up_proc.stderr.close()
+                    except OSError:
+                        pass
+
+        if shard_stderr.strip():
+            for line in shard_stderr.strip().splitlines()[-20:]:
+                print("  ", line, flush=True)
+
+        sh_elapsed = round(time.time() - t_sh, 2)
+        train_bytes = colab_train_out.stat().st_size if colab_train_out.is_file() else 0
+        val_bytes = colab_val_out.stat().st_size if colab_val_out.is_file() else 0
+        train_samples = train_bytes // 32
+        val_samples = val_bytes // 32
+        min_required = min(100_000, target_train)
+        if shard_rc != 0 or not colab_train_out.is_file() or train_samples < min_required:
+            summary["ok"] = False
+            summary["error"] = (
+                f"colab_shard_failed_rc_{shard_rc}_samples_{train_samples}_min_{min_required}"
+            )
+            summary["colab_shard"] = {
+                "ok": False,
+                "returncode": shard_rc,
+                "train_samples": train_samples,
+                "val_samples": val_samples,
+                "elapsed_seconds": sh_elapsed,
+                "stdout_tail": shard_stdout[-600:],
+                "stderr_tail": shard_stderr[-600:],
+            }
+            (OUT / "colab_nnue_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+            return 1
+
+        try:
+            shard_stats = parse_json_tail(shard_stdout)
+        except ValueError:
+            shard_stats = {}
+        shard_stats.update(
+            {
+                "ok": True,
+                "url": colab_lichess_eval,
+                "train_samples": train_samples,
+                "val_samples": val_samples,
+                "train_bytes": train_bytes,
+                "val_bytes": val_bytes,
+                "pgn_files": len(pgn_files),
+                "elapsed_seconds": sh_elapsed,
+            }
+        )
+        summary["colab_shard"] = shard_stats
+
+    # Convert bundled GM/master [%eval ...] PGNs via Python only when build_gpu_shard did not ingest them
+    if pgn_files and not colab_lichess_eval:
         try:
             import chess  # noqa: F401
         except ImportError:
@@ -287,7 +461,6 @@ def main() -> int:
         pass
 
     # Decompress any bundled .bin.zst or .bin.gz shards before training
-    val_shards_dir = WORK / "val_shards"
     for sdir in (shards_dir, val_shards_dir):
         if not sdir.is_dir():
             continue
@@ -450,6 +623,102 @@ def main() -> int:
             if not v3_ver.get("ok"):
                 summary["ok"] = False
                 summary["error"] = "v3_verify_export_mismatch"
+
+        if summary["ok"]:
+            t_cpp = time.time()
+            build_jobs = max(1, min(cpu_count, 12))
+            rc, raw = run_step(["make", "-C", str(engine_dir), "NO_LTO=1", f"-j{build_jobs}"])
+            engine_bin = engine_dir / "bin" / "uci-vijo-neo"
+            if rc != 0 or not engine_bin.is_file():
+                summary["ok"] = False
+                summary["error"] = f"cpp_engine_build_failed_rc_{rc}"
+                summary["cpp_verify"] = {
+                    "ok": False,
+                    "returncode": rc,
+                    "elapsed_seconds": round(time.time() - t_cpp, 2),
+                    "output_tail": raw[-800:],
+                }
+            else:
+                uci_cmds = [
+                    "uci",
+                    f"setoption name EvalFile value {net_out}",
+                    "isready",
+                    "nnuecheck 2000",
+                    "position startpos",
+                    "go depth 8",
+                ]
+                print(f"[vijo-colab] Verifying {net_out.name} in C++ uci-vijo-neo...", flush=True)
+                eng_proc = subprocess.Popen(
+                    [str(engine_bin)],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    cwd=str(engine_dir),
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                )
+                cpp_lines: list[str] = []
+                nnuecheck_line = ""
+                bestmove = ""
+                load_failed = False
+                try:
+                    assert eng_proc.stdin is not None and eng_proc.stdout is not None
+                    eng_proc.stdin.write("\n".join(uci_cmds) + "\n")
+                    eng_proc.stdin.flush()
+                    import select
+
+                    deadline = time.time() + 60.0
+                    while time.time() < deadline:
+                        ready, _, _ = select.select([eng_proc.stdout], [], [], 1.0)
+                        if not ready:
+                            if eng_proc.poll() is not None:
+                                break
+                            continue
+                        line = eng_proc.stdout.readline()
+                        if not line:
+                            break
+                        s = line.strip()
+                        if s:
+                            cpp_lines.append(s)
+                            if "nnue load failed" in s.lower():
+                                load_failed = True
+                            if s.startswith("nnuecheck "):
+                                nnuecheck_line = s
+                            if s.startswith("bestmove "):
+                                parts = s.split()
+                                bestmove = parts[1] if len(parts) >= 2 else ""
+                                break
+                    try:
+                        eng_proc.stdin.write("quit\n")
+                        eng_proc.stdin.flush()
+                    except OSError:
+                        pass
+                    eng_rc = eng_proc.wait(timeout=10)
+                except Exception as exc:
+                    eng_proc.kill()
+                    eng_proc.wait(timeout=5)
+                    cpp_lines.append(f"exception: {exc}")
+                    eng_rc = -1
+
+                for line in cpp_lines[-20:]:
+                    print("  ", line, flush=True)
+                nnuecheck_ok = ("status=PASS" in nnuecheck_line) if nnuecheck_line else False
+                move_ok = bool(bestmove) and bestmove not in ("0000", "(none)") and 4 <= len(bestmove) <= 5
+                cpp_ok = (eng_rc == 0) and (not load_failed) and nnuecheck_ok and move_ok
+                summary["cpp_verify"] = {
+                    "ok": cpp_ok,
+                    "returncode": eng_rc,
+                    "nnuecheck": nnuecheck_line,
+                    "bestmove": bestmove,
+                    "load_failed": load_failed,
+                    "elapsed_seconds": round(time.time() - t_cpp, 2),
+                }
+                if not cpp_ok:
+                    summary["cpp_verify"]["output_tail"] = "\n".join(cpp_lines[-25:])
+                    summary["ok"] = False
+                    summary["error"] = "cpp_verify_failed"
     else:
         parity_cmd = [
             sys.executable,
@@ -527,8 +796,14 @@ def pack_colab_bundle(
             tf.add(cfg_json, arcname="job_config.json")
             included.append("job_config.json")
 
+            engine_makefile = engine_dir / "Makefile"
+            if engine_makefile.is_file():
+                arc = "engines/uci-vijo-neo/Makefile"
+                tf.add(engine_makefile, arcname=arc)
+                included.append(arc)
+
             for p in sorted(src_dir.iterdir()):
-                if p.is_file() and p.suffix in (".cpp", ".hpp"):
+                if p.is_file() and p.suffix in (".cpp", ".hpp", ".inc"):
                     arc = f"engines/uci-vijo-neo/src/{p.name}"
                     tf.add(p, arcname=arc)
                     included.append(arc)
@@ -603,6 +878,9 @@ def evaluate_and_promote(
         return {"promoted": False, "reason": "training_failed", "training": training}
     if not parity.get("ok") or int(parity.get("max_abs_diff_cp", 999)) != 0:
         return {"promoted": False, "reason": "parity_check_failed", "parity": parity}
+    cpp_verify = summary.get("cpp_verify")
+    if isinstance(cpp_verify, dict) and not cpp_verify.get("ok"):
+        return {"promoted": False, "reason": "cpp_verify_failed", "cpp_verify": cpp_verify}
 
     new_net = colab_out_dir / net_name
     new_manifest = colab_out_dir / f"{net_name}.manifest.json"
@@ -688,18 +966,39 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
     val_shard_paths = [Path(args.val_shard)] if args.val_shard is not None else []
     pgn_paths = [Path(p) for p in (args.pgns or [])]
 
+    colab_lichess_eval: str | None = None
+    raw_lichess = (args.colab_lichess_eval or "").strip()
+    if raw_lichess:
+        colab_lichess_eval = (
+            DEFAULT_LICHESS_EVAL_URL if raw_lichess.lower() == "default" else raw_lichess
+        )
+        if not (colab_lichess_eval.startswith("https://") or colab_lichess_eval.startswith("http://")):
+            return {
+                "ok": False,
+                "error": f"Invalid --colab-lichess-eval URL (must start with https:// or http://): {colab_lichess_eval}",
+            }
+
     datagen_games = int(args.datagen_games)
-    if args.v3 and shard_paths and not args.datagen_games_explicit:
+    if args.v3 and (shard_paths or colab_lichess_eval) and not args.datagen_games_explicit:
         datagen_games = 0
 
     net_name = str(args.net_name)
     if args.v3 and net_name == "vijo-neo-v1.vnnue":
         net_name = f"vijo-neo-v3-{args.mode}-{args.king_buckets}kb-{args.hidden}.vnnue"
 
-    if args.pack_only is None and datagen_games <= 0 and not shard_paths and not pgn_paths:
+    if (
+        args.pack_only is None
+        and datagen_games <= 0
+        and not shard_paths
+        and not pgn_paths
+        and not colab_lichess_eval
+    ):
         return {
             "ok": False,
-            "error": "Must provide --datagen-games > 0, at least one --shard/--shards file, or --pgns archive",
+            "error": (
+                "Must provide --datagen-games > 0, at least one --shard/--shards file, "
+                "--pgns archive, or --colab-lichess-eval URL"
+            ),
         }
 
     existing_manifest = args.out_dir / f"{net_name}.manifest.json"
@@ -726,6 +1025,10 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
         "datagen_nodes": int(args.datagen_nodes),
         "datagen_hash_mb": int(args.datagen_hash_mb),
         "datagen_seed": int(args.datagen_seed),
+        "colab_lichess_eval": colab_lichess_eval,
+        "colab_target_train": int(args.colab_target_train),
+        "colab_target_val": int(args.colab_target_val),
+        "colab_shard_max_seconds": int(args.colab_shard_max_seconds),
         "pgn_max_samples": int(args.pgn_max_samples),
         "pgn_min_ply": int(args.pgn_min_ply),
         "pgn_max_abs_cp": int(args.pgn_max_abs_cp),
@@ -845,8 +1148,10 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             "bundle_bytes": bundle_info["bytes"],
             "gpu_name": summary.get("gpu_name", ""),
             "elapsed_seconds": summary.get("elapsed_seconds"),
+            "colab_shard": summary.get("colab_shard"),
             "pgn_dataset": summary.get("pgn_dataset"),
             "datagen": summary.get("datagen"),
+            "cpp_verify": summary.get("cpp_verify"),
             "promotion": promo,
         }
 
@@ -875,6 +1180,33 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         nargs="*",
         default=[],
         help="Optional GM/master .pgn, .pgn.gz, or .pgn.zst files with [%eval ...] to convert on Colab",
+    )
+    p.add_argument(
+        "--colab-lichess-eval",
+        type=str,
+        default=None,
+        help=(
+            "Stream Lichess eval JSONL.zst directly on Colab via build_gpu_shard "
+            "('default' -> database.lichess.org/lichess_db_eval.jsonl.zst, empty/None = disabled)"
+        ),
+    )
+    p.add_argument(
+        "--colab-target-train",
+        type=int,
+        default=5_000_000,
+        help="Target train samples for Colab streaming shard build (default: 5000000)",
+    )
+    p.add_argument(
+        "--colab-target-val",
+        type=int,
+        default=50_000,
+        help="Target val samples for Colab streaming shard build (default: 50000)",
+    )
+    p.add_argument(
+        "--colab-shard-max-seconds",
+        type=int,
+        default=180,
+        help="Wall-clock cap in seconds for Colab streaming shard build (default: 180)",
     )
     p.add_argument("--eval-file", type=Path, default=None, help="Optional .vnnue eval file for Wave 3 iterative self-play")
     p.add_argument("--resume-checkpoint", type=Path, default=None, help="Optional PyTorch .pt checkpoint to resume")
