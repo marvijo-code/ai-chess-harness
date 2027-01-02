@@ -1,6 +1,8 @@
 CXX := g++
-CXXFLAGS := -O3 -std=c++20 -march=native -pthread -Wall -Wextra -Werror -Isrc -I../src -I../explainer/slm/cpp
-LDFLAGS := -O3 -pthread -s
+NO_LTO ?= 1
+LTO_FLAGS := $(if $(filter 0 false no,$(NO_LTO)),-flto=2,)
+CXXFLAGS := -O3 -std=c++20 -march=native $(LTO_FLAGS) -pthread -Wall -Wextra -Werror -Isrc -I../src -I../explainer/slm/cpp
+LDFLAGS := -O3 $(LTO_FLAGS) -pthread -s
 
 TARGET := bin/uci-vijo-neo-tf
 

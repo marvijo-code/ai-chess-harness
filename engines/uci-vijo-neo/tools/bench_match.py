@@ -284,8 +284,18 @@ def main() -> int:
     ap.add_argument("--max-plies", type=int, default=260)
     ap.add_argument("--concurrency", type=int, default=2)
     ap.add_argument("--openings", default="tools/vijo_op_openings.txt")
+    ap.add_argument("--a-opt", action="append", default=[], help="Extra UCI option for A as Name=Value")
+    ap.add_argument("--b-opt", action="append", default=[], help="Extra UCI option for B as Name=Value")
     ap.add_argument("--nice", type=int, default=19)
     args = ap.parse_args()
+
+    def parse_opts(items: list[str]) -> tuple[tuple[str, str], ...]:
+        out: list[tuple[str, str]] = []
+        for item in items:
+            if "=" in item:
+                k, v = item.split("=", 1)
+                out.append((k.strip(), v.strip()))
+        return tuple(out)
 
     base_ms, inc_ms = parse_tc(args.tc)
 
@@ -298,6 +308,7 @@ def main() -> int:
         movetime_ms=args.a_movetime_ms if args.a_movetime_ms > 0 else None,
         base_ms=None if (args.a_depth > 0 or args.a_movetime_ms > 0) else base_ms,
         inc_ms=inc_ms,
+        extra_options=parse_opts(args.a_opt),
     )
     spec_b = EngineSpec(
         name=args.b_name,
@@ -308,6 +319,7 @@ def main() -> int:
         movetime_ms=args.b_movetime_ms if args.b_movetime_ms > 0 else None,
         base_ms=None if (args.b_depth > 0 or args.b_movetime_ms > 0) else base_ms,
         inc_ms=inc_ms,
+        extra_options=parse_opts(args.b_opt),
     )
 
     pairs = (args.games + 1) // 2

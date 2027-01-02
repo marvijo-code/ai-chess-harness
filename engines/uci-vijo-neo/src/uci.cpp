@@ -333,8 +333,8 @@ void UciEngine::loop() {
                     Evaluator ev;
                     int base = ev.evaluate(pos_);
                     int res = 0;
-                    if (std::abs(base) < nnue::RESIDUAL_LAZY_SKIP_CP) {
-                        res = nnue::scale_clamp_residual(nn_cp, pos_.halfmove_clock());
+                    if (std::abs(base) < nnue::residual_lazy_skip_cp(*w)) {
+                        res = nnue::scale_clamp_residual(nn_cp, pos_.halfmove_clock(), *w);
                     }
                     int combined = std::clamp(base + res, SCORE_MATED_IN_MAX_PLY + 1, SCORE_MATE_IN_MAX_PLY - 1);
                     std::cout << "eval cp " << combined
