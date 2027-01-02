@@ -355,7 +355,12 @@ void Searcher::set_use_nnue(bool enable) {
 int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply) const {
     if (w.active_nnue) {
         const nnue::NnueAccumulator& acc = w.nnue_stack->ensure_computed(*w.active_nnue, ply);
-        return clamp_eval(nnue::evaluate(*w.active_nnue, acc, pos.side_to_move()));
+        int cp = nnue::evaluate(*w.active_nnue, acc, pos.side_to_move());
+        int hmc = pos.halfmove_clock();
+        if (hmc > 20) {
+            cp = (cp * (200 - std::min(hmc, 100))) / 180;
+        }
+        return clamp_eval(cp);
     }
     return clamp_eval(w.eval.evaluate(pos));
 }
@@ -364,7 +369,12 @@ int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply, int alp
     if (w.active_nnue) {
         if (was_lazy) *was_lazy = false;
         const nnue::NnueAccumulator& acc = w.nnue_stack->ensure_computed(*w.active_nnue, ply);
-        return clamp_eval(nnue::evaluate(*w.active_nnue, acc, pos.side_to_move()));
+        int cp = nnue::evaluate(*w.active_nnue, acc, pos.side_to_move());
+        int hmc = pos.halfmove_clock();
+        if (hmc > 20) {
+            cp = (cp * (200 - std::min(hmc, 100))) / 180;
+        }
+        return clamp_eval(cp);
     }
     return clamp_eval(w.eval.evaluate(pos, alpha, beta, was_lazy));
 }
