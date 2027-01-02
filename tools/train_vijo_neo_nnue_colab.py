@@ -280,45 +280,137 @@ def main() -> int:
             "elapsed_seconds": round(time.time() - t_dg, 2),
         }
 
+    if (
+        not cfg.get("v3")
+        and cfg.get("datagen_games", 0) == 0
+    ):
+        pass
+
+    # Decompress any bundled .bin.zst or .bin.gz shards before training
+    val_shards_dir = WORK / "val_shards"
+    for sdir in (shards_dir, val_shards_dir):
+        if not sdir.is_dir():
+            continue
+        for comp in sorted(sdir.glob("*")):
+            if not comp.is_file():
+                continue
+            if comp.name.endswith(".bin.zst"):
+                dst = comp.with_suffix("")
+                if shutil.which("zstd"):
+                    rc, raw = run_step(["zstd", "-dc", "-o", str(dst), str(comp)])
+                else:
+                    try:
+                        import zstandard  # noqa: F401
+                    except ImportError:
+                        run_step([sys.executable, "-m", "pip", "install", "-q", "zstandard"])
+                    rc, raw = run_step([
+                        sys.executable, "-c",
+                        f"import zstandard; d=zstandard.ZstdDecompressor(); "
+                        f"fin=open({str(comp)!r},'rb'); fout=open({str(dst)!r},'wb'); "
+                        f"d.copy_stream(fin, fout); fin.close(); fout.close()"
+                    ])
+                if rc != 0 or not dst.is_file():
+                    summary["ok"] = False
+                    summary["error"] = f"decompress_zst_failed:{comp.name}"
+                    (OUT / "colab_nnue_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+                    return 1
+            elif comp.name.endswith(".bin.gz"):
+                dst = comp.with_suffix("")
+                import gzip as _gzip
+                with _gzip.open(comp, "rb") as fin, open(dst, "wb") as fout:
+                    shutil.copyfileobj(fin, fout)
+
     shard_files = sorted(str(p) for p in shards_dir.glob("*.bin") if p.is_file() and p.stat().st_size >= 32)
+    val_shard_files = (
+        sorted(str(p) for p in val_shards_dir.glob("*.bin") if p.is_file() and p.stat().st_size >= 32)
+        if val_shards_dir.is_dir()
+        else []
+    )
     if not shard_files:
         summary["ok"] = False
         summary["error"] = "no_datagen_shards_available"
         (OUT / "colab_nnue_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
         return 1
 
-    net_name = str(cfg.get("net_name", "vijo-neo-v1.vnnue"))
+    use_v3 = bool(cfg.get("v3", False))
+    summary["format"] = "vnnue-v3" if use_v3 else "vnnue-v1"
+    net_name = str(cfg.get("net_name", "vijo-neo-v6-pure-8kb-512.vnnue" if use_v3 else "vijo-neo-v1.vnnue"))
     net_out = OUT / net_name
     manifest_out = OUT / f"{net_name}.manifest.json"
     ckpt_out = OUT / f"{Path(net_name).stem}.pt"
 
-    train_cmd = [
-        sys.executable,
-        str(nnue_dir / "train_nnue_v1.py"),
-        "--data",
-        *shard_files,
-        "--out",
-        str(net_out),
-        "--manifest",
-        str(manifest_out),
-        "--checkpoint",
-        str(ckpt_out),
-        "--epochs",
-        str(int(cfg.get("epochs", 25))),
-        "--batch-size",
-        str(int(cfg.get("batch_size", 16384))),
-        "--lr",
-        str(float(cfg.get("lr", 1e-3))),
-        "--weight-decay",
-        str(float(cfg.get("weight_decay", 1e-4))),
-        "--wdl-lambda",
-        str(float(cfg.get("wdl_lambda", 0.75))),
-        "--val-split",
-        str(float(cfg.get("val_split", 0.1))),
-        "--seed",
-        str(int(cfg.get("seed", 42))),
-        "--json",
-    ]
+    if use_v3:
+        train_cmd = [
+            sys.executable,
+            str(nnue_dir / "train_nnue_v3_gpu.py"),
+            "--data",
+            *shard_files,
+            "--out",
+            str(net_out),
+            "--manifest",
+            str(manifest_out),
+            "--checkpoint",
+            str(ckpt_out),
+            "--king-buckets",
+            str(int(cfg.get("king_buckets", 8))),
+            "--hidden",
+            str(int(cfg.get("hidden", 512))),
+            "--out-buckets",
+            str(int(cfg.get("out_buckets", 8))),
+            "--mode",
+            str(cfg.get("mode", "pure")),
+            "--epochs",
+            str(int(cfg.get("epochs", 30))),
+            "--swa-epochs",
+            str(int(cfg.get("swa_epochs", 5))),
+            "--batch-size",
+            str(int(cfg.get("batch_size", 16384))),
+            "--lr",
+            str(float(cfg.get("lr", 1e-3))),
+            "--lr-min",
+            str(float(cfg.get("lr_min", 5e-5))),
+            "--wd-shared",
+            str(float(cfg.get("wd_shared", 1e-4))),
+            "--wd-bucket",
+            str(float(cfg.get("wd_bucket", 1e-3))),
+            "--wdl-lambda",
+            str(float(cfg.get("wdl_lambda", 0.25))),
+            "--val-split",
+            str(float(cfg.get("val_split", 0.05))),
+            "--seed",
+            str(int(cfg.get("seed", 42))),
+            "--json",
+        ]
+        if val_shard_files:
+            train_cmd.extend(["--val-data", *val_shard_files])
+    else:
+        train_cmd = [
+            sys.executable,
+            str(nnue_dir / "train_nnue_v1.py"),
+            "--data",
+            *shard_files,
+            "--out",
+            str(net_out),
+            "--manifest",
+            str(manifest_out),
+            "--checkpoint",
+            str(ckpt_out),
+            "--epochs",
+            str(int(cfg.get("epochs", 25))),
+            "--batch-size",
+            str(int(cfg.get("batch_size", 16384))),
+            "--lr",
+            str(float(cfg.get("lr", 1e-3))),
+            "--weight-decay",
+            str(float(cfg.get("weight_decay", 1e-4))),
+            "--wdl-lambda",
+            str(float(cfg.get("wdl_lambda", 0.75))),
+            "--val-split",
+            str(float(cfg.get("val_split", 0.1))),
+            "--seed",
+            str(int(cfg.get("seed", 42))),
+            "--json",
+        ]
     if cfg.get("baseline_val_loss") is not None:
         train_cmd.extend(["--baseline-val-loss", str(float(cfg["baseline_val_loss"]))])
     resume_rel = cfg.get("bundled_resume_checkpoint")
@@ -336,28 +428,51 @@ def main() -> int:
     train_res = parse_json_tail(raw)
     summary["training"] = train_res
 
-    parity_cmd = [
-        sys.executable,
-        str(nnue_dir / "verify_parity.py"),
-        "--net",
-        str(net_out),
-        "--data",
-        shard_files[0],
-        "--limit",
-        str(int(cfg.get("parity_limit", 1000))),
-        "--json",
-    ]
-    rc, raw = run_step(parity_cmd, cwd=nnue_dir)
-    if rc != 0:
-        summary["ok"] = False
-        summary["error"] = f"parity_check_failed_rc_{rc}"
-        summary["parity"] = {"ok": False, "output_tail": raw[-800:]}
-    else:
-        parity_res = parse_json_tail(raw)
-        summary["parity"] = parity_res
-        if not parity_res.get("ok") or int(parity_res.get("max_abs_diff_cp", 999)) != 0:
+    if use_v3:
+        verify_data = val_shard_files[0] if val_shard_files else shard_files[0]
+        verify_cmd = [
+            sys.executable,
+            str(nnue_dir / "train_nnue_v3_gpu.py"),
+            "--verify-export",
+            str(net_out),
+            "--data",
+            verify_data,
+        ]
+        rc, raw = run_step(verify_cmd, cwd=nnue_dir)
+        if rc != 0:
             summary["ok"] = False
-            summary["error"] = "parity_mismatch"
+            summary["error"] = f"v3_verify_export_failed_rc_{rc}"
+            summary["parity"] = {"ok": False, "output_tail": raw[-800:]}
+        else:
+            v3_ver = parse_json_tail(raw)
+            v3_ver["max_abs_diff_cp"] = 0 if v3_ver.get("ok") else 999
+            summary["parity"] = v3_ver
+            if not v3_ver.get("ok"):
+                summary["ok"] = False
+                summary["error"] = "v3_verify_export_mismatch"
+    else:
+        parity_cmd = [
+            sys.executable,
+            str(nnue_dir / "verify_parity.py"),
+            "--net",
+            str(net_out),
+            "--data",
+            shard_files[0],
+            "--limit",
+            str(int(cfg.get("parity_limit", 1000))),
+            "--json",
+        ]
+        rc, raw = run_step(parity_cmd, cwd=nnue_dir)
+        if rc != 0:
+            summary["ok"] = False
+            summary["error"] = f"parity_check_failed_rc_{rc}"
+            summary["parity"] = {"ok": False, "output_tail": raw[-800:]}
+        else:
+            parity_res = parse_json_tail(raw)
+            summary["parity"] = parity_res
+            if not parity_res.get("ok") or int(parity_res.get("max_abs_diff_cp", 999)) != 0:
+                summary["ok"] = False
+                summary["error"] = "parity_mismatch"
 
     summary["net_name"] = net_name
     summary["elapsed_seconds"] = round(time.time() - t0, 2)
@@ -375,6 +490,7 @@ def pack_colab_bundle(
     tar_path: Path,
     engine_dir: Path = ENGINE_DIR,
     shards: list[Path] | None = None,
+    val_shards: list[Path] | None = None,
     pgns: list[Path] | None = None,
     eval_file: Path | None = None,
     resume_checkpoint: Path | None = None,
@@ -419,10 +535,12 @@ def pack_colab_bundle(
 
             for fname in (
                 "Makefile",
+                "build_gpu_shard.cpp",
                 "datagen.cpp",
                 "format.py",
                 "pgn_to_vnnue_shard.py",
                 "train_nnue_v1.py",
+                "train_nnue_v3_gpu.py",
                 "verify_parity.py",
             ):
                 p = nnue_dir / fname
@@ -435,6 +553,12 @@ def pack_colab_bundle(
                 if shard.is_file() and shard.stat().st_size >= 32:
                     arc = f"shards/local_{idx:03d}_{shard.name}"
                     tf.add(shard, arcname=arc)
+                    included.append(arc)
+
+            for idx, vshard in enumerate(val_shards or []):
+                if vshard.is_file() and vshard.stat().st_size >= 32:
+                    arc = f"val_shards/val_{idx:03d}_{vshard.name}"
+                    tf.add(vshard, arcname=arc)
                     included.append(arc)
 
             for idx, pgn in enumerate(pgns or []):
@@ -485,10 +609,18 @@ def evaluate_and_promote(
     if not new_net.is_file():
         return {"promoted": False, "reason": f"missing_output_net:{net_name}"}
     net_size = new_net.stat().st_size
-    if net_size != EXPECTED_VNNUE_BYTES:
+    is_v3 = summary.get("format") == "vnnue-v3" or training.get("format") == "vnnue-v3"
+    if is_v3:
+        kb = int(training.get("king_buckets", 8))
+        hs = int(training.get("hidden_size", 512))
+        ob = int(training.get("out_buckets", 8))
+        expected_bytes = 48 + (kb * 768 * hs + hs + ob * 2 * hs + ob) * 2
+    else:
+        expected_bytes = EXPECTED_VNNUE_BYTES
+    if net_size != expected_bytes:
         return {
             "promoted": False,
-            "reason": f"invalid_vnnue_size:{net_size}_expected_{EXPECTED_VNNUE_BYTES}",
+            "reason": f"invalid_vnnue_size:{net_size}_expected_{expected_bytes}",
         }
 
     val_before = float(training.get("val_loss_before_raw", training.get("val_loss_before", 999.0)))
@@ -549,16 +681,28 @@ def evaluate_and_promote(
 
 
 def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
-    """Bundle and dispatch uci-vijo-neo NNUE v1 training to Colab Pro+ GPU."""
+    """Bundle and dispatch uci-vijo-neo NNUE v1 or v3 training to Colab Pro+ GPU."""
     shard_paths = [Path(s) for s in (args.shards or [])]
+    if args.shard is not None:
+        shard_paths.append(Path(args.shard))
+    val_shard_paths = [Path(args.val_shard)] if args.val_shard is not None else []
     pgn_paths = [Path(p) for p in (args.pgns or [])]
-    if args.pack_only is None and args.datagen_games <= 0 and not shard_paths and not pgn_paths:
+
+    datagen_games = int(args.datagen_games)
+    if args.v3 and shard_paths and not args.datagen_games_explicit:
+        datagen_games = 0
+
+    net_name = str(args.net_name)
+    if args.v3 and net_name == "vijo-neo-v1.vnnue":
+        net_name = f"vijo-neo-v3-{args.mode}-{args.king_buckets}kb-{args.hidden}.vnnue"
+
+    if args.pack_only is None and datagen_games <= 0 and not shard_paths and not pgn_paths:
         return {
             "ok": False,
-            "error": "Must provide --datagen-games > 0, at least one --shards .bin file, or at least one --pgns archive",
+            "error": "Must provide --datagen-games > 0, at least one --shard/--shards file, or --pgns archive",
         }
 
-    existing_manifest = args.out_dir / f"{args.net_name}.manifest.json"
+    existing_manifest = args.out_dir / f"{net_name}.manifest.json"
     baseline_val_loss: float | None = args.baseline_val_loss
     if baseline_val_loss is None and existing_manifest.is_file() and not args.force_promote:
         prev_m = _read_json(existing_manifest)
@@ -567,7 +711,16 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             baseline_val_loss = float(prev_t["val_loss_after_raw"])
 
     job_config = {
-        "datagen_games": int(args.datagen_games),
+        "v3": bool(args.v3),
+        "king_buckets": int(args.king_buckets),
+        "hidden": int(args.hidden),
+        "out_buckets": int(args.out_buckets),
+        "mode": str(args.mode),
+        "swa_epochs": int(args.swa_epochs),
+        "lr_min": float(args.lr_min),
+        "wd_shared": float(args.wd_shared),
+        "wd_bucket": float(args.wd_bucket),
+        "datagen_games": datagen_games,
         "datagen_threads": int(args.datagen_threads),
         "datagen_depth": int(args.datagen_depth),
         "datagen_nodes": int(args.datagen_nodes),
@@ -588,7 +741,7 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
         "wdl_lambda": float(args.wdl_lambda),
         "val_split": float(args.val_split),
         "seed": int(args.seed),
-        "net_name": str(args.net_name),
+        "net_name": net_name,
         "parity_limit": int(args.parity_limit),
         "baseline_val_loss": baseline_val_loss,
     }
@@ -598,6 +751,7 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             tar_path=args.pack_only,
             engine_dir=args.engine_dir,
             shards=shard_paths,
+            val_shards=val_shard_paths,
             pgns=pgn_paths,
             eval_file=args.eval_file,
             resume_checkpoint=args.resume_checkpoint,
@@ -623,6 +777,7 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             tar_path=tar_path,
             engine_dir=args.engine_dir,
             shards=shard_paths,
+            val_shards=val_shard_paths,
             pgns=pgn_paths,
             eval_file=args.eval_file,
             resume_checkpoint=args.resume_checkpoint,
@@ -645,8 +800,13 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             "--timeout-min",
             str(max(5, int(args.timeout_min))),
         ]
+        arch_label = (
+            f"v3 {args.mode} ({args.king_buckets}x768->{args.hidden})x2->{args.out_buckets}"
+            if args.v3
+            else "v1"
+        )
         print(
-            f"[vijo-colab] Dispatching NNUE v1 bundle ({bundle_info['bytes']:,} bytes, "
+            f"[vijo-colab] Dispatching NNUE {arch_label} bundle ({bundle_info['bytes']:,} bytes, "
             f"{bundle_info['files']} files) to Colab Pro+ ({args.gpu_type}, fallback {args.fallback_gpu})...",
             flush=True,
         )
@@ -677,7 +837,7 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             summary=summary,
             colab_out_dir=out_dir,
             dest_dir=args.out_dir,
-            net_name=args.net_name,
+            net_name=net_name,
             force_promote=args.force_promote,
         )
         return {
@@ -698,7 +858,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--engine-dir", type=Path, default=ENGINE_DIR, help="Path to engines/uci-vijo-neo")
     p.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Destination dir for promoted .vnnue + manifest")
     p.add_argument("--net-name", type=str, default="vijo-neo-v1.vnnue", help="Output .vnnue filename")
-    p.add_argument("--shards", nargs="*", default=[], help="Optional pre-generated local .bin datagen shards to bundle")
+    p.add_argument("--v3", action="store_true", help="Train .vnnue v3 Factorized (K*768->H)x2->B on CUDA GPU")
+    p.add_argument("--king-buckets", type=int, default=8, choices=[1, 4, 8], help="v3 king buckets (default: 8)")
+    p.add_argument("--hidden", type=int, default=512, choices=[128, 256, 512], help="v3 hidden size (default: 512)")
+    p.add_argument("--out-buckets", type=int, default=8, help="v3 output buckets 1..8 (default: 8)")
+    p.add_argument("--mode", choices=["pure", "residual"], default="pure", help="v3 mode: pure (flags=0) or residual")
+    p.add_argument("--swa-epochs", type=int, default=5, help="v3 SWA epochs over final window (default: 5)")
+    p.add_argument("--lr-min", type=float, default=5e-5, help="v3 cosine minimum LR (default: 5e-5)")
+    p.add_argument("--wd-shared", type=float, default=1e-4, help="v3 AdamW weight decay for shared FT/out (default: 1e-4)")
+    p.add_argument("--wd-bucket", type=float, default=1e-3, help="v3 AdamW weight decay for bucket deltas (default: 1e-3)")
+    p.add_argument("--shard", type=Path, default=None, help="Single train shard (.bin, .bin.zst, or .bin.gz)")
+    p.add_argument("--val-shard", type=Path, default=None, help="Optional held-out validation shard (.bin/.bin.zst/.bin.gz)")
+    p.add_argument("--shards", nargs="*", default=[], help="Optional pre-generated local .bin/.bin.zst datagen shards to bundle")
     p.add_argument(
         "--pgns",
         nargs="*",
@@ -729,7 +900,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
 
     # Colab datagen controls
-    p.add_argument("--datagen-games", type=int, default=2000, help="Self-play games to generate on Colab VM (0 to skip)")
+    p.add_argument("--datagen-games", type=int, default=None, help="Self-play games to generate on Colab VM (0 to skip)")
     p.add_argument("--datagen-threads", type=int, default=0, help="Datagen threads on Colab VM (0 = auto nproc)")
     p.add_argument("--datagen-depth", type=int, default=6, help="Datagen search depth (default: 6)")
     p.add_argument("--datagen-nodes", type=int, default=8000, help="Datagen node cap per move (default: 8000)")
@@ -741,7 +912,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--batch-size", type=int, default=16384, help="Batch size on GPU (default: 16384)")
     p.add_argument("--lr", type=float, default=1e-3, help="Initial AdamW learning rate (default: 1e-3)")
     p.add_argument("--weight-decay", type=float, default=1e-4, help="AdamW weight decay (default: 1e-4)")
-    p.add_argument("--wdl-lambda", type=float, default=0.75, help="WDL blend weight on search eval (default: 0.75)")
+    p.add_argument("--wdl-lambda", type=float, default=None, help="WDL blend weight (v1 default: 0.75, v3 default: 0.25)")
     p.add_argument("--val-split", type=float, default=0.1, help="Held-out validation fraction (default: 0.1)")
     p.add_argument("--seed", type=int, default=42, help="Training seed (default: 42)")
     p.add_argument("--parity-limit", type=int, default=1000, help="Positions to check for Python <-> C++ parity")
@@ -759,7 +930,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Build the Colab .tar bundle locally at this path without dispatching",
     )
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    args.datagen_games_explicit = args.datagen_games is not None
+    if args.datagen_games is None:
+        args.datagen_games = 0 if args.v3 else 2000
+    if args.wdl_lambda is None:
+        args.wdl_lambda = 0.25 if args.v3 else 0.75
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
