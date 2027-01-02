@@ -22,152 +22,156 @@ constexpr int eg_val(int32_t s) {
     return static_cast<int>(static_cast<int16_t>((s + 0x8000) >> 16));
 }
 
-// PeSTO-calibrated piece values (MG / EG)
+constexpr int32_t scale_s(int32_t s, int k) {
+    return S(mg_val(s) * k, eg_val(s) * k);
+}
+
+// Texel-tuned v0.4.0 piece values (MG / EG), trained on 371k quiet GM positions
 constexpr int32_t PIECE_VALUE[PIECE_TYPE_NB] = {
     S(0, 0),
-    S(82, 94),
-    S(337, 281),
-    S(365, 297),
-    S(477, 512),
-    S(1025, 936),
+    S(100, 143),
+    S(356, 369),
+    S(363, 406),
+    S(502, 634),
+    S(1135, 1087),
     S(0, 0)
 };
 
 constexpr int PHASE_WEIGHT[PIECE_TYPE_NB] = {0, 0, 1, 1, 2, 4, 0};
 constexpr int MAX_PHASE = 24;
 
-// PeSTO PSTs written rank 8 (top) to rank 1 (bottom) from White's perspective.
+// Texel-tuned v0.4.0 PSTs written rank 8 (top) to rank 1 (bottom) from White's perspective.
 // White square s indexes [s ^ 56]; Black square s indexes [s].
 constexpr int MG_PAWN_PST[64] = {
-      0,   0,   0,   0,   0,   0,  0,   0,
-     98, 134,  61,  95,  68, 126, 34, -11,
-     -6,   7,  26,  31,  65,  56, 25, -20,
-    -14,  13,   6,  21,  23,  12, 17, -23,
-    -27,  -2,  -5,  12,  17,   6, 10, -25,
-    -26,  -4,  -4, -10,   3,   3, 33, -12,
-    -35,  -1, -20, -23, -15,  24, 38, -22,
-      0,   0,   0,   0,   0,   0,  0,   0,
+       0,    0,    0,    0,    0,    0,    0,    0,
+     119,   94,   59,   98,  105,  129,   41,  -38,
+     -14,   37,    2,    8,   58,   70,   39,   -9,
+     -23,  -16,  -28,   -3,   21,   35,   19,   19,
+       6,  -16,  -11,    1,   -7,    0,  -32,   -8,
+     -13,  -38,  -23,   -8,  -17,    4,    5,  -16,
+      -1,   -7,   13,   42,   32,   34,   34,  -13,
+       0,    0,    0,    0,    0,    0,    0,    0
 };
 
 constexpr int EG_PAWN_PST[64] = {
-      0,   0,   0,   0,   0,   0,  0,   0,
-    178, 173, 158, 134, 147, 132, 165, 187,
-     94, 100,  85,  67,  56,  53,  82,  84,
-     32,  24,  13,   5,  -2,   4,  17,  17,
-     13,   9,  -3,  -7,  -7,  -8,   3,  -1,
-      4,   7,  -6,   1,   0,  -5,  -1,  -8,
-     13,   8,   8,  10,  13,   0,   2,  -7,
-      0,   0,   0,   0,   0,   0,  0,   0,
+       0,    0,    0,    0,    0,    0,    0,    0,
+     151,  167,  163,  118,  170,  119,  157,  186,
+     122,   86,   77,   52,  113,   49,   92,   71,
+      71,   28,   29,  -17,  -11,  -20,  -11,    7,
+      17,   -1,    0,    7,   20,   -7,    5,    6,
+      36,    1,   -6,  -16,   16,    8,   -6,   12,
+      36,  -21,  -12,   32,    9,   -7,  -25,   23,
+       0,    0,    0,    0,    0,    0,    0,    0
 };
 
 constexpr int MG_KNIGHT_PST[64] = {
-   -167, -89, -34, -49,  61, -97, -15, -107,
-    -73, -41,  72,  36,  23,  62,   7,  -17,
-    -47,  60,  37,  65,  84, 129,  73,   44,
-     -9,  17,  19,  53,  37,  69,  18,   22,
-    -13,   4,  16,  13,  28,  19,  21,   -8,
-    -23,  -9,  12,  10,  19,  17,  25,  -16,
-    -29, -53, -12,  -3,  -1,  18, -14,  -19,
-   -105, -21, -58, -33, -17, -28, -19,  -23
+    -170,  -89,  -30,  -59,   69,  -85,  -10, -110,
+     -70,  -43,   40,   34,   18,   53,   13,  -16,
+     -43,   64,    2,   45,   86,  162,   70,   57,
+       7,   49,    9,   36,   29,   79,   24,   12,
+      23,  -10,   -4,   17,   21,   20,   56,   22,
+     -10,    5,    2,   -8,   21,    2,   32,  -61,
+     -56,  -46,   14,   -3,    0,  -22,  -29,  -36,
+    -102,   11,  -49,  -56,   -1,    4,    8,  -33
 };
 
 constexpr int EG_KNIGHT_PST[64] = {
-    -58, -38, -13, -28, -31, -27, -63, -99,
-    -25,  -8, -25,  -2,  -9, -25, -24, -52,
-    -24, -20,  10,   9,  -1,  -9, -19, -41,
-    -17,   3,  22,  22,  22,  11,   8, -18,
-    -18,  -6,  16,  25,  16,  17,   4, -18,
-    -23,  -3,  -1,  15,  10,  -3, -20, -22,
-    -42, -20, -10,  -5,  -2, -20, -23, -44,
-    -29, -51, -23, -15, -22, -18, -50, -64
+     -65,  -35,    7,  -32,  -18,  -10,  -52, -103,
+     -11,   16,  -32,   13,   -9,  -27,  -33,  -46,
+     -26,   -9,   11,   30,  -12,   18,  -32,  -31,
+      -2,    4,    9,   34,   18,    3,   31,  -22,
+     -35,  -20,   36,    1,   19,   -3,   12,   27,
+     -16,   -7,  -15,   -8,   11,  -16,   -4,  -35,
+     -40,  -15,  -16,  -24,  -23,  -15,  -13,  -53,
+     -30,  -45,   -5,    1,  -33,  -38,  -60,  -62
 };
 
 constexpr int MG_BISHOP_PST[64] = {
-    -29,   4, -82, -37, -25, -42,   7,  -8,
-    -26,  16, -18, -13,  30,  59,  18, -47,
-    -16,  37,  43,  40,  35,  50,  37,  -2,
-     -4,   5,  19,  50,  37,  37,   7,  -2,
-     -6,  13,  13,  26,  34,  12,  10,   4,
-      0,  15,  15,  15,  14,  27,  18,  10,
-      4,  15,  16,   0,   7,  21,  33,   1,
-    -33,  -3, -14, -21, -13, -12, -39, -21
+     -34,    7,  -86,  -42,  -28,  -45,   22,    3,
+       2,  -20,  -23,  -20,   19,   56,    3,  -30,
+       9,   78,   41,    5,   28,   43,   60,   -5,
+      -2,   -2,   21,   24,   67,   41,   23,   11,
+      31,   31,   -2,   23,   14,   -6,   11,   45,
+     -20,   18,   17,   -5,  -17,   -8,   20,  -47,
+       1,   -1,   -4,  -24,  -22,   39,   19,   17,
+      34,   12,  -25,  -30,    5,   -3,  -41,   30
 };
 
 constexpr int EG_BISHOP_PST[64] = {
-    -14, -21, -11,  -8, -7,  -9, -17, -24,
-     -8,  -4,   7, -12, -3, -13,  -4, -14,
-      2,  -8,   0,  -1, -2,   6,   0,   4,
-     -3,   9,  12,   9, 14,  10,   3,   2,
-     -6,   3,  13,  19,  7,  10,  -3,  -9,
-    -12,  -3,   8,  10, 13,   3,  -7, -15,
-    -14, -18,  -7,  -1,  4,  -9, -15, -27,
-    -23,  -9, -23,  -5, -9, -16,  -5, -17
+      -9,   -4,    9,  -24,   -9,   -6,   -1,  -21,
+      -6,    6,   17,   -5,   -7,   11,  -13,   -3,
+      -7,    8,  -18,  -26,  -45,    0,  -13,   12,
+      14,  -21,   12,   45,    3,    9,    7,   -8,
+     -47,    1,    7,   21,   12,   34,  -26,  -32,
+      -3,   48,   -2,   42,   40,  -27,  -44,  -38,
+     -34,  -32,    3,   10,    8,   17,  -28,  -29,
+      -8,    0,    6,   -7,   11,   17,    5,    8
 };
 
 constexpr int MG_ROOK_PST[64] = {
-     32,  42,  32,  51, 63,  9,  31,  43,
-     27,  32,  58,  62, 80, 67,  26,  44,
-     -5,  19,  26,  36, 17, 45,  61,  16,
-    -24, -11,   7,  26, 24, 35,  -8, -20,
-    -36, -26, -12,  -1,  9, -7,   6, -23,
-    -45, -25, -16, -17,  3,  0,  -5, -33,
-    -44, -16, -20,  -9, -1, 11,  -6, -71,
-    -19, -13,   1,  17, 16,  7, -37, -26
+      11,   40,   26,   56,   71,    8,   31,   41,
+      21,   14,   30,   57,   86,   90,    8,   64,
+      23,   13,   18,   70,   30,   52,   71,   15,
+     -25,  -24,    4,    3,   28,   59,   -5,   -1,
+     -45,  -30,  -30,    2,   -2,  -14,   20,   -3,
+     -17,  -35,  -43,  -43,   34,  -21,   -6,  -25,
+     -19,  -27,   -2,  -39,   14,   36,  -15,  -30,
+     -25,  -42,  -32,    1,  -11,  -12,   21,  -21
 };
 
 constexpr int EG_ROOK_PST[64] = {
-     13, 10, 18, 15, 12,  12,   8,   5,
-     11, 13, 13, 11, -3,   3,   8,   3,
-      7,  7,  7,  5,  4,  -3,  -5,  -3,
-      4,  3, 13,  1,  2,   1,  -1,   2,
-      3,  5,  8,  4, -5,  -6,  -8, -11,
-     -4,  0, -5, -1, -7, -12,  -8, -16,
-     -6, -6,  0,  2, -9,  -9, -11,  -3,
-     -9,  2,  3, -1, -5, -13,   4, -20
+     -14,   11,    1,   18,   26,    6,    7,   -6,
+     -12,   -7,   21,   23,  -24,    9,    7,   21,
+      43,   48,   19,    2,   -1,  -31,  -13,  -22,
+       8,   25,   15,   15,    7,   12,    9,    9,
+      29,  -30,   -3,  -14,   -5,   -3,    6,    3,
+       0,   -5,  -12,   15,  -11,    0,   16,  -12,
+       8,  -20,   23,    8,  -35,  -13,   -3,   21,
+      21,   17,   17,  -33,  -23,  -10,    4,   -9
 };
 
 constexpr int MG_QUEEN_PST[64] = {
-    -28,   0,  29,  12,  59,  44,  43,  45,
-    -24, -39,  -5,   1, -16,  57,  28,  54,
-    -13, -17,   7,   8,  29,  56,  47,  57,
-    -27, -27, -16, -16,  -1,  17,  -2,   1,
-     -9, -26,  -9, -10,  -2,  -4,   3,  -3,
-    -14,   2, -11,  -2,  -5,   2,  14,   5,
-    -35,  -8,  11,   2,   8,  15,  -3,   1,
-     -1, -18,  -9,  10, -15, -25, -31, -50
+     -22,   -1,   19,   20,   52,   51,   50,   37,
+       2,  -13,   -7,  -14,  -25,   82,   36,   68,
+      18,   -9,   26,  -32,   31,   45,   56,   54,
+     -23,  -37,  -22,  -29,  -26,    1,   10,   65,
+      -2,    5,  -34,  -15,  -37,    1,   24,   40,
+      -8,   -1,   24,   -2,    7,   12,   43,  -24,
+     -11,   21,  -10,    0,    3,    9,    2,  -23,
+     -38,  -39,   -1,    1,  -30,  -57,  -24,  -41
 };
 
 constexpr int EG_QUEEN_PST[64] = {
-     -9,  22,  22,  27,  27,  19,  10,  20,
-    -17,  20,  32,  41,  58,  25,  30,   0,
-    -20,   6,   9,  49,  47,  35,  19,   9,
-      3,  22,  24,  45,  57,  40,  57,  36,
-    -18,  28,  19,  47,  31,  34,  39,  23,
-    -16, -27,  15,   6,   9,  17,  10,   5,
-    -22, -23, -30, -16, -16, -23, -36, -32,
-    -33, -28, -22, -43,  -5, -32, -20, -41
+      -2,   19,   22,   37,   17,   29,   12,   30,
+     -10,   23,   34,   34,   56,   55,   33,    3,
+      -3,    7,   27,   53,   38,   22,   18,   13,
+      13,   19,   40,   50,   74,   50,   70,   32,
+      -4,   38,   10,   63,   41,    7,   37,   29,
+      -3,   -8,   15,  -18,    1,   -2,   17,  -18,
+     -11,  -23,  -15,   -2,   -5,  -34,  -38,  -41,
+     -46,  -27,  -27,  -30,   -5,  -46,  -14,  -40
 };
 
 constexpr int MG_KING_PST[64] = {
-    -65,  23,  16, -15, -56, -34,   2,  13,
-     29,  -1, -20,  -7,  -8,  -4, -38, -29,
-     -9,  24,   2, -16, -20,   6,  22, -22,
-    -17, -20, -12, -27, -30, -25, -14, -36,
-    -49,  -1, -27, -39, -46, -44, -33, -51,
-    -14, -14, -22, -46, -44, -30, -15, -27,
-      1,   7,  -8, -64, -43, -16,   9,   8,
-    -15,  36,  12, -54,   8, -28,  24,  14
+     -66,   23,   16,  -17,  -58,  -34,    2,   13,
+      25,    2,  -18,  -10,   -8,   -1,  -34,  -28,
+     -10,   24,    6,  -16,  -24,    7,   23,  -20,
+     -20,  -17,   -7,  -32,  -26,  -18,  -24,  -43,
+     -60,  -19,  -29,  -41,  -28,  -51,  -23,  -59,
+     -27,   -8,  -41,  -39,  -63,  -30,  -16,  -32,
+      10,   27,  -19,  -36,   -5,  -35,    3,  -11,
+     -36,   54,   72,  -60,    6,   -6,   -2,   -7
 };
 
 constexpr int EG_KING_PST[64] = {
-    -74, -35, -18, -18, -11,  15,   4, -17,
-    -12,  17,  14,  17,  17,  38,  23,  11,
-     10,  17,  23,  15,  20,  45,  44,  13,
-     -8,  22,  24,  27,  26,  33,  26,   3,
-    -18,  -4,  21,  24,  27,  23,   9, -11,
-    -19,  -3,  11,  21,  23,  16,   7,  -9,
-    -27, -11,   4,  13,  14,   4,  -5, -17,
-    -53, -34, -21, -11, -28, -14, -24, -43
+     -85,  -33,  -18,  -23,  -14,   16,    5,  -18,
+       0,   38,   29,   10,   18,   51,   34,   15,
+      13,   25,   43,   36,   16,   50,   52,   21,
+     -32,   35,   60,   35,   71,   46,   18,   -1,
+     -32,  -13,   37,   32,   30,   35,   21,  -29,
+     -52,   -5,   19,   18,   30,   -3,   13,  -33,
+     -19,  -16,   18,    8,    5,    1,  -29,  -21,
+     -61,  -56,  -21,   -7,  -46,   -7,  -35, -115
 };
 
 constexpr std::array<std::array<std::array<int32_t, 64>, PIECE_TYPE_NB>, COLOR_NB> make_psqt() {
@@ -188,76 +192,120 @@ constexpr std::array<std::array<std::array<int32_t, 64>, PIECE_TYPE_NB>, COLOR_N
 
 constexpr auto PSQT = make_psqt();
 
-// Pawn structure bonuses / penalties
-constexpr int32_t DOUBLED_PAWN  = S(-11, -22);
-constexpr int32_t ISOLATED_PAWN = S(-12, -16);
-constexpr int32_t BACKWARD_PAWN = S(-9, -12);
+// Texel-tuned v0.4.0 pawn structure bonuses / penalties
+constexpr int32_t DOUBLED_PAWN      = S(-17, -11);
+constexpr int32_t ISOLATED_PAWN     = S(-8, -6);
+constexpr int32_t ISOLATED_SEMIOPEN = S(-11, -17);
+constexpr int32_t BACKWARD_PAWN     = S(-14, -9);
+constexpr int32_t BACKWARD_SEMIOPEN = S(-9, 19);
 
 constexpr int32_t CONNECTED_PAWN[8] = {
-    S(0, 0), S(4, 3), S(7, 5), S(12, 9), S(20, 16), S(36, 30), S(58, 52), S(0, 0)
+    S(0, 0), S(4, 3), S(16, 21), S(12, -3), S(16, 20), S(54, 26), S(66, 46), S(0, 0)
 };
 
 constexpr int32_t PHALANX_PAWN[8] = {
-    S(0, 0), S(3, 2), S(6, 5), S(10, 8), S(18, 15), S(32, 28), S(50, 48), S(0, 0)
+    S(0, 0), S(-1, 8), S(17, -5), S(15, 9), S(33, 23), S(34, 15), S(52, 52), S(0, 0)
 };
 
 constexpr int32_t CANDIDATE_PASSED[8] = {
-    S(0, 0), S(2, 4), S(5, 8), S(9, 16), S(16, 28), S(28, 46), S(0, 0), S(0, 0)
+    S(0, 0), S(-10, -14), S(12, -12), S(-10, 1), S(-14, 27), S(-10, 25), S(0, 0), S(0, 0)
 };
 
-// Passed pawn bonuses by relative rank (0..7)
+// Texel-tuned v0.4.0 passed pawn terms
 constexpr int32_t PASSED_RANK[8] = {
-    S(0, 0), S(5, 10), S(10, 18), S(20, 34), S(42, 68), S(84, 132), S(148, 224), S(0, 0)
+    S(0, 0), S(-27, 33), S(-35, 16), S(-3, 64), S(39, 95), S(107, 127), S(151, 181), S(0, 0)
 };
+constexpr int32_t PASSED_PROTECTED         = S(8, 0);
+constexpr int32_t PASSED_CONNECTED         = S(-1, -2);
+constexpr int32_t PASSED_NOT_BLOCKED       = S(-16, -10);
+constexpr int32_t PASSED_SAFE_ADVANCE      = S(-9, 3);
+constexpr int32_t PASSED_FREE_PATH         = S(11, 8);
+constexpr int32_t PASSED_SUPPORTED_STOP    = S(15, 7);
+constexpr int32_t PASSED_BLOCKADED         = S(-13, -22);
+constexpr int32_t PASSED_ROOK_BEHIND_OWN   = S(-27, 42);
+constexpr int32_t PASSED_ROOK_BEHIND_ENEMY = S(-20, -49);
+constexpr int PASSED_KING_DIST_ENEMY_EG    = 3;
+constexpr int PASSED_KING_DIST_OWN_EG      = -3;
 
-// Safe mobility tables (MG/EG)
+// Texel-tuned v0.4.0 safe mobility tables (MG/EG)
 constexpr int32_t KNIGHT_MOB[9] = {
-    S(-28, -28), S(-14, -14), S(-4, -4), S(2, 2), S(8, 8), S(14, 12), S(20, 16), S(26, 20), S(32, 22)
+    S(-47, -32), S(-3, -32), S(-2, -4), S(-5, 29), S(11, 16), S(15, 40), S(25, 40), S(33, 25), S(46, 38)
 };
 
 constexpr int32_t BISHOP_MOB[14] = {
-    S(-30, -30), S(-16, -16), S(-6, -6), S(0, 0), S(6, 6), S(12, 12), S(18, 16),
-    S(24, 20), S(28, 24), S(32, 28), S(36, 30), S(40, 32), S(44, 34), S(48, 36)
+    S(-35, -35), S(-16, -23), S(0, 3), S(-2, 19), S(14, 15), S(13, 46), S(25, 31),
+    S(19, 52), S(24, 50), S(18, 49), S(37, 25), S(57, 28), S(39, 37), S(42, -2)
 };
 
 constexpr int32_t ROOK_MOB[15] = {
-    S(-20, -24), S(-12, -14), S(-5, -6), S(0, 0), S(4, 6), S(8, 12), S(12, 18),
-    S(16, 24), S(20, 28), S(24, 32), S(28, 36), S(31, 40), S(34, 43), S(36, 46), S(38, 48)
+    S(-23, -30), S(-14, -7), S(6, -9), S(11, -11), S(1, 9), S(16, 20), S(3, 34),
+    S(19, 27), S(21, 38), S(48, 32), S(28, 50), S(17, 59), S(29, 71), S(40, 65), S(37, 62)
 };
 
 constexpr int32_t QUEEN_MOB[28] = {
-    S(-16, -20), S(-10, -14), S(-6, -8), S(-3, -4), S(0, 0), S(2, 4), S(4, 8), S(6, 12),
-    S(8, 15), S(10, 18), S(12, 21), S(14, 24), S(16, 27), S(18, 30), S(20, 32), S(22, 34),
-    S(23, 36), S(24, 38), S(25, 40), S(26, 42), S(27, 43), S(28, 44), S(29, 45), S(30, 46),
-    S(31, 47), S(32, 48), S(33, 49), S(34, 50)
+    S(-16, -20), S(-1, -13), S(-5, -5), S(8, -16), S(10, -19), S(3, -9), S(3, 1), S(-4, 11),
+    S(-2, 35), S(-3, 25), S(9, 0), S(16, 31), S(20, 42), S(16, 45), S(17, 61), S(36, 38),
+    S(35, 59), S(38, 59), S(42, 60), S(40, 60), S(48, 53), S(48, 64), S(30, 54), S(25, 45),
+    S(39, 54), S(30, 46), S(33, 49), S(34, 49)
 };
 
-// Structural & activity terms
-constexpr int32_t BISHOP_PAIR        = S(34, 54);
-constexpr int32_t BISHOP_OUTPOST     = S(16, 10);
-constexpr int32_t BISHOP_LONG_DIAG   = S(10, 6);
-constexpr int32_t ROOK_OPEN_FILE     = S(28, 12);
-constexpr int32_t ROOK_SEMIOPEN_FILE = S(14, 6);
-constexpr int32_t ROOK_ON_SEVENTH    = S(20, 36);
-constexpr int32_t ROOK_CONNECTED     = S(6, 3);
-constexpr int32_t ROOK_TRAPPED       = S(-36, -10);
-constexpr int32_t KNIGHT_OUTPOST     = S(24, 14);
-constexpr int32_t KNIGHT_OUTPOST_CTR = S(8, 6);
-constexpr int32_t MINOR_BEHIND_PAWN  = S(8, 4);
-constexpr int32_t TEMPO_BONUS        = S(14, 10);
+// Texel-tuned v0.4.0 structural & activity terms
+constexpr int32_t BISHOP_PAIR            = S(37, 84);
+constexpr int32_t BISHOP_OUTPOST         = S(59, 18);
+constexpr int32_t BISHOP_LONG_DIAG       = S(12, 23);
+constexpr int32_t ROOK_OPEN_FILE         = S(31, 10);
+constexpr int32_t ROOK_SEMIOPEN_FILE     = S(6, -8);
+constexpr int32_t ROOK_ON_SEVENTH        = S(-5, 25);
+constexpr int32_t ROOK_CONNECTED         = S(-11, 3);
+constexpr int32_t ROOK_TRAPPED           = S(10, -9);
+constexpr int32_t KNIGHT_OUTPOST         = S(-5, 2);
+constexpr int32_t KNIGHT_OUTPOST_CTR     = S(37, 7);
+constexpr int32_t MINOR_BEHIND_PAWN      = S(18, 4);
+constexpr int32_t KNIGHT_PAWN_ADJ        = S(2, 2);
+constexpr int32_t ROOK_PAWN_ADJ          = S(-6, -12);
+constexpr int32_t BAD_BISHOP_SAME_PAWN   = S(3, -18);
+constexpr int32_t BAD_BISHOP_BLOCKED_CTR = S(-5, -9);
+constexpr int SPACE_WEIGHT_MG            = 7;
+constexpr int32_t TEMPO_BONUS            = S(25, 20);
 
-// Threat terms (calibrated moderate weights to avoid distorting PeSTO + search pruning)
-constexpr int32_t THREAT_PAWN_MINOR   = S(24, 18);
-constexpr int32_t THREAT_PAWN_ROOK    = S(34, 24);
-constexpr int32_t THREAT_PAWN_QUEEN   = S(44, 32);
-constexpr int32_t THREAT_PAWN_PUSH    = S(10, 6);
-constexpr int32_t THREAT_MINOR_ROOK   = S(16, 12);
-constexpr int32_t THREAT_MINOR_QUEEN  = S(24, 18);
-constexpr int32_t THREAT_ROOK_QUEEN   = S(18, 12);
-constexpr int32_t THREAT_HANGING_PC   = S(16, 14);
-constexpr int32_t THREAT_HANGING_PAWN = S(6, 10);
-constexpr int32_t THREAT_WEAK_MINOR   = S(8, 6);
-constexpr int32_t THREAT_KING_ATTACK  = S(4, 14);
+// Texel-tuned v0.4.0 threat terms
+constexpr int32_t THREAT_PAWN_MINOR   = S(46, 25);
+constexpr int32_t THREAT_PAWN_ROOK    = S(62, 46);
+constexpr int32_t THREAT_PAWN_QUEEN   = S(51, 27);
+constexpr int32_t THREAT_PAWN_PUSH    = S(16, 45);
+constexpr int32_t THREAT_MINOR_ROOK   = S(32, 48);
+constexpr int32_t THREAT_MINOR_QUEEN  = S(52, 15);
+constexpr int32_t THREAT_ROOK_QUEEN   = S(32, 5);
+constexpr int32_t THREAT_HANGING_PC   = S(25, 11);
+constexpr int32_t THREAT_HANGING_PAWN = S(15, 46);
+constexpr int32_t THREAT_WEAK_MINOR   = S(31, 39);
+constexpr int32_t THREAT_KING_ATTACK  = S(26, 62);
+
+// Texel-tuned v0.4.0 king pawn shield & pawn storm terms (MG)
+constexpr int SHIELD_MISS_CTR_MG  = -5;
+constexpr int SHIELD_MISS_SIDE_MG = 3;
+constexpr int SHIELD_OPEN_FILE_MG = -21;
+constexpr int SHIELD_DIST_1_MG    = 28;
+constexpr int SHIELD_DIST_2_MG    = 22;
+constexpr int SHIELD_DIST_3_MG    = 20;
+constexpr int SHIELD_DIST_FAR_MG  = 14;
+constexpr int STORM_RANK_2_MG     = -22;
+constexpr int STORM_RANK_3_MG     = -14;
+constexpr int STORM_RANK_4_MG     = -6;
+
+// Texel-tuned v0.4.0 non-linear king safety attacker weights
+constexpr int KS_W_KNIGHT    = 11;
+constexpr int KS_W_BISHOP    = 7;
+constexpr int KS_W_ROOK      = 5;
+constexpr int KS_W_QUEEN     = 9;
+constexpr int KS_W_OPEN_NEAR = 6;
+constexpr int KS_W_SEMI_NEAR = 9;
+constexpr int KS_W_N_CHK     = 25;
+constexpr int KS_W_B_CHK     = 17;
+constexpr int KS_W_R_CHK     = 22;
+constexpr int KS_W_Q_CHK     = 22;
+constexpr int KS_W_WEAK_SQ   = 7;
+constexpr int KS_W_DEFENDER  = -5;
 
 // Masks for space, center, flanks
 constexpr Bitboard CENTER_SQUARES_BB =
@@ -304,10 +352,10 @@ inline int32_t eval_king_shield(const Position& pos, Color c, int& open_danger_o
         Bitboard file_enemy = enemy_pawns & bb::FILE_BB[f];
 
         if (!file_own) {
-            mg -= (f == kf) ? 26 : 18;
+            mg += (f == kf) ? SHIELD_MISS_CTR_MG : SHIELD_MISS_SIDE_MG;
             open_danger_out += (f == kf) ? 14 : 9;
             if (!file_enemy) {
-                mg -= 10; // Fully open file near king
+                mg += SHIELD_OPEN_FILE_MG; // Fully open file near king
                 open_danger_out += 8;
             }
         } else {
@@ -319,13 +367,13 @@ inline int32_t eval_king_shield(const Position& pos, Color c, int& open_danger_o
                                           : static_cast<Square>(63 - std::countl_zero(ahead_or_same));
                 best_dist = relative_rank(c, psq) - kr;
             }
-            if (best_dist == 1) mg += 16;
-            else if (best_dist == 2) mg += 8;
+            if (best_dist == 1) mg += SHIELD_DIST_1_MG;
+            else if (best_dist == 2) mg += SHIELD_DIST_2_MG;
             else if (best_dist == 3) {
-                mg -= 6;
+                mg += SHIELD_DIST_3_MG;
                 open_danger_out += 4;
             } else {
-                mg -= 16;
+                mg += SHIELD_DIST_FAR_MG;
                 open_danger_out += 8;
             }
         }
@@ -336,13 +384,13 @@ inline int32_t eval_king_shield(const Position& pos, Color c, int& open_danger_o
                                       : static_cast<Square>(63 - std::countl_zero(file_enemy));
             int pr = relative_rank(c, psq); // from defender's POV: lower means closer to defender's king
             if (pr == 2) {
-                mg -= 22;
+                mg += STORM_RANK_2_MG;
                 open_danger_out += 10;
             } else if (pr == 3) {
-                mg -= 11;
+                mg += STORM_RANK_3_MG;
                 open_danger_out += 5;
             } else if (pr == 4) {
-                mg -= 4;
+                mg += STORM_RANK_4_MG;
             }
         }
     }
@@ -423,7 +471,7 @@ const PawnHashEntry& Evaluator::probe_pawns(const Position& pos) {
             if (isolated) {
                 c_score += ISOLATED_PAWN;
                 if (!(bb::FILE_BB[f] & enemy)) {
-                    c_score += S(-6, -4); // Semi-open isolated pawn is extra weak
+                    c_score += ISOLATED_SEMIOPEN; // Semi-open isolated pawn
                 }
             }
 
@@ -442,7 +490,7 @@ const PawnHashEntry& Evaluator::probe_pawns(const Position& pos) {
                     if ((enemy_att & bb::square_bb(stop)) || (enemy & bb::square_bb(stop))) {
                         c_score += BACKWARD_PAWN;
                         if (!(bb::FILE_BB[f] & enemy)) {
-                            c_score += S(-6, -4); // Semi-open backward pawn
+                            c_score += BACKWARD_SEMIOPEN; // Semi-open backward pawn
                         }
                     }
                 }
@@ -529,6 +577,7 @@ int Evaluator::evaluate(const Position& pos) {
     // 3. Piece Mobility, Structural Terms, Attack Maps, and King Ring Pressure
     int attack_units[COLOR_NB] = {0, 0};
     int attack_count[COLOR_NB] = {0, 0};
+    int queen_in_ring[COLOR_NB] = {0, 0};
     int king_defenders[COLOR_NB] = {0, 0};
     int shield_danger[COLOR_NB] = {0, 0};
     Bitboard king_zone[COLOR_NB] = {
@@ -579,7 +628,7 @@ int Evaluator::evaluate(const Position& pos) {
             all_att[c] |= att;
 
             c_score += KNIGHT_MOB[bb::popcount(att & mob_area)];
-            c_score += S(pawn_delta * 3, pawn_delta * 2);
+            c_score += scale_s(KNIGHT_PAWN_ADJ, pawn_delta);
 
             if (sq_bb & behind_own_pawn_sq & minor_shelter_ranks) {
                 c_score += MINOR_BEHIND_PAWN;
@@ -589,7 +638,7 @@ int Evaluator::evaluate(const Position& pos) {
             }
             if (att & enemy_king_ring) {
                 ++attack_count[c];
-                attack_units[c] += 20;
+                attack_units[c] += KS_W_KNIGHT;
             }
 
             int rr = relative_rank(c, sq);
@@ -623,14 +672,14 @@ int Evaluator::evaluate(const Position& pos) {
             }
             if (att & enemy_king_ring) {
                 ++attack_count[c];
-                attack_units[c] += 20;
+                attack_units[c] += KS_W_BISHOP;
             }
 
             // Bad bishop: own pawns on same square color (extra penalty if blocked central pawns)
             Bitboard color_mask = (sq_bb & bb::DARK_SQUARES_BB) ? bb::DARK_SQUARES_BB : bb::LIGHT_SQUARES_BB;
             int same_pawns = bb::popcount(own_pawns & color_mask);
             int blocked_ctr = bb::popcount(blocked_pawns & color_mask & CENTER_FILES_BB);
-            c_score -= S(same_pawns + blocked_ctr * 3, same_pawns * 2 + blocked_ctr * 2);
+            c_score += scale_s(BAD_BISHOP_SAME_PAWN, same_pawns) + scale_s(BAD_BISHOP_BLOCKED_CTR, blocked_ctr);
 
             // Long diagonal targeting central squares (reuses already-computed bishop attacks)
             if (bb::popcount(att & CENTER_SQUARES_BB) >= 2) {
@@ -663,7 +712,7 @@ int Evaluator::evaluate(const Position& pos) {
 
             int mob = bb::popcount(att & mob_area);
             c_score += ROOK_MOB[mob];
-            c_score += S(-pawn_delta * 4, -pawn_delta * 3);
+            c_score += scale_s(ROOK_PAWN_ADJ, pawn_delta);
 
             if (att & (all_own_rooks ^ sq_bb)) {
                 c_score += ROOK_CONNECTED;
@@ -674,10 +723,10 @@ int Evaluator::evaluate(const Position& pos) {
             bool semi_open = !open_file && !(own_pawns & bb::FILE_BB[f]);
             if (open_file) {
                 c_score += ROOK_OPEN_FILE;
-                if (std::abs(f - enemy_kf) <= 1) attack_units[c] += 14;
+                if (std::abs(f - enemy_kf) <= 1) attack_units[c] += KS_W_OPEN_NEAR;
             } else if (semi_open) {
                 c_score += ROOK_SEMIOPEN_FILE;
-                if (std::abs(f - enemy_kf) <= 1) attack_units[c] += 8;
+                if (std::abs(f - enemy_kf) <= 1) attack_units[c] += KS_W_SEMI_NEAR;
             } else if (mob <= 3 && own_castle == 0 && relative_rank(c, own_ksq) == 0 && relative_rank(c, sq) == 0) {
                 int okf = file_of(own_ksq);
                 if ((okf < 4 && f < okf) || (okf >= 4 && f > okf)) {
@@ -692,7 +741,7 @@ int Evaluator::evaluate(const Position& pos) {
 
             if (att & enemy_king_ring) {
                 ++attack_count[c];
-                attack_units[c] += 40;
+                attack_units[c] += KS_W_ROOK;
             }
         }
 
@@ -710,7 +759,8 @@ int Evaluator::evaluate(const Position& pos) {
 
             if (att & enemy_king_ring) {
                 ++attack_count[c];
-                attack_units[c] += 80;
+                ++queen_in_ring[c];
+                attack_units[c] += KS_W_QUEEN;
             }
         }
 
@@ -783,7 +833,7 @@ int Evaluator::evaluate(const Position& pos) {
             c_score += PASSED_RANK[rr];
 
             if (pawn_att[c] & sq_bb) {
-                c_score += S(rr * 4, rr * 6); // Protected passer
+                c_score += scale_s(PASSED_PROTECTED, rr); // Protected passer
             }
 
             // Connected / phalanx passed pawns
@@ -794,7 +844,7 @@ int Evaluator::evaluate(const Position& pos) {
                 if (r > 0) near_ranks |= bb::RANK_BB[r - 1];
                 if (r < 7) near_ranks |= bb::RANK_BB[r + 1];
                 if (adj_pass & near_ranks) {
-                    c_score += S(rr * 4, rr * 9);
+                    c_score += scale_s(PASSED_CONNECTED, rr);
                 }
             }
 
@@ -805,33 +855,33 @@ int Evaluator::evaluate(const Position& pos) {
             bool blocked = (occ & stop_bb) != 0;
 
             if (!blocked) {
-                c_score += S(rr * 3, rr * 6);
+                c_score += scale_s(PASSED_NOT_BLOCKED, rr);
                 if (!(all_att[them] & stop_bb)) {
-                    c_score += S(rr * 4, rr * 9); // Safe advance square
+                    c_score += scale_s(PASSED_SAFE_ADVANCE, rr); // Safe advance square
                     if (!(forward & pos.pieces(them))) {
-                        c_score += S(rr * 3, rr * 7); // Completely free path
+                        c_score += scale_s(PASSED_FREE_PATH, rr); // Completely free path
                     }
                 }
                 if (all_att[c] & stop_bb) {
-                    c_score += S(rr * 2, rr * 4); // Supported stop square
+                    c_score += scale_s(PASSED_SUPPORTED_STOP, rr); // Supported stop square
                 }
             } else if (pos.pieces(them) & stop_bb) {
-                c_score -= S(rr * 2, rr * 5); // Blockaded by enemy piece
+                c_score += scale_s(PASSED_BLOCKADED, rr); // Blockaded by enemy piece
             }
 
             // Tarrasch rule: rook behind passed pawn
             if (rr >= 3) {
                 if (behind & pos.pieces(c, ROOK)) {
-                    c_score += S(12, 26);
+                    c_score += PASSED_ROOK_BEHIND_OWN;
                 } else if (behind & pos.pieces(them, ROOK)) {
-                    c_score -= S(10, 22);
+                    c_score += PASSED_ROOK_BEHIND_ENEMY;
                 }
 
                 // King proximity in endgame
                 int weight = (rr - 2) * (rr - 2); // 1, 4, 9, 16
                 int ek_dist = bb::chebyshev_dist(stop, enemy_ksq);
                 int ok_dist = bb::chebyshev_dist(stop, own_ksq);
-                c_score += S(0, (ek_dist * 5 - ok_dist * 2) * weight);
+                c_score += S(0, (ek_dist * PASSED_KING_DIST_ENEMY_EG + ok_dist * PASSED_KING_DIST_OWN_EG) * weight);
             }
 
             // Unstoppable passer (rule of the square when opponent has no pieces)
@@ -860,7 +910,7 @@ int Evaluator::evaluate(const Position& pos) {
             int space_cnt = bb::popcount(safe_space) + bb::popcount(safe_space & behind_pawns);
             int own_pieces = bb::popcount(pos.pieces(c) ^ own_pawns ^ pos.pieces(c, KING));
             int space_bonus = (space_cnt * std::min(own_pieces, 6)) / 6;
-            c_score += S(space_bonus, 0);
+            c_score += S(space_bonus * SPACE_WEIGHT_MG, 0);
         }
 
         if (c == WHITE) score += c_score;
@@ -871,7 +921,7 @@ int Evaluator::evaluate(const Position& pos) {
     for (int ci = 0; ci < COLOR_NB; ++ci) {
         Color attacker = static_cast<Color>(ci);
         Color defender = ~attacker;
-        if (attack_count[attacker] >= 2 || (pos.pieces(attacker, QUEEN) && attack_units[attacker] >= 75)) {
+        if (attack_count[attacker] >= 2 || (pos.pieces(attacker, QUEEN) && queen_in_ring[attacker] > 0)) {
             Square def_ksq = pos.king_sq(defender);
             Bitboard weak_sq = all_att[attacker] & ~att_by2[defender] &
                                (~all_att[defender] | queen_att[defender] | king_att[defender]);
@@ -882,14 +932,14 @@ int Evaluator::evaluate(const Position& pos) {
             Bitboard knight_chk = bb::KNIGHT_ATTACKS[def_ksq];
 
             int units = attack_units[attacker];
-            if (knight_att[attacker] & knight_chk & safe) units += 18;
-            if (bishop_att[attacker] & bishop_chk & safe) units += 14;
-            if (rook_att[attacker]   & rook_chk   & safe) units += 24;
-            if (queen_att[attacker]  & (rook_chk | bishop_chk) & safe) units += 32;
+            if (knight_att[attacker] & knight_chk & safe) units += KS_W_N_CHK;
+            if (bishop_att[attacker] & bishop_chk & safe) units += KS_W_B_CHK;
+            if (rook_att[attacker]   & rook_chk   & safe) units += KS_W_R_CHK;
+            if (queen_att[attacker]  & (rook_chk | bishop_chk) & safe) units += KS_W_Q_CHK;
 
-            units += bb::popcount(king_att[defender] & weak_sq) * 8;
+            units += bb::popcount(king_att[defender] & weak_sq) * KS_W_WEAK_SQ;
             units += shield_danger[defender] / 3;
-            units -= king_defenders[defender] * 8;
+            units += king_defenders[defender] * KS_W_DEFENDER;
 
             if (units > 0) {
                 units = std::min(units, 130);
