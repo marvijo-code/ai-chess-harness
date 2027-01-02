@@ -65,7 +65,7 @@ header { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-templat
 .hdr-main { grid-area: main; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 h1 { font-size: 20px; line-height: 1.2; margin: 0; letter-spacing: .2px; }
 .chips { grid-area: chips; display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
-.climbs { grid-area: climbs; display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 6px; min-width: 0; }
+.climbs { grid-area: climbs; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; min-width: 0; }
 .climbs[hidden] { display: none; }
 .climbs a { display: flex; flex-direction: column; min-width: 0; padding: 4px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); color: var(--muted); text-decoration: none; font-size: 11.5px; line-height: 1.35; }
 .climbs a[aria-current="page"] { border-color: var(--accent); }
@@ -75,7 +75,10 @@ h1 { font-size: 20px; line-height: 1.2; margin: 0; letter-spacing: .2px; }
 .climbs .et-name .et-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .climbs .plogo { margin: 0; flex: none; }
 .climbs .et-wins svg { width: 11px; height: 11px; }
-.climbs .et-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.climbs .climb-head { grid-column: 1 / -1; color: var(--text); font-size: 12.5px; font-weight: 600; line-height: 1.2; }
+.climbs .et-rung { color: var(--text); font-size: 12px; }
+.climbs .et-bar { display: block; height: 4px; margin: 3px 0 2px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.climbs .et-bar i { display: block; height: 100%; background: var(--ok); }
 .climbs a.live .et-when { color: var(--ok); font-weight: 700; }
 .chip { background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 .chip b { color: var(--text); font-weight: 600; }
@@ -914,7 +917,7 @@ body.stream #lichessLearningLink { display: none !important; }
     <button type="button" class="chip learn" id="learntBtn" hidden title="Each AI keeps a memory file between games: open it here">What each AI has learnt</button>
     <a class="chip learn-hub" id="lichessLearningLink" href="/ai-chess/learning/" title="Full-career Lichess game analyzer, blunder trainer, and Road to GM">Lichess Learning</a>
   </div>
-  <nav class="climbs" id="climbs" hidden aria-label="Engines: tap one to watch its newest match"></nav>
+  <nav class="climbs" id="climbs" hidden aria-label="Engine climbs vs Stockfish 19: tap an engine to watch its newest match"></nav>
   <div class="chips" id="chips"></div>
 </header>
 <div class="archive-bar" id="archiveBar" hidden role="status"></div>
@@ -4533,7 +4536,7 @@ function extractEngineDepthDetails(t, engineName, isDedicatedMatch, ladderCache)
         if (Array.isArray(info.steps)) {
           let stepBeaten = null;
           for (const s of info.steps) {
-            const stepD = parseDepthValue(s && s.depth);
+            const stepD = parseDepthValue(s && (s.depth ?? s.from));      // {from: 6, to: 7} = depth 6 was beaten
             if (stepD !== null) {
               stepBeaten = pickHigherDepth(stepBeaten, stepD);
               active = pickHigherDepth(active, stepD);
@@ -4625,6 +4628,31 @@ function climbRows(list, live, nowMs, ladderCache) {
     };
   }).filter(Boolean);
 }
+// A showing match (run_engine_turns.py): it never counts for the climb.
+function isShowMatch(t) { return /-turn-/.test(String((t && t.id) || "")); }
+// How far an engine is on its way to the next depth. climbMatch = its newest match that counts, latest = its newest match of any kind.
+// { next: depth to beat or null, climbing, attempt, score, need, result: "won" | "lost" | "stopped" | "playing" | "", at }
+function climbProgress(model, spec, climbMatch, latest, beaten, active, nowMs) {
+  const isNum = d => typeof d === "number";
+  const next = depthRankValue(active) > depthRankValue(beaten) ? active
+    : isNum(beaten) && beaten > 0 && beaten < 18 ? beaten + 1 : null;      // after depth 18 comes full strength
+  const out = { next, climbing: false, attempt: null, score: null, need: null, result: "",
+    at: Number(climbMatch && climbMatch.updated_epoch_ms) || 0, show: isShowMatch(latest) };
+  if (!climbMatch || !spec) return out;
+  out.climbing = nowMs - out.at < 3600000;
+  const hit = spec.dedicated && /-a(\d+)(?:-|$)/.exec(String(climbMatch.id));
+  out.attempt = hit ? Number(hit[1]) : null;
+  const champ = canonicalModelName(climbMatch.champion || climbMatch.winner || "");
+  out.result = climbMatch.finished === false ? "playing" : climbMatch.abandoned ? "stopped"
+    : champ === model ? "won" : champ ? "lost" : "";
+  const lad = climbMatch.ladder;
+  if (out.result === "playing" && lad && lad.players) {
+    const name = Object.keys(lad.players).find(k => canonicalModelName(k) === model);
+    const info = name ? lad.players[name] : null;
+    if (info && isNum(info.score) && isNum(lad.wins_to_step)) { out.score = info.score; out.need = lad.wins_to_step; }
+  }
+  return out;
+}
 function isStockfishModel(name) { return /^stockfish\b/i.test(String(name || "").trim()); }
 function engineLeaderboardRows(list, live, winsTotals, ladderCache, nowMs) {
   const cur = (live && live.id) || (list && list.current) || "";
@@ -4685,6 +4713,7 @@ function engineLeaderboardRows(list, live, winsTotals, ladderCache, nowMs) {
     let bestBeaten = null;
     let unadvancedDepth = null;
     let latest = climb ? byId.get(climb.id) || null : null;
+    let climbMatch = null;
     for (const t of allTours) {
       const cached = ladderCache && ladderCache[t.id];
       const isDed = !!(spec && spec.dedicated && spec.prefixes.some(p => String(t.id || "").startsWith(p)));
@@ -4692,6 +4721,7 @@ function engineLeaderboardRows(list, live, winsTotals, ladderCache, nowMs) {
         : playerNamesOf(t, cached).some(n => canonicalModelName(n) === model));
       if (!matches) continue;
       if (!latest || t.id === cur) latest = t;
+      if (!isShowMatch(t) && t.updated_epoch_ms && (!climbMatch || t.id === cur)) climbMatch = t;
       const d = extractEngineDepthDetails(t, model, isDed, ladderCache);
       bestActive = pickHigherDepth(bestActive, d.active);
       bestBeaten = pickHigherDepth(bestBeaten, d.beaten);
@@ -4739,6 +4769,7 @@ function engineLeaderboardRows(list, live, winsTotals, ladderCache, nowMs) {
       beatenDepth,
       depthLabel,
       depthTitle,
+      progress: climbProgress(model, spec, climbMatch, latest, beatenDepth, bestActive, nowMs),
       wins,
       runners_up,
       status,
@@ -4791,20 +4822,43 @@ function agoLabel(ms, nowMs) {
 const TILE_NAMES = { "uci-vijo-neo": "vijo-neo", "uci-vijo-op": "vijo-op", "uci_carlsen_mind": "carlsen mind",
   "uci_natural_theory": "natural", "ai_natural_neon": "neon", "Queen (pawn-8 4-bit)": "Queen 4-bit" };
 const CUP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 2h10v2h4v3a5 5 0 0 1-5 5h-.1A5 5 0 0 1 13 14.9V19h4v3H7v-3h4v-4.1A5 5 0 0 1 8.1 12H8a5 5 0 0 1-5-5V4h4V2zm10 4v4a3 3 0 0 0 2-3V6h-2zM5 6v1a3 3 0 0 0 2 3V6H5z"/></svg>';
-// One tile per engine: when it last played, its Stockfish depth, its tournament wins. Tap = its newest match.
+// Line 2 of an engine tile: what it has beaten and what comes next.
+function climbRungText(r) {
+  const nameOf = d => d === "unlimited" ? "full strength" : `depth ${d}`;
+  const next = r.progress.next, beat = depthRankValue(r.beatenDepth) > 0;
+  if (!beat) return next ? `Trying ${nameOf(next)}` : "";
+  return `Beat ${nameOf(r.beatenDepth)}${next ? `, ${r.progress.climbing ? "trying" : "next is"} ${next === "unlimited" ? "full strength" : next}` : ""}`;
+}
+// Line 3: the try that is running or the last one. { live, text }
+function climbNowText(r, nowMs) {
+  const p = r.progress, ago = agoLabel(p.at, nowMs);
+  const points = p.score === null ? "" : `${p.score} of ${p.need} points`;
+  if (r.live && p.show) return { live: "LIVE", text: "friendly match" };
+  const tryName = p.attempt ? `try ${p.attempt}` : "climb match";
+  if (r.live) return { live: "LIVE", text: points ? `${tryName}: ${points}` : tryName };
+  if (p.climbing) {
+    const name = tryName[0].toUpperCase() + tryName.slice(1);
+    return { live: "", text: p.result === "playing" ? `${name}: ${points || "waiting"}, ${ago}` : `${name}${p.result ? " " + p.result : ""} ${ago}` };
+  }
+  if (p.show) return { live: "", text: `Paused, friendly ${agoLabel(r.at, nowMs)}` };
+  return { live: "", text: ago ? `Paused ${ago}` : "Paused" };
+}
+// One tile per engine: the depth it has beaten, the next one, how the current try goes. Tap = its newest match.
 function renderClimbs() {
   const el = document.getElementById("climbs");
   if (data && data.id && !data.archived && (!archiveId || (tourList && data.id === tourList.current))) climbLive = data;
   const nowMs = Date.now() + serverSkewMs;
   const rows = engineLeaderboardRows(tourList, climbLive, data && data.tournament_wins, ladderArchiveCache, nowMs).filter(r => r.id);
   const shown = (data && data.id) || archiveId;
-  setHTML(el, rows.map(r => {
-    const when = r.live ? "LIVE now" : agoLabel(r.at, nowMs);
-    const depth = r.activeDepth ? `depth ${r.activeDepth}` : "";
+  setHTML(el, '<span class="climb-head">Engine climbs vs Stockfish 19</span>' + rows.map(r => {
+    const now = climbNowText(r, nowMs), p = r.progress;
+    const bar = r.live && !p.show && p.need ? `<span class="et-bar"><i style="width:${Math.min(100, Math.round(100 * p.score / p.need))}%"></i></span>` : "";
+    const note = p.show ? " A friendly match is for watching and does not count for the climb." : p.need ? ` ${p.need} points win this try.` : "";
     const wins = r.wins ? `<span class="et-wins" aria-label="${r.wins} tournament wins">${CUP}${r.wins}</span>` : "";
-    return `<a class="${r.live ? "live" : ""}" href="?id=${encodeURIComponent(r.id)}" data-climb="${esc(r.id)}"${r.current ? " data-climb-current" : ""}${r.id === shown ? ` aria-current="page"` : ""} title="${esc(r.model)}: ${esc(r.depthTitle)}. Open the newest match: ${esc(r.title)}">`
+    return `<a class="${r.live ? "live" : ""}" href="?id=${encodeURIComponent(r.id)}" data-climb="${esc(r.id)}"${r.current ? " data-climb-current" : ""}${r.id === shown ? ` aria-current="page"` : ""} title="${esc(r.model)}: ${esc(r.depthTitle)}.${esc(note)} Open the newest match: ${esc(r.title)}">`
       + `<span class="et-name">${logo(r.model)}<span class="et-n">${esc(TILE_NAMES[r.model] || r.model)}</span>${wins}</span>`
-      + `<span class="et-sub"><span class="et-when">${esc(when)}</span>${when && depth ? " \u00b7 " : ""}${esc(depth)}</span></a>`;
+      + `<span class="et-rung">${esc(climbRungText(r))}</span>${bar}`
+      + `<span class="et-sub">${now.live ? `<span class="et-when">${now.live}</span> ` : ""}${esc(now.text)}</span></a>`;
   }).join(""));
   el.hidden = !rows.length;
 }

@@ -1259,6 +1259,44 @@ class LeaderboardAndClockTest(unittest.TestCase):
         self.assertIn("body.stream .side > .card:not(#standingsCard):not(#agentsCard):not(#bracketCard) { display: none; }", page)
 
     @unittest.skipUnless(NODE, "node is not installed")
+    def test_engine_tile_shows_climb_progress(self):
+        """Owner 2027-01-02: the tile says what was beaten, what comes next and how the current try goes."""
+        page = viewer.PAGE
+        src = (page[page.index("// CLIMBS-START"):page.index("// CLIMBS-END")]
+               + page[page.index("function agoLabel("):page.index("const TILE_NAMES")]
+               + page[page.index("// Line 2 of an engine tile"):page.index("// One tile per engine")])
+        now = 100_000_000
+
+        def tiles(tours, live):
+            tours = {"current": live["id"], "tournaments": tours}
+            script = (f"{src}\nconsole.log(JSON.stringify(engineLeaderboardRows({json.dumps(tours)}, {json.dumps(live)}, [], {{}}, {now})"
+                      f".map(r => [r.model, climbRungText(r), climbNowText(r, {now})])));")
+            out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=60, check=True)
+            return {m: (rung, f"{n['live']} {n['text']}".strip()) for m, rung, n in json.loads(out.stdout)}
+
+        def match(mid, champion, minutes_ago, **more):
+            return {"id": mid, "finished": True, "champion": champion, "created_at": f"2027-01-02T{20 - minutes_ago // 60:02d}:{59 - minutes_ago % 60:02d}",
+                    "updated_epoch_ms": now - minutes_ago * 60000, **more}
+
+        neo, op = "uci-vijo-neo", "uci-vijo-op"
+        won = match("vijo-neo-sf19-d12-a20-x", neo, 30)
+        lost = match("vijo-neo-sf19-d13-a7-x", "Stockfish 19", 6)
+        op_lost = match("vijo-op-d8-a1-x", "Stockfish 19", 420)
+        show = match("vijo-op-turn-d8-x", None, 2, finished=False, players=[op, "Stockfish 19"])
+        got = tiles([won, lost, op_lost], show)
+        self.assertEqual(got[neo], ("Beat depth 12, trying 13", "Try 7 lost 6 min ago"))
+        self.assertEqual(got[op], ("Beat depth 7, next is 8", "LIVE friendly match"))
+        # A friendly match that was won never counts as a beaten depth.
+        got = tiles([won, lost, op_lost], {**show, "finished": True, "champion": op})
+        self.assertEqual(got[op], ("Beat depth 7, next is 8", "Paused, friendly 2 min ago"))
+        live = match("vijo-neo-sf19-d13-a8-x", None, 0, finished=False,
+                     ladder={"wins_to_step": 2, "players": {neo: {"depth": 13, "score": 0.5, "games": 1}}})
+        self.assertEqual(tiles([won, lost], live)[neo], ("Beat depth 12, trying 13", "LIVE try 8: 0.5 of 2 points"))
+        self.assertEqual(tiles([lost], won)[neo], ("Beat depth 12, trying 13", "Try 20 won 30 min ago"))
+        self.assertEqual(tiles([], won)[neo], ("Beat depth 12, trying 13", "Try 20 won 30 min ago"), "right after a win")
+        self.assertEqual(tiles([op_lost], won)[op], ("Beat depth 7, next is 8", "Paused 7 h ago"))
+
+    @unittest.skipUnless(NODE, "node is not installed")
     def test_canonical_names_grouped_trophies_climbs_and_leaderboard(self):
         page = viewer.PAGE
         src = page[page.index("// CLIMBS-START"):page.index("// CLIMBS-END")]
