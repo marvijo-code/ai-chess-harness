@@ -27,7 +27,7 @@ import llm_reasoner  # noqa: E402
 ENGINE_NAME = "ai_natural_neon (Reasoning LLM)"
 ENGINE_AUTHOR = "marvijo"
 VALID_BACKENDS = tuple(llm_reasoner.DEFAULT_MODELS.keys())
-VALID_EFFORTS = ("low", "medium", "high")
+VALID_EFFORTS = ("none", "low", "medium", "high")
 
 
 def _ascii_clean(text: str) -> str:
