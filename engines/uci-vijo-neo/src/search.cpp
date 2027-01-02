@@ -390,7 +390,17 @@ int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply, int alp
     if (w.active_nnue) {
         if (w.active_nnue->is_residual()) {
             bool lazy_hit = false;
-            int base = w.eval.evaluate(pos, alpha, beta, &lazy_hit);
+            int base_a = alpha;
+            int base_b = beta;
+            if (w.active_nnue->is_wide_residual()) {
+                base_a = (alpha > -SCORE_MATE_IN_MAX_PLY)
+                    ? std::max(-SCORE_INF, alpha - nnue::RESIDUAL_WIDE_CLAMP_CP)
+                    : -SCORE_INF;
+                base_b = (beta < SCORE_MATE_IN_MAX_PLY)
+                    ? std::min(SCORE_INF, beta + nnue::RESIDUAL_WIDE_CLAMP_CP)
+                    : SCORE_INF;
+            }
+            int base = w.eval.evaluate(pos, base_a, base_b, &lazy_hit);
             if (lazy_hit) {
                 if (was_lazy) *was_lazy = true;
                 return clamp_eval(base);

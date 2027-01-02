@@ -2,8 +2,14 @@
 // Trains (K*768 -> H)x2 -> B SCReLU networks (default: Pure (8x768 -> 512)x2 -> 8,
 // exact 6,308,928-byte VNNUE03 binary with flags=0 matching engines/uci-vijo-neo).
 //
-// Build:
+// Build (standalone pure trainer):
 //   g++ -O3 -march=native -fopenmp -std=c++17 -Wall -Wextra -Werror tools/vijo_nnue_train_cpp.cpp -o vijo_nnue_train_cpp
+// Build (linked with exact uci-vijo-neo classical Evaluator for --mode residual on TSVs):
+//   g++ -O3 -march=native -fopenmp -std=c++20 -DVIJO_TRAINER_LINK_ENGINE_EVAL -Iengines/uci-vijo-neo/src
+//       -Wall -Wextra -Werror tools/vijo_nnue_train_cpp.cpp
+//       engines/uci-vijo-neo/src/bitboard.cpp engines/uci-vijo-neo/src/zobrist.cpp
+//       engines/uci-vijo-neo/src/position.cpp engines/uci-vijo-neo/src/movegen.cpp
+//       engines/uci-vijo-neo/src/eval.cpp -o vijo_nnue_train_cpp
 //
 // Input formats (repeatable --input):
 //   - Plain TSV / pipe file or stdin "-" (`FEN\tcp[\twdl]`)
@@ -41,6 +47,13 @@
 #include <unistd.h>
 #endif
 
+#ifdef VIJO_TRAINER_LINK_ENGINE_EVAL
+#include "bitboard.hpp"
+#include "eval.hpp"
+#include "position.hpp"
+#include "zobrist.hpp"
+#endif
+
 namespace {
 
 // =========================================================================
@@ -57,6 +70,7 @@ constexpr int QB = 64;
 constexpr int DEFAULT_EVAL_SCALE = 400;
 constexpr uint32_t FLAG_RESIDUAL = 1u;
 constexpr uint32_t FLAG_WDL_TRAINED = 2u;
+constexpr uint32_t FLAG_WIDE_RESIDUAL = 4u;
 constexpr size_t HEADER_V3_BYTES = 48;
 
 constexpr float FT_FLOAT_CLAMP = 1.98f;
@@ -492,12 +506,103 @@ inline int piece_char_to_nibble(char ch) {
     }
 }
 
+#ifdef VIJO_TRAINER_LINK_ENGINE_EVAL
+bool eval_fen_classical_white(
+    const char* fen_start,
+    size_t fen_len,
+    vijo::Evaluator& evaluator,
+    int& cl_stm_out,
+    int& cl_white_out
+) {
+    while (fen_len > 0 && (fen_start[0] == ' ' || fen_start[0] == '\t')) {
+        ++fen_start;
+        --fen_len;
+    }
+    while (fen_len > 0 && (fen_start[fen_len - 1] == ' ' || fen_start[fen_len - 1] == '\t' ||
+                           fen_start[fen_len - 1] == '\r' || fen_start[fen_len - 1] == '\n')) {
+        --fen_len;
+    }
+    if (fen_len < 10) return false;
+
+    std::string fen(fen_start, fen_len);
+    int spaces = 0;
+    for (size_t i = 0; i < fen.size(); ++i) {
+        if (fen[i] == ' ' && (i == 0 || fen[i - 1] != ' ')) ++spaces;
+    }
+    if (spaces == 1) fen += " - -";
+    else if (spaces == 2) fen += " -";
+
+    vijo::Position pos;
+    if (!pos.set_fen(fen)) {
+        return false;
+    }
+    const int cl_stm = evaluator.evaluate(pos);
+    cl_stm_out = cl_stm;
+    cl_white_out = (pos.side_to_move() == vijo::WHITE) ? cl_stm : -cl_stm;
+    return true;
+}
+
+bool eval_record_classical_white(
+    const TrainRecord& rec,
+    vijo::Evaluator& evaluator,
+    int& cl_white_out
+) {
+    static constexpr char NIB_TO_CHAR[12] = {
+        'P', 'N', 'B', 'R', 'Q', 'K',
+        'p', 'n', 'b', 'r', 'q', 'k'
+    };
+    char board[64];
+    std::memset(board, 0, sizeof(board));
+    uint64_t bb = rec.occ;
+    int n = 0;
+    while (bb && n < 32) {
+        int sq = __builtin_ctzll(bb);
+        bb &= bb - 1ULL;
+        uint8_t bv = rec.pieces[n >> 1];
+        uint8_t nib = ((n & 1) == 0) ? (bv & 0x0Fu) : ((bv >> 4) & 0x0Fu);
+        if (nib < 12u) board[sq] = NIB_TO_CHAR[nib];
+        ++n;
+    }
+
+    std::string fen;
+    fen.reserve(96);
+    for (int r = 7; r >= 0; --r) {
+        int empty = 0;
+        for (int f = 0; f < 8; ++f) {
+            char ch = board[r * 8 + f];
+            if (ch == 0) {
+                ++empty;
+            } else {
+                if (empty > 0) {
+                    fen.push_back(static_cast<char>('0' + empty));
+                    empty = 0;
+                }
+                fen.push_back(ch);
+            }
+        }
+        if (empty > 0) fen.push_back(static_cast<char>('0' + empty));
+        if (r > 0) fen.push_back('/');
+    }
+    fen += ((rec.stm & 1u) == 0u) ? " w - - 0 1" : " b - - 0 1";
+
+    vijo::Position pos;
+    if (!pos.set_fen(fen)) return false;
+    const int cl_stm = evaluator.evaluate(pos);
+    cl_white_out = (pos.side_to_move() == vijo::WHITE) ? cl_stm : -cl_stm;
+    return true;
+}
+#endif
+
 bool parse_tsv_line(
     const char* line,
     size_t len,
     bool pov_is_stm,
     int max_abs_cp,
+    bool compute_classical,
     TrainRecord& out
+#ifdef VIJO_TRAINER_LINK_ENGINE_EVAL
+    , vijo::Evaluator* evaluator = nullptr
+#endif
 ) {
     // Strip trailing \r / \n / spaces
     while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) {
@@ -660,6 +765,22 @@ bool parse_tsv_line(
     out.ply = 0u;
     out.flags = flags;
     out.extra = extra;
+
+    if (compute_classical) {
+#ifdef VIJO_TRAINER_LINK_ENGINE_EVAL
+        if (!evaluator) return false;
+        int cl_stm = 0;
+        int cl_white = 0;
+        if (!eval_fen_classical_white(fen_start, fen_len, *evaluator, cl_stm, cl_white)) {
+            return false;
+        }
+        out.flags = static_cast<uint8_t>((out.flags & static_cast<uint8_t>(~SAMPLE_FLAG_HAS_FRAC_WDL)) |
+                                         SAMPLE_FLAG_HAS_CLASSICAL);
+        out.extra = static_cast<int16_t>(std::clamp(cl_white, -30000, 30000));
+#else
+        return false;
+#endif
+    }
     return true;
 }
 
@@ -744,6 +865,8 @@ bool load_tsv_stream(
     FILE* fp,
     bool pov_is_stm,
     int max_abs_cp,
+    bool compute_classical,
+    int threads,
     size_t max_positions,
     std::vector<TrainRecord>& dst,
     size_t& skipped_out
@@ -752,12 +875,75 @@ bool load_tsv_stream(
     std::vector<char> io_buf(BUF_SZ);
     std::setvbuf(fp, io_buf.data(), _IOFBF, io_buf.size());
 
+#ifdef VIJO_TRAINER_LINK_ENGINE_EVAL
+    if (compute_classical) {
+        static constexpr size_t CHUNK_LINES = 16384;
+        std::vector<std::string> chunk;
+        chunk.reserve(CHUNK_LINES);
+        std::vector<TrainRecord> chunk_recs;
+        std::vector<uint8_t> chunk_ok;
+        char line_buf[4096];
+
+        auto flush_chunk = [&]() {
+            const size_t m = chunk.size();
+            if (m == 0) return;
+            chunk_recs.resize(m);
+            chunk_ok.assign(m, 0u);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(std::max(1, threads))
+#endif
+            {
+                vijo::Evaluator ev;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                for (size_t i = 0; i < m; ++i) {
+                    if (parse_tsv_line(chunk[i].c_str(), chunk[i].size(), pov_is_stm, max_abs_cp,
+                                       true, chunk_recs[i], &ev)) {
+                        chunk_ok[i] = 1u;
+                    }
+                }
+            }
+            for (size_t i = 0; i < m; ++i) {
+                if (max_positions > 0 && dst.size() >= max_positions) break;
+                if (chunk_ok[i]) {
+                    dst.push_back(chunk_recs[i]);
+                } else {
+                    ++skipped_out;
+                }
+            }
+            chunk.clear();
+        };
+
+        while (std::fgets(line_buf, sizeof(line_buf), fp) != nullptr) {
+            if (max_positions > 0 && dst.size() >= max_positions) break;
+            chunk.emplace_back(line_buf);
+            const size_t cap = (max_positions > 0)
+                ? std::min(CHUNK_LINES, max_positions - dst.size() + 64)
+                : CHUNK_LINES;
+            if (chunk.size() >= cap) {
+                flush_chunk();
+                if (max_positions > 0 && dst.size() >= max_positions) break;
+            }
+        }
+        flush_chunk();
+        return !std::ferror(fp);
+    }
+#else
+    (void)threads;
+    if (compute_classical) {
+        std::cerr << "[vijo-nnue-cpp] Error: --mode residual on TSV requires engine classical eval linkage "
+                  << "(-DVIJO_TRAINER_LINK_ENGINE_EVAL)\n";
+        return false;
+    }
+#endif
+
     char line_buf[4096];
     TrainRecord rec{};
     while (std::fgets(line_buf, sizeof(line_buf), fp) != nullptr) {
         if (max_positions > 0 && dst.size() >= max_positions) break;
         size_t len = std::strlen(line_buf);
-        if (parse_tsv_line(line_buf, len, pov_is_stm, max_abs_cp, rec)) {
+        if (parse_tsv_line(line_buf, len, pov_is_stm, max_abs_cp, false, rec)) {
             dst.push_back(rec);
         } else {
             ++skipped_out;
@@ -770,12 +956,14 @@ bool load_input_auto(
     const std::string& path,
     bool pov_is_stm,
     int max_abs_cp,
+    bool compute_classical,
+    int threads,
     size_t max_positions,
     std::vector<TrainRecord>& dst,
     size_t& skipped_out
 ) {
     if (path == "-") {
-        return load_tsv_stream(stdin, pov_is_stm, max_abs_cp, max_positions, dst, skipped_out);
+        return load_tsv_stream(stdin, pov_is_stm, max_abs_cp, compute_classical, threads, max_positions, dst, skipped_out);
     }
 
     // Check magic for VIJOCAC1 binary cache first
@@ -796,9 +984,53 @@ bool load_input_auto(
     // Plain TSV / EPD file
     FILE* fp = std::fopen(path.c_str(), "rb");
     if (!fp) return false;
-    bool ok = load_tsv_stream(fp, pov_is_stm, max_abs_cp, max_positions, dst, skipped_out);
+    bool ok = load_tsv_stream(fp, pov_is_stm, max_abs_cp, compute_classical, threads, max_positions, dst, skipped_out);
     std::fclose(fp);
     return ok;
+}
+
+bool ensure_classical_scores(std::vector<TrainRecord>& recs, int threads, size_t& already_present, size_t& reconstructed) {
+    already_present = 0;
+    reconstructed = 0;
+    std::vector<size_t> missing_idx;
+    for (size_t i = 0; i < recs.size(); ++i) {
+        if ((recs[i].flags & SAMPLE_FLAG_HAS_CLASSICAL) != 0u) {
+            ++already_present;
+        } else {
+            missing_idx.push_back(i);
+        }
+    }
+    if (missing_idx.empty()) return true;
+
+#ifdef VIJO_TRAINER_LINK_ENGINE_EVAL
+    size_t ok_cnt = 0;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(std::max(1, threads)) reduction(+ : ok_cnt)
+#endif
+    {
+        vijo::Evaluator ev;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (size_t k = 0; k < missing_idx.size(); ++k) {
+            TrainRecord& r = recs[missing_idx[k]];
+            int cl_white = 0;
+            if (eval_record_classical_white(r, ev, cl_white)) {
+                r.flags = static_cast<uint8_t>((r.flags & static_cast<uint8_t>(~SAMPLE_FLAG_HAS_FRAC_WDL)) |
+                                               SAMPLE_FLAG_HAS_CLASSICAL);
+                r.extra = static_cast<int16_t>(std::clamp(cl_white, -30000, 30000));
+                ++ok_cnt;
+            }
+        }
+    }
+    reconstructed = ok_cnt;
+    return ok_cnt == missing_idx.size();
+#else
+    (void)threads;
+    std::cerr << "[vijo-nnue-cpp] Error: " << missing_idx.size()
+              << " records lack SAMPLE_FLAG_HAS_CLASSICAL; compile with -DVIJO_TRAINER_LINK_ENGINE_EVAL\n";
+    return false;
+#endif
 }
 
 // =========================================================================
@@ -1038,7 +1270,7 @@ struct ModelWeights {
     AlignedVec<float> out_w;      // [B * 2 * H]
     AlignedVec<float> out_b;      // [B]
 
-    void init(int king_buckets, int hidden, int out_buckets, bool use_factorized, uint64_t seed) {
+    void init(int king_buckets, int hidden, int out_buckets, bool use_factorized, bool is_residual, uint64_t seed) {
         K = king_buckets;
         H = hidden;
         B = out_buckets;
@@ -1055,7 +1287,9 @@ struct ModelWeights {
 
         SplitMix64 rng(seed);
         const float ft_std = 1.0f / std::sqrt(32.0f);
-        const float out_std = 1.0f / std::sqrt(static_cast<float>(H));
+        const float out_std = is_residual
+            ? (0.10f / std::sqrt(static_cast<float>(H)))
+            : (1.0f / std::sqrt(static_cast<float>(H)));
 
         if (factorized) {
             ft_shared.resize(shared_ft, 0.0f);
@@ -1330,6 +1564,8 @@ ValMetrics evaluate_val_float(
     float eval_scale,
     float wdl_lambda,
     bool is_residual,
+    float res_scale,
+    float clamp_logit,
     int threads
 ) {
     const float inv_scale = 1.0f / eval_scale;
@@ -1362,7 +1598,11 @@ ValMetrics evaluate_val_float(
             const float* wu = out_w + static_cast<size_t>(pos.out_b) * 2ULL * static_cast<size_t>(H);
             const float* wt = wu + H;
             const float raw = screlu_forward_dot(acc_us, acc_them, wu, wt, H) + out_b[pos.out_b];
-            const float logit = is_residual ? (pos.classical_logit + raw) : raw;
+            float eff_raw = raw * res_scale;
+            if (is_residual && clamp_logit > 0.0f) {
+                eff_raw = std::clamp(eff_raw, -clamp_logit, clamp_logit);
+            }
+            const float logit = is_residual ? (pos.classical_logit + eff_raw) : raw;
             const float pred = fast_sigmoid(logit);
             const double diff = static_cast<double>(pred - pos.target_wdl);
             mse_sum += diff * diff;
@@ -1384,11 +1624,14 @@ ValMetrics evaluate_val_quantized(
     const KingLuts& luts,
     float wdl_lambda,
     bool is_residual,
+    bool is_wide_residual,
+    int residual_clamp,
     size_t max_check = 4096
 ) {
     const size_t n = std::min(indices.size(), max_check);
     const float eval_scale = static_cast<float>(q.eval_scale);
     const float inv_scale = 1.0f / eval_scale;
+    const float lazy_skip = is_wide_residual ? 1200.0f : 500.0f;
     double mse_sum = 0.0;
     double sq_cp_sum = 0.0;
     DecodedPos pos;
@@ -1396,8 +1639,19 @@ ValMetrics evaluate_val_quantized(
     for (size_t i = 0; i < n; ++i) {
         decode_record(records[indices[i]], luts, inv_scale, wdl_lambda, is_residual, pos);
         const int nn_cp = eval_quantized_int(q, pos);
-        const float total_cp = is_residual ? (pos.classical_logit * eval_scale + static_cast<float>(nn_cp))
-                                           : static_cast<float>(nn_cp);
+        float total_cp = static_cast<float>(nn_cp);
+        if (is_residual) {
+            const float cl_cp = pos.classical_logit * eval_scale;
+            if (std::abs(cl_cp) >= lazy_skip) {
+                total_cp = cl_cp;
+            } else {
+                int res_cp = is_wide_residual ? nn_cp : ((nn_cp * 5) / 8);
+                if (residual_clamp > 0) {
+                    res_cp = std::clamp(res_cp, -residual_clamp, residual_clamp);
+                }
+                total_cp = cl_cp + static_cast<float>(res_cp);
+            }
+        }
         const float pred = fast_sigmoid(total_cp * inv_scale);
         const double diff = static_cast<double>(pred - pos.target_wdl);
         mse_sum += diff * diff;
@@ -1420,10 +1674,12 @@ struct Config {
     std::string load_cache;
     std::string mode = "pure";
     std::string pov = "white";
+    std::string eval_fens;
 
     int king_buckets = 8;
     int hidden = 512;
     int out_buckets = 8;
+    int residual_clamp = -1; // -1 = auto (500 for H>=512 residual, 140 for H<=256 residual, 0 for pure)
     bool mirrored = true;
     bool factorized = true;
 
@@ -1457,6 +1713,8 @@ void print_usage(const char* argv0) {
         << "  --hidden <128|256|512>   Hidden layer size per perspective (default: 512)\n"
         << "  --out-buckets <1..8>     Piece-count output buckets (default: 8)\n"
         << "  --mode <pure|residual>   Export flags mode (default: pure -> flags=0)\n"
+        << "  --residual-clamp <N>     Residual clamp cp (default: auto 500 for H>=512, 140 for H<=256)\n"
+        << "  --eval-fens <path|->     Diagnostic: print exact engine classical evals for FEN lines and exit\n"
         << "  --mirrored / --no-mirrored Horizontal king mirroring (default: mirrored)\n"
         << "  --factorized / --no-factorized Shared+bucket factorized FT (default: factorized)\n"
         << "  --pov <white|stm>        TSV eval/WDL POV (default: white)\n"
@@ -1515,6 +1773,14 @@ bool parse_args(int argc, char** argv, Config& cfg) {
             const char* v = need("--mode");
             if (!v) return false;
             cfg.mode = v;
+        } else if (arg == "--residual-clamp") {
+            const char* v = need("--residual-clamp");
+            if (!v) return false;
+            cfg.residual_clamp = std::atoi(v);
+        } else if (arg == "--eval-fens") {
+            const char* v = need("--eval-fens");
+            if (!v) return false;
+            cfg.eval_fens = v;
         } else if (arg == "--pov") {
             const char* v = need("--pov");
             if (!v) return false;
@@ -1635,7 +1901,18 @@ bool parse_args(int argc, char** argv, Config& cfg) {
         std::cerr << "Invalid --eval-scale (expected 1..4096)\n";
         return false;
     }
-    if (cfg.inputs.empty() && cfg.load_cache.empty()) {
+    if (cfg.residual_clamp < -1 || cfg.residual_clamp > 4000) {
+        std::cerr << "Invalid --residual-clamp (expected 0..4000)\n";
+        return false;
+    }
+    if (cfg.mode == "residual") {
+        if (cfg.residual_clamp < 0) {
+            cfg.residual_clamp = (cfg.hidden >= 512) ? 500 : 140;
+        }
+    } else {
+        cfg.residual_clamp = 0;
+    }
+    if (cfg.eval_fens.empty() && cfg.inputs.empty() && cfg.load_cache.empty()) {
         std::cerr << "Must provide at least one --input <path|-> or --load-cache <path>\n";
         return false;
     }
@@ -1675,9 +1952,49 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+#ifdef VIJO_TRAINER_LINK_ENGINE_EVAL
+    vijo::bb::init();
+    vijo::zobrist::init();
+#endif
+
+    if (!cfg.eval_fens.empty()) {
+#ifdef VIJO_TRAINER_LINK_ENGINE_EVAL
+        FILE* fp = (cfg.eval_fens == "-") ? stdin : std::fopen(cfg.eval_fens.c_str(), "rb");
+        if (!fp) {
+            std::cerr << "[vijo-nnue-cpp] Failed to open --eval-fens file: " << cfg.eval_fens << "\n";
+            return 1;
+        }
+        vijo::Evaluator ev;
+        char line_buf[4096];
+        while (std::fgets(line_buf, sizeof(line_buf), fp) != nullptr) {
+            size_t len = std::strlen(line_buf);
+            while (len > 0 && (line_buf[len - 1] == '\n' || line_buf[len - 1] == '\r')) --len;
+            if (len == 0) continue;
+            const char* tab = static_cast<const char*>(std::memchr(line_buf, '\t', len));
+            const size_t fen_len = tab ? static_cast<size_t>(tab - line_buf) : len;
+            int cl_stm = 0;
+            int cl_white = 0;
+            if (eval_fen_classical_white(line_buf, fen_len, ev, cl_stm, cl_white)) {
+                std::cout.write(line_buf, static_cast<std::streamsize>(fen_len));
+                std::cout << "\t" << cl_stm << "\t" << cl_white << "\n";
+            }
+        }
+        if (fp != stdin) std::fclose(fp);
+        return 0;
+#else
+        std::cerr << "[vijo-nnue-cpp] Error: --eval-fens requires -DVIJO_TRAINER_LINK_ENGINE_EVAL\n";
+        return 1;
+#endif
+    }
+
     const auto t_start = std::chrono::steady_clock::now();
     const bool pov_is_stm = (cfg.pov == "stm");
     const bool is_residual = (cfg.mode == "residual");
+    const bool is_wide_residual = is_residual && (cfg.residual_clamp > 140 || cfg.hidden >= 512);
+    const float res_scale = (is_residual && !is_wide_residual) ? (5.0f / 8.0f) : 1.0f;
+    const float clamp_logit = (is_residual && cfg.residual_clamp > 0)
+        ? (static_cast<float>(cfg.residual_clamp) / cfg.eval_scale)
+        : 0.0f;
 
     // 1. Ingest training records
     std::vector<TrainRecord> records;
@@ -1690,8 +2007,17 @@ int main(int argc, char** argv) {
         }
     }
     for (const std::string& inp : cfg.inputs) {
-        if (!load_input_auto(inp, pov_is_stm, cfg.max_abs_cp, cfg.max_positions, records, skipped_lines)) {
+        if (!load_input_auto(inp, pov_is_stm, cfg.max_abs_cp, is_residual, cfg.threads, cfg.max_positions, records, skipped_lines)) {
             std::cerr << "[vijo-nnue-cpp] Failed to read input: " << inp << "\n";
+            return 1;
+        }
+    }
+
+    size_t cl_present = 0;
+    size_t cl_reconstructed = 0;
+    if (is_residual) {
+        if (!ensure_classical_scores(records, cfg.threads, cl_present, cl_reconstructed)) {
+            std::cerr << "[vijo-nnue-cpp] Failed to populate classical evals for residual training\n";
             return 1;
         }
     }
@@ -1705,10 +2031,20 @@ int main(int argc, char** argv) {
     std::vector<TrainRecord> explicit_val;
     size_t val_skipped = 0;
     for (const std::string& vp : cfg.val_inputs) {
-        if (!load_input_auto(vp, pov_is_stm, cfg.max_abs_cp, 0, explicit_val, val_skipped)) {
+        if (!load_input_auto(vp, pov_is_stm, cfg.max_abs_cp, is_residual, cfg.threads, 0, explicit_val, val_skipped)) {
             std::cerr << "[vijo-nnue-cpp] Failed to read val input: " << vp << "\n";
             return 1;
         }
+    }
+    if (is_residual && !explicit_val.empty()) {
+        size_t vp_pres = 0;
+        size_t vp_rec = 0;
+        if (!ensure_classical_scores(explicit_val, cfg.threads, vp_pres, vp_rec)) {
+            std::cerr << "[vijo-nnue-cpp] Failed to populate classical evals for validation set\n";
+            return 1;
+        }
+        cl_present += vp_pres;
+        cl_reconstructed += vp_rec;
     }
 
     if (records.size() < 2) {
@@ -1760,7 +2096,7 @@ int main(int argc, char** argv) {
     const size_t out_w_cnt = static_cast<size_t>(B) * 2ULL * static_cast<size_t>(H);
 
     ModelWeights model;
-    model.init(K, H, B, cfg.factorized, cfg.seed);
+    model.init(K, H, B, cfg.factorized, is_residual, cfg.seed);
     const bool use_fact = model.factorized;
 
     // AdamW moments
@@ -1798,13 +2134,15 @@ int main(int argc, char** argv) {
         std::cerr << "[vijo-nnue-cpp] Loaded " << total_positions << " positions (" << train_n << " train, "
                   << val_n << " val, skipped=" << skipped_lines << ") in " << std::fixed << std::setprecision(2)
                   << load_s << "s | arch=(" << K << "x768->" << H << ")x2->" << B
-                  << " mode=" << cfg.mode << " fact=" << (use_fact ? 1 : 0)
+                  << " mode=" << cfg.mode
+                  << (is_residual ? (" clamp=" + std::to_string(cfg.residual_clamp) + (is_wide_residual ? " wide=1" : " wide=0")) : "")
+                  << " fact=" << (use_fact ? 1 : 0)
                   << " threads=" << threads << " simd=" << simd_backend_name() << "\n";
     }
 
     const ValMetrics init_val = evaluate_val_float(
         model.ft_eff.data(), model.ft_bias.data(), model.out_w.data(), model.out_b.data(),
-        H, *val_records_ptr, val_idx, luts, cfg.eval_scale, cfg.wdl_lambda, is_residual, threads
+        H, *val_records_ptr, val_idx, luts, cfg.eval_scale, cfg.wdl_lambda, is_residual, res_scale, clamp_logit, threads
     );
 
     double best_val_loss = init_val.wdl_mse;
@@ -1912,12 +2250,24 @@ int main(int argc, char** argv) {
                     const float* wu = ow_all + ob_off;
                     const float* wt = wu + H;
                     const float raw = screlu_forward_dot(acc_us, acc_them, wu, wt, H) + ob_all[pos.out_b];
-                    const float logit = is_residual ? (pos.classical_logit + raw) : raw;
+                    const float scaled_raw = raw * res_scale;
+                    float eff_raw = scaled_raw;
+                    if (is_residual && clamp_logit > 0.0f) {
+                        eff_raw = std::clamp(eff_raw, -clamp_logit, clamp_logit);
+                    }
+                    const float logit = is_residual ? (pos.classical_logit + eff_raw) : raw;
                     const float pred = fast_sigmoid(logit);
                     const float diff = pred - pos.target_wdl;
                     batch_loss_sum += static_cast<double>(diff) * static_cast<double>(diff);
 
-                    const float d_raw = 2.0f * inv_mb * diff * pred * (1.0f - pred);
+                    const float d_logit = 2.0f * inv_mb * diff * pred * (1.0f - pred);
+                    float d_raw = d_logit * res_scale;
+                    if (is_residual && clamp_logit > 0.0f) {
+                        if ((scaled_raw > clamp_logit && d_logit < 0.0f) ||
+                            (scaled_raw < -clamp_logit && d_logit > 0.0f)) {
+                            d_raw = 0.0f;
+                        }
+                    }
                     g_ob[pos.out_b] += d_raw;
 
                     screlu_backward_fused(
@@ -2060,7 +2410,7 @@ int main(int argc, char** argv) {
 
         const ValMetrics val_m = evaluate_val_float(
             model.ft_eff.data(), model.ft_bias.data(), model.out_w.data(), model.out_b.data(),
-            H, *val_records_ptr, val_idx, luts, cfg.eval_scale, cfg.wdl_lambda, is_residual, threads
+            H, *val_records_ptr, val_idx, luts, cfg.eval_scale, cfg.wdl_lambda, is_residual, res_scale, clamp_logit, threads
         );
 
         if (val_m.wdl_mse < best_val_loss) {
@@ -2108,7 +2458,7 @@ int main(int argc, char** argv) {
         swa.to_snapshot(swa_snap);
         const ValMetrics swa_m = evaluate_val_float(
             swa_snap.ft_eff.data(), swa_snap.ft_bias.data(), swa_snap.out_w.data(), swa_snap.out_b.data(),
-            H, *val_records_ptr, val_idx, luts, cfg.eval_scale, cfg.wdl_lambda, is_residual, threads
+            H, *val_records_ptr, val_idx, luts, cfg.eval_scale, cfg.wdl_lambda, is_residual, res_scale, clamp_logit, threads
         );
         swa_val_loss = swa_m.wdl_mse;
         if (swa_m.wdl_mse <= best_val_loss) {
@@ -2120,7 +2470,9 @@ int main(int argc, char** argv) {
     }
 
     // Export exact VNNUE03 binary
-    const uint32_t export_flags = is_residual ? (FLAG_RESIDUAL | FLAG_WDL_TRAINED) : 0u;
+    const uint32_t export_flags = is_residual
+        ? (FLAG_RESIDUAL | FLAG_WDL_TRAINED | (is_wide_residual ? FLAG_WIDE_RESIDUAL : 0u))
+        : 0u;
     const int export_scale = static_cast<int>(std::llround(cfg.eval_scale));
     QuantizedV3 qnet = quantize_snapshot(final_snap, K, cfg.mirrored, H, B, export_scale, export_flags);
 
@@ -2131,7 +2483,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const ValMetrics q_val = evaluate_val_quantized(qnet, *val_records_ptr, val_idx, luts, cfg.wdl_lambda, is_residual);
+    const ValMetrics q_val = evaluate_val_quantized(
+        qnet, *val_records_ptr, val_idx, luts, cfg.wdl_lambda, is_residual, is_wide_residual, cfg.residual_clamp
+    );
     const double total_elapsed_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
 
     // Emit clean JSON summary to stdout
@@ -2141,6 +2495,9 @@ int main(int argc, char** argv) {
     std::cout << "  \"format\": \"vnnue-v3\",\n";
     std::cout << "  \"mode\": \"" << cfg.mode << "\",\n";
     std::cout << "  \"flags\": " << export_flags << ",\n";
+    std::cout << "  \"wide_residual\": " << (is_wide_residual ? "true" : "false") << ",\n";
+    std::cout << "  \"residual_clamp\": " << cfg.residual_clamp << ",\n";
+    std::cout << "  \"classical_positions\": " << (cl_present + cl_reconstructed) << ",\n";
     std::cout << "  \"king_buckets\": " << K << ",\n";
     std::cout << "  \"mirrored\": " << (cfg.mirrored ? "true" : "false") << ",\n";
     std::cout << "  \"hidden_size\": " << H << ",\n";

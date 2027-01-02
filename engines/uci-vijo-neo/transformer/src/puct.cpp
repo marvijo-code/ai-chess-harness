@@ -15,7 +15,7 @@ namespace vijo::tf {
 namespace {
 
 constexpr int PIECE_CP[PIECE_TYPE_NB] = {0, 100, 320, 330, 500, 950, 10000};
-constexpr const char* TF_VERSION_STR = "0.20.0-tf";
+constexpr const char* TF_VERSION_STR = "0.21.0-tf";
 
 std::array<int, 3> wdl_probs_to_uci_permille(const std::array<float, 3>& ldw) {
     // Internal order is [Loss, Draw, Win]; UCI WDL order is [Win, Draw, Loss] summing to 1000.
@@ -588,8 +588,11 @@ PuctResult PuctSearcher::search_hybrid(
                                ((stm == WHITE && limits.wtime >= 0) ||
                                 (stm == BLACK && limits.btime >= 0));
     const int raw_my_time = (stm == WHITE) ? limits.wtime : limits.btime;
-    const int raw_my_inc = (stm == WHITE) ? limits.winc : limits.binc;
-    const bool sd_emergency = is_clock_game && raw_my_inc == 0 && raw_my_time <= 3000;
+    const int64_t tf_skip_thresh = std::max<int64_t>(
+        3000,
+        3LL * static_cast<int64_t>(last_tf_ms_) + static_cast<int64_t>(std::max(0, limits.move_overhead))
+    );
+    const bool sd_emergency = is_clock_game && static_cast<int64_t>(raw_my_time) <= tf_skip_thresh;
     const bool sd_fast_explain = sd_emergency && raw_my_time <= 1500;
 
     auto emit_fast_explanation = [&](const PuctResult& r) {
@@ -691,7 +694,7 @@ PuctResult PuctSearcher::search_hybrid(
         return res;
     }
 
-    // Emergency sudden-death low-clock fast path (inc == 0 && rem <= 3000ms):
+    // Emergency low-clock fast path (any clock game with rem <= max(3000, 3*last_tf_ms_ + overhead)):
     // skip root Transformer forward pass, force 1 thread, skip post-search candidate check,
     // and emit zero-cost lightweight EXPLAIN_FACTS/COMMENT when rem <= 1500ms.
     if (sd_emergency) {
@@ -704,7 +707,7 @@ PuctResult PuctSearcher::search_hybrid(
         main_lim.winc = limits.winc;
         main_lim.binc = limits.binc;
         main_lim.movestogo = limits.movestogo;
-        main_lim.move_overhead = std::clamp(limits.move_overhead + (sd_fast_explain ? 0 : 10), 0, 500);
+        main_lim.move_overhead = std::clamp(limits.move_overhead + (sd_fast_explain ? 15 : 25), 20, 500);
 
         guard_searcher_.set_threads(1);
         guard_searcher_.clear_root_priors();
@@ -780,6 +783,10 @@ PuctResult PuctSearcher::search_hybrid(
     forward(*weights_, pos, scratch_, root_eo);
     auto tf_t1 = std::chrono::steady_clock::now();
     res.tf_eval_ms = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(tf_t1 - tf_t0).count());
+    {
+        const int clamped_tf = static_cast<int>(std::clamp<uint64_t>(res.tf_eval_ms, 20ULL, 4000ULL));
+        last_tf_ms_ = std::clamp((last_tf_ms_ + 2 * clamped_tf) / 3, 20, 4000);
+    }
 
     std::vector<float> priors(static_cast<size_t>(legal.count), 0.0f);
     float max_l = -1e30f;
@@ -832,7 +839,12 @@ PuctResult PuctSearcher::search_hybrid(
     main_lim.depth = limits.depth;
     main_lim.nodes = limits.nodes;
     main_lim.infinite = limits.infinite;
-    main_lim.move_overhead = std::clamp(limits.move_overhead, 0, 500);
+    if (is_clock_game) {
+        const int load_buf = std::clamp<int>(static_cast<int>(res.tf_eval_ms) / 2 + 25, 25, 200);
+        main_lim.move_overhead = std::clamp(limits.move_overhead + load_buf, 20, 500);
+    } else {
+        main_lim.move_overhead = std::clamp(limits.move_overhead, 0, 500);
+    }
 
     if (fixed_time_mode) {
         main_lim.movetime = std::max(1, limits.movetime - spent_ms);

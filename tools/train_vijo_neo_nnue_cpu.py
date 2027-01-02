@@ -85,18 +85,48 @@ def compile_cpp_trainer(
     extra_flags: list[str] | None = None,
     force_rebuild: bool = False,
     json_mode: bool = False,
+    engine_dir: Path = ENGINE_DIR,
+    link_engine_eval: bool = True,
 ) -> Path:
-    """Compile vijo_nnue_train_cpp.cpp into a source-hash-cached binary."""
+    """Compile vijo_nnue_train_cpp.cpp into a source-hash-cached binary.
+
+    When link_engine_eval is True, links engines/uci-vijo-neo/src/{bitboard,zobrist,
+    position,movegen,eval}.cpp directly under -DVIJO_TRAINER_LINK_ENGINE_EVAL so
+    --mode residual computes uci-vijo-neo's exact classical eval with 0 cp drift.
+    """
     if not src_path.is_file():
         raise FileNotFoundError(f"C++ trainer source missing: {src_path}")
 
-    flags = ["-O3", "-march=native", "-fopenmp", "-std=c++17", "-Wall", "-Wextra", "-Werror"]
+    engine_src_dir = engine_dir / "src"
+    engine_cpp_names = ["bitboard.cpp", "zobrist.cpp", "position.cpp", "movegen.cpp", "eval.cpp"]
+    engine_srcs: list[Path] = []
+    engine_hash_files: list[Path] = []
+    if link_engine_eval:
+        engine_srcs = [engine_src_dir / name for name in engine_cpp_names]
+        missing = [str(p) for p in engine_srcs if not p.is_file()]
+        if missing:
+            raise FileNotFoundError(f"Engine classical eval sources missing: {', '.join(missing)}")
+        engine_hash_files = sorted(
+            [*engine_srcs, *engine_src_dir.glob("*.hpp"), engine_src_dir / "eval_weights.inc"],
+            key=lambda p: p.name,
+        )
+        engine_hash_files = [p for p in engine_hash_files if p.is_file()]
+
+    std_flag = "-std=c++20" if link_engine_eval else "-std=c++17"
+    flags = ["-O3", "-march=native", "-fopenmp", std_flag, "-Wall", "-Wextra", "-Werror"]
+    if link_engine_eval:
+        flags.extend(["-DVIJO_TRAINER_LINK_ENGINE_EVAL", f"-I{engine_src_dir}"])
     if extra_flags:
         flags.extend(extra_flags)
 
     h = hashlib.sha256()
     h.update(src_path.read_bytes())
     h.update(b"\0")
+    for ep in engine_hash_files:
+        h.update(ep.name.encode("utf-8"))
+        h.update(b"\0")
+        h.update(ep.read_bytes())
+        h.update(b"\0")
     h.update(cxx.encode("utf-8"))
     h.update(b"\0")
     h.update(" ".join(flags).encode("utf-8"))
@@ -109,7 +139,7 @@ def compile_cpp_trainer(
         return bin_path
 
     tmp_bin = cache_dir / f"vijo_nnue_train_cpp_{key}.{os.getpid()}.tmp{ext}"
-    cmd = [cxx, *flags, str(src_path), "-o", str(tmp_bin)]
+    cmd = [cxx, *flags, str(src_path), *(str(p) for p in engine_srcs), "-o", str(tmp_bin)]
     _log(f"[vijo-nnue-cpu] Compiling C++ trainer: {' '.join(cmd)}", json_mode)
     proc = subprocess.run(
         cmd,
@@ -609,6 +639,9 @@ def write_v3_manifest(
         "eval_scale": int(train_summary.get("eval_scale", 400)),
         "flags": int(train_summary.get("flags", 0)),
         "mode": str(train_summary.get("mode", "pure")),
+        "wide_residual": bool(train_summary.get("wide_residual", False)),
+        "residual_clamp": int(train_summary.get("residual_clamp", 0)),
+        "classical_positions": int(train_summary.get("classical_positions", 0)),
         "file_size": int(train_summary.get("net_bytes", 0)),
         "sha256": str(train_summary.get("sha256", "")),
         "net_name": net_path.name,
@@ -760,10 +793,14 @@ def run_cpu_training(args: argparse.Namespace) -> dict[str, Any]:
         cxx=args.cxx,
         force_rebuild=args.rebuild,
         json_mode=json_mode,
+        engine_dir=args.engine_dir,
+        link_engine_eval=True,
     )
 
     slug = args.slug or f"vijo-neo-cpu-{time.strftime('%Y%m%d-%H%M%S')}"
-    net_name = str(args.net_name)
+    net_name = str(args.net_name) if args.net_name else (
+        "vijo-neo-v6-8kb-res.vnnue" if args.mode == "residual" else "vijo-neo-v6-gpu.vnnue"
+    )
 
     with tempfile.TemporaryDirectory(prefix="vijo-nnue-cpu-") as tmp_raw:
         tmp_dir = Path(tmp_raw)
@@ -832,6 +869,8 @@ def run_cpu_training(args: argparse.Namespace) -> dict[str, Any]:
             "--max-positions", str(int(args.max_positions)),
             "--seed", str(int(args.seed)),
         ])
+        if args.residual_clamp is not None:
+            cmd.extend(["--residual-clamp", str(int(args.residual_clamp))])
         if args.wd_bucket is not None:
             cmd.extend(["--wd-bucket", str(float(args.wd_bucket))])
         if args.load_cache is not None:
@@ -1029,7 +1068,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     p.add_argument("--out", type=Path, default=None, help="Explicit output .vnnue path (default: temp + candidate dir)")
     p.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Destination dir for candidates/ and promoted nets")
-    p.add_argument("--net-name", type=str, default="vijo-neo-v6-gpu.vnnue", help="Net filename (default: vijo-neo-v6-gpu.vnnue)")
+    p.add_argument(
+        "--net-name",
+        type=str,
+        default=None,
+        help="Net filename (default: vijo-neo-v6-8kb-res.vnnue in residual mode, vijo-neo-v6-gpu.vnnue in pure mode)",
+    )
     p.add_argument("--slug", type=str, default=None, help="Candidate preservation folder slug")
     p.add_argument("--no-preserve-candidate", action="store_true", help="Skip copying candidate artifacts into <out-dir>/candidates/")
     p.add_argument("--promote", action="store_true", help="Atomically promote to <out-dir>/<net-name> when all gates pass")
@@ -1038,7 +1082,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--king-buckets", type=int, default=8, choices=[1, 4, 8], help="King buckets (default: 8)")
     p.add_argument("--hidden", type=int, default=512, choices=[128, 256, 512], help="Hidden size (default: 512)")
     p.add_argument("--out-buckets", type=int, default=8, help="Output buckets 1..8 (default: 8)")
-    p.add_argument("--mode", choices=["pure", "residual"], default="pure", help="Export mode (default: pure -> flags=0)")
+    p.add_argument("--mode", choices=["pure", "residual"], default="pure", help="Training/export mode (default: pure -> flags=0)")
+    p.add_argument("--residual-clamp", type=int, default=None, help="Residual clamp cp (default: auto 500 for H>=512, 140 for H<=256 in residual mode)")
     p.add_argument("--mirrored", action=argparse.BooleanOptionalAction, default=True, help="Horizontal king mirroring (default: True)")
     p.add_argument("--factorized", action=argparse.BooleanOptionalAction, default=True, help="Factorized shared+bucket FT (default: True)")
     p.add_argument("--pov", choices=["white", "stm"], default="white", help="TSV cp/wdl POV (default: white)")
