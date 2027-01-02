@@ -69,7 +69,7 @@
       "env": {
         "AI_NATURAL_NEON_BACKEND": "opencode",
         "AI_NATURAL_NEON_MODEL": "opencode/deepseek-v4.1-flash-free",
-        "AI_NATURAL_NEON_EFFORT": "low"
+        "AI_NATURAL_NEON_EFFORT": "none"
       }
     },
     {

@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -488,16 +488,22 @@ def _post_opencode_chat(
     prompt: str,
     timeout_seconds: float,
     session_id: str,
+    effort: str = "low",
 ) -> tuple[int, str, str]:
     """POST to an opencode.ai chat completions endpoint. Returns (status, err_body, text)."""
     _validate_opencode_url(endpoint)
-    payload = json.dumps(
-        {
-            "model": model_id,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.2,
-        }
-    ).encode("utf-8")
+    body_dict: dict[str, Any] = {
+        "model": model_id,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.2,
+    }
+    eff = (effort or "").strip().lower()
+    if eff == "none":
+        body_dict["reasoning_effort"] = "none"
+        body_dict["max_tokens"] = 700
+    elif eff in ("low", "medium", "high"):
+        body_dict["reasoning_effort"] = eff
+
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
@@ -505,33 +511,44 @@ def _post_opencode_chat(
         "User-Agent": "opencode/1.0",
         "x-opencode-session": session_id,
     }
-    req = urllib.request.Request(endpoint, data=payload, method="POST", headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
-            status = getattr(resp, "status", 200)
-            raw = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
-        return exc.code, body, ""
-    except (OSError, ValueError) as exc:
-        raise ReasoningLLMError(f"opencode HTTPS request failed: {exc}") from exc
 
-    try:
-        data = json.loads(raw)
-    except ValueError as exc:
-        raise ReasoningLLMError(f"opencode HTTPS returned invalid JSON: {raw[:200]}") from exc
-    choices = data.get("choices") if isinstance(data, dict) else None
-    if not choices or not isinstance(choices, list):
-        raise ReasoningLLMError("opencode HTTPS returned no choices")
-    msg = choices[0].get("message") if isinstance(choices[0], dict) else None
-    if not isinstance(msg, dict):
-        raise ReasoningLLMError("opencode HTTPS returned malformed message")
-    content = (msg.get("content") or "").strip()
-    if not content:
-        content = (msg.get("reasoning_content") or "").strip()
-    if not content:
-        raise ReasoningLLMError("opencode HTTPS returned empty content")
-    return status, "", content
+    def _send(req_body: dict[str, Any]) -> tuple[int, str, str]:
+        payload = json.dumps(req_body).encode("utf-8")
+        req = urllib.request.Request(endpoint, data=payload, method="POST", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+                status = getattr(resp, "status", 200)
+                raw = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
+            return exc.code, body, ""
+        except (OSError, ValueError) as exc:
+            raise ReasoningLLMError(f"opencode HTTPS request failed: {exc}") from exc
+
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise ReasoningLLMError(f"opencode HTTPS returned invalid JSON: {raw[:200]}") from exc
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not choices or not isinstance(choices, list):
+            raise ReasoningLLMError("opencode HTTPS returned no choices")
+        msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+        if not isinstance(msg, dict):
+            raise ReasoningLLMError("opencode HTTPS returned malformed message")
+        content = (msg.get("content") or "").strip()
+        if not content:
+            content = (msg.get("reasoning_content") or "").strip()
+        if not content:
+            raise ReasoningLLMError("opencode HTTPS returned empty content")
+        return status, "", content
+
+    status, err_body, content = _send(body_dict)
+    if eff == "none" and status == 400 and "reasoning_effort" in (err_body or "").lower():
+        fallback_body = dict(body_dict)
+        fallback_body.pop("reasoning_effort", None)
+        fallback_body["thinking"] = {"type": "disabled"}
+        return _send(fallback_body)
+    return status, err_body, content
 
 
 def call_opencode_http(
@@ -539,6 +556,7 @@ def call_opencode_http(
     model: str,
     timeout_seconds: float,
     session_id: str | None = None,
+    effort: str = "low",
 ) -> str:
     """Call OpenCode Zen free-first over direct HTTPS, falling back once to OpenCode Go subscription."""
     cfg = _load_opencode_http_config()
@@ -551,7 +569,9 @@ def call_opencode_http(
         if not go_key:
             raise ReasoningLLMError("opencode-go API key not found in local OpenCode config")
         endpoint = f"{cfg['go_base']}/chat/completions"
-        code, body, text = _post_opencode_chat(endpoint, go_key, model_id, prompt, timeout_seconds, sid)
+        code, body, text = _post_opencode_chat(
+            endpoint, go_key, model_id, prompt, timeout_seconds, sid, effort=effort
+        )
         if 200 <= code < 300 and text:
             return text
         raise ReasoningLLMError(f"opencode-go HTTP {code}: {body.strip()[:300]}")
@@ -562,7 +582,9 @@ def call_opencode_http(
         if not zen_key:
             raise ReasoningLLMError("opencode API key not found in local OpenCode config")
         zen_endpoint = f"{OPENCODE_ZEN_BASE_URL}/chat/completions"
-        code, body, text = _post_opencode_chat(zen_endpoint, zen_key, model_id, prompt, timeout_seconds, sid)
+        code, body, text = _post_opencode_chat(
+            zen_endpoint, zen_key, model_id, prompt, timeout_seconds, sid, effort=effort
+        )
         if 200 <= code < 300 and text:
             return text
         body_low = body.lower()
@@ -573,7 +595,7 @@ def call_opencode_http(
             go_model_id = model_id[: -len("-free")]
             go_endpoint = f"{cfg['go_base']}/chat/completions"
             fb_code, fb_body, fb_text = _post_opencode_chat(
-                go_endpoint, cfg["go_key"], go_model_id, prompt, timeout_seconds, sid
+                go_endpoint, cfg["go_key"], go_model_id, prompt, timeout_seconds, sid, effort=effort
             )
             if 200 <= fb_code < 300 and fb_text:
                 return fb_text
@@ -961,6 +983,7 @@ class ReasoningLLMPlayer:
                     self.model,
                     self.timeout_seconds,
                     session_id=self._opencode_session_id,
+                    effort=self.effort,
                 )
             return call_opencode_cli(prompt, self.model, self.timeout_seconds)
         if self.backend == "codex":
