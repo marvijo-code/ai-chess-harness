@@ -433,3 +433,6 @@
 - [x] Shorten `.rcard` round intro/results/KO overlay to 2 seconds (`RCARD_MIN_MS = RCARD_WAIT_MS = RCARD_MAX_MS = 2000`) in `tools/llm_tournament_viewer.py` (PRD 238).
 - [x] Add `canonicalModelName`, wrapped grouped `renderTrophies`, expanded `climbRows` with cached archive ladder fetch, and `#engineLeaderboardCard` ("Engine Leaderboard (vs Stockfish 19)") in `tools/llm_tournament_viewer.py` while preserving all `uci-vijo-op` behavior (PRD 238).
 - [x] Validate `py_compile`, `pytest tests/test_llm_tournament_viewer.py`, rendered `<script>` `node --check`, and zero em/en dashes (Validation 138).
+- [x] Optimize `engines/uci-vijo-neo/transformer/src/transformer.hpp` and `transformer.cpp` AVX2 GEMM, attention, and activations while keeping `verify_tf_parity.py` PASS (PRD 239).
+- [x] Add `SearchMode` (`hybrid` default / `puct` option), Hybrid Transformer-Guided Tactical Search, TT PV extraction, blended WDL + `EXPLAIN_FACTS`/`COMMENT`, and `3+0` clock discipline in `engines/uci-vijo-neo/transformer/src/puct.hpp`, `puct.cpp`, and `uci_tf.cpp` (PRD 239).
+- [x] Validate zero-warning build, `verify_tf_parity.py` PASS on `vijo-neo-tf.vtf`, before/after single-eval ms & RSS, head-to-head games vs Stockfish 19 Depth 8+, and `pre-pr-fast-gate` pass (Validation 139).

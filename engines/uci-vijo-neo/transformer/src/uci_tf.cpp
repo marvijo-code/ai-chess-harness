@@ -57,7 +57,7 @@ UciTfEngine::~UciTfEngine() {
 }
 
 void UciTfEngine::stop_search() {
-    stop_flag_.store(true, std::memory_order_relaxed);
+    searcher_.request_stop();
     if (search_thread_.joinable()) {
         search_thread_.join();
     }
@@ -94,6 +94,13 @@ void UciTfEngine::handle_setoption(const std::string& line) {
         try {
             cfg_.max_nodes = static_cast<uint64_t>(std::clamp(std::stoi(value), 1, 100000));
         } catch (...) {}
+    } else if (lname == "searchmode") {
+        std::string lv = to_lower(value);
+        if (lv == "puct") {
+            cfg_.search_mode = SearchMode::Puct;
+        } else if (lv == "hybrid") {
+            cfg_.search_mode = SearchMode::Hybrid;
+        }
     } else if (lname == "zerosearch") {
         std::string lv = to_lower(value);
         cfg_.zero_search = (lv == "true" || lv == "1" || lv == "on" || lv == "yes");
@@ -203,6 +210,7 @@ void UciTfEngine::run_bench(uint64_t nodes_per_pos, const std::string& model_fil
     auto t0 = std::chrono::steady_clock::now();
 
     PuctConfig bcfg = cfg_;
+    bcfg.search_mode = SearchMode::Puct;
     bcfg.max_nodes = std::max<uint64_t>(1, nodes_per_pos);
     bcfg.zero_search = (nodes_per_pos == 1);
 
@@ -299,6 +307,7 @@ void UciTfEngine::loop() {
             std::cout << "id name " << TF_ENGINE_NAME << " " << TF_ENGINE_VERSION << "\n"
                       << "id author " << ENGINE_AUTHOR << "\n"
                       << "option name ModelFile type string default <empty>\n"
+                      << "option name SearchMode type combo default hybrid var hybrid var puct\n"
                       << "option name Threads type spin default 1 min 1 max 4\n"
                       << "option name MaxNodes type spin default 256 min 1 max 100000\n"
                       << "option name ZeroSearch type check default false\n"

@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,54 @@ constexpr int NUM_SQUARES = 64;
 constexpr int IN_FEATURES = 20;
 constexpr float RMS_EPS = 1e-5f;
 constexpr float EVAL_SCALE_CP = 200.0f;
+
+struct AlignedFloatBuf {
+    float* ptr = nullptr;
+    size_t count = 0;
+
+    AlignedFloatBuf() = default;
+    ~AlignedFloatBuf() { reset(); }
+
+    AlignedFloatBuf(const AlignedFloatBuf&) = delete;
+    AlignedFloatBuf& operator=(const AlignedFloatBuf&) = delete;
+
+    AlignedFloatBuf(AlignedFloatBuf&& o) noexcept : ptr(o.ptr), count(o.count) {
+        o.ptr = nullptr;
+        o.count = 0;
+    }
+    AlignedFloatBuf& operator=(AlignedFloatBuf&& o) noexcept {
+        if (this != &o) {
+            reset();
+            ptr = o.ptr;
+            count = o.count;
+            o.ptr = nullptr;
+            o.count = 0;
+        }
+        return *this;
+    }
+
+    void reset() noexcept {
+        if (ptr) {
+            ::operator delete[](ptr, std::align_val_t(32));
+            ptr = nullptr;
+            count = 0;
+        }
+    }
+
+    void alloc(size_t n) {
+        reset();
+        if (n > 0) {
+            ptr = static_cast<float*>(::operator new[](n * sizeof(float), std::align_val_t(32)));
+            count = n;
+        }
+    }
+
+    float* data() noexcept { return ptr; }
+    const float* data() const noexcept { return ptr; }
+    size_t size() const noexcept { return count; }
+    float& operator[](size_t i) noexcept { return ptr[i]; }
+    const float& operator[](size_t i) const noexcept { return ptr[i]; }
+};
 
 struct ModelConfig {
     uint32_t d_model = 0;
@@ -35,10 +84,11 @@ struct ModelConfig {
 struct QuantLinear {
     int out_dim = 0;
     int in_dim = 0;
+    int out_padded = 0;
     bool has_bias = false;
-    std::vector<int8_t> q;
-    std::vector<float> scale;
-    std::vector<float> bias;
+    bool packed_16 = false;
+    AlignedFloatBuf w_packed; // Pre-scaled FP32: [out_padded/16][in_dim][16] if packed_16 else [out_dim][in_dim]
+    AlignedFloatBuf bias_padded;
 };
 
 struct QuantBlock {
@@ -94,6 +144,9 @@ struct EvalScratch {
     std::vector<float> smol2_out;  // [n_heads * smolgen_dim]
     std::vector<float> smol_bias;  // [n_heads * 4096]
     std::vector<float> attn_score; // [4096]
+    std::vector<float> q_head;     // [64 * head_dim]
+    std::vector<float> k_head;     // [64 * head_dim]
+    std::vector<float> v_head;     // [64 * head_dim]
     std::vector<float> pol_q;      // [64 * d_pol]
     std::vector<float> pol_k;      // [64 * d_pol]
     std::vector<float> val_pool_l; // [64]
