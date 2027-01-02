@@ -137,10 +137,11 @@ private:
     void score_captures(const WorkerState& w, const Position& pos, const MoveList& list, int* scores) const;
     void score_quiets(const WorkerState& w, const Position& pos, const MoveList& list, int* scores, const StackEntry* ss) const;
     void apply_root_prior_bonuses(const MoveList& list, int* scores, bool evasions) const;
+    int root_policy_rank(Move m, float* prob_out = nullptr) const;
     static void pick_next_move(MoveList& list, int* scores, int idx);
 
     static void update_history_entry(int16_t& entry, int bonus);
-    void update_capture_histories(WorkerState& w, const Position& pos, Move best, const Move* caps, int cap_cnt, int bonus);
+    void update_capture_histories(WorkerState& w, const Position& pos, Move best, const Move* caps, int cap_cnt, int bonus, int malus);
 
     struct RootPriorEntry {
         Move move = MOVE_NONE;
@@ -157,6 +158,9 @@ private:
     bool use_nnue_ = true;
     RootPriorEntry root_priors_[MAX_MOVES] = {};
     int root_prior_count_ = 0;
+    Move root_top_policy_[3] = {MOVE_NONE, MOVE_NONE, MOVE_NONE};
+    float root_top_policy_prob_[3] = {0.0f, 0.0f, 0.0f};
+    int root_top_policy_count_ = 0;
 
     std::chrono::steady_clock::time_point start_time_;
     int64_t soft_limit_ms_ = 0;
