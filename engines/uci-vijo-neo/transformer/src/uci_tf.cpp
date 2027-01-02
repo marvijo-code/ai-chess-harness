@@ -14,7 +14,7 @@ namespace vijo::tf {
 namespace {
 
 constexpr const char* TF_ENGINE_NAME = "uci-vijo-neo-tf";
-constexpr const char* TF_ENGINE_VERSION = "0.3.0-tf";
+constexpr const char* TF_ENGINE_VERSION = "0.5.0-tf";
 
 std::string to_lower(std::string s) {
     for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -115,7 +115,7 @@ void UciTfEngine::handle_setoption(const std::string& line) {
         } catch (...) {}
     } else if (lname == "hash") {
         try {
-            searcher_.set_hash_mb(std::clamp(std::stoi(value), 1, 64));
+            searcher_.set_hash_mb(std::clamp(std::stoi(value), 4, 256));
         } catch (...) {}
     } else if (lname == "move overhead") {
         try {
@@ -327,7 +327,7 @@ void UciTfEngine::loop() {
                       << "option name ZeroSearch type check default false\n"
                       << "option name Cpuct type string default 1.75\n"
                       << "option name TacticalGuardDepth type spin default 3 min 0 max 6\n"
-                      << "option name Hash type spin default 16 min 1 max 64\n"
+                      << "option name Hash type spin default 32 min 4 max 256\n"
                       << "option name Move Overhead type spin default 20 min 0 max 5000\n"
                       << "option name ExplainMoves type check default true\n"
                       << "option name ExplainModelFile type string default <empty>\n"
