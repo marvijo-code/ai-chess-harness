@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <new>
+#include <thread>
+#include <vector>
 
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -11,6 +13,11 @@ namespace vijo {
 
 namespace {
 
+inline uint16_t fold16(uint64_t d) {
+    uint32_t x = static_cast<uint32_t>(d ^ (d >> 32));
+    return static_cast<uint16_t>(x ^ (x >> 16));
+}
+
 inline uint64_t pack_tt_data(Move move, int16_t score, int16_t eval, int8_t depth, uint8_t gen_bound) {
     return static_cast<uint64_t>(move)
          | (static_cast<uint64_t>(static_cast<uint16_t>(score)) << 16)
@@ -19,9 +26,9 @@ inline uint64_t pack_tt_data(Move move, int16_t score, int16_t eval, int8_t dept
          | (static_cast<uint64_t>(gen_bound) << 56);
 }
 
-inline TTEntry unpack_tt_entry(uint64_t key, uint64_t data) {
+inline TTEntry unpack_tt_entry(uint16_t key16, uint64_t data) {
     TTEntry e{};
-    e.key = key;
+    e.key16 = key16;
     e.move = static_cast<Move>(data & 0xFFFFULL);
     e.score = static_cast<int16_t>(static_cast<uint16_t>((data >> 16) & 0xFFFFULL));
     e.eval = static_cast<int16_t>(static_cast<uint16_t>((data >> 32) & 0xFFFFULL));
@@ -46,14 +53,14 @@ inline int8_t data_depth(uint64_t data) {
     return static_cast<int8_t>(static_cast<uint8_t>((data >> 48) & 0xFFULL));
 }
 
-TTBucket* alloc_buckets(size_t count) {
+TTCluster* alloc_clusters(size_t count) {
     if (count == 0) return nullptr;
-    // TTBucket is alignas(64); C++20 new[] honors over-alignment automatically
-    // and default-initializes every AtomicTTEntry field to 0.
-    return new (std::nothrow) TTBucket[count];
+    // TTCluster is alignas(32); C++20 new[] honors over-alignment automatically
+    // and zero-initializes every atomic slot to 0.
+    return new (std::nothrow) TTCluster[count];
 }
 
-void free_buckets(TTBucket* ptr) {
+void free_clusters(TTCluster* ptr) {
     delete[] ptr;
 }
 
@@ -64,27 +71,49 @@ TranspositionTable::TranspositionTable() {
 }
 
 TranspositionTable::~TranspositionTable() {
-    free_buckets(buckets_);
+    free_clusters(clusters_);
 }
 
 void TranspositionTable::resize(size_t mb) {
     mb = std::clamp<size_t>(mb, 1, 1024);
-    size_t new_count = (mb * 1024ULL * 1024ULL) / sizeof(TTBucket);
+    size_t new_count = (mb * 1024ULL * 1024ULL) / sizeof(TTCluster);
     if (new_count == 0) new_count = 1;
 
-    free_buckets(buckets_);
-    buckets_ = alloc_buckets(new_count);
-    bucket_count_ = buckets_ ? new_count : 0;
+    free_clusters(clusters_);
+    clusters_ = alloc_clusters(new_count);
+    cluster_count_ = clusters_ ? new_count : 0;
     size_mb_ = mb;
     generation_.store(0, std::memory_order_relaxed);
 }
 
-void TranspositionTable::clear() {
-    if (buckets_ && bucket_count_ > 0) {
-        for (size_t i = 0; i < bucket_count_; ++i) {
-            for (int j = 0; j < 4; ++j) {
-                buckets_[i].entries[j].key_xor_data.store(0, std::memory_order_relaxed);
-                buckets_[i].entries[j].data.store(0, std::memory_order_relaxed);
+void TranspositionTable::clear(int threads) {
+    if (clusters_ && cluster_count_ > 0) {
+        auto clear_range = [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) {
+                for (int j = 0; j < TT_CLUSTER_ENTRIES; ++j) {
+                    clusters_[i].data[j].store(0, std::memory_order_relaxed);
+                    clusters_[i].key_xor[j].store(0, std::memory_order_relaxed);
+                }
+            }
+        };
+
+        int n_threads = std::clamp(threads, 1, 8);
+        if (n_threads <= 1 || cluster_count_ < 65536) {
+            clear_range(0, cluster_count_);
+        } else {
+            std::vector<std::thread> workers;
+            workers.reserve(static_cast<size_t>(n_threads - 1));
+            size_t chunk = (cluster_count_ + static_cast<size_t>(n_threads) - 1) / static_cast<size_t>(n_threads);
+            for (int t = 1; t < n_threads; ++t) {
+                size_t begin = static_cast<size_t>(t) * chunk;
+                size_t end = std::min(cluster_count_, begin + chunk);
+                if (begin < end) {
+                    workers.emplace_back(clear_range, begin, end);
+                }
+            }
+            clear_range(0, std::min(cluster_count_, chunk));
+            for (auto& th : workers) {
+                if (th.joinable()) th.join();
             }
         }
     }
@@ -99,27 +128,29 @@ void TranspositionTable::new_search() {
 size_t TranspositionTable::index(uint64_t key) const {
 #ifdef _MSC_VER
     unsigned __int64 hi = 0;
-    _umul128(key, static_cast<unsigned __int64>(bucket_count_), &hi);
+    _umul128(key, static_cast<unsigned __int64>(cluster_count_), &hi);
     return static_cast<size_t>(hi);
 #else
-    return static_cast<size_t>((static_cast<unsigned __int128>(key) * bucket_count_) >> 64);
+    return static_cast<size_t>((static_cast<unsigned __int128>(key) * cluster_count_) >> 64);
 #endif
 }
 
 void TranspositionTable::prefetch(uint64_t key) const {
-    if (!buckets_) return;
+    if (!clusters_) return;
 #if defined(__GNUC__) || defined(__clang__)
-    __builtin_prefetch(&buckets_[index(key)]);
+    __builtin_prefetch(&clusters_[index(key)]);
 #endif
 }
 
 bool TranspositionTable::probe(uint64_t key, TTEntry& out) const {
-    if (!buckets_) return false;
-    const TTBucket& bucket = buckets_[index(key)];
-    for (int i = 0; i < 4; ++i) {
-        uint64_t d = bucket.entries[i].data.load(std::memory_order_relaxed);
-        uint64_t k = bucket.entries[i].key_xor_data.load(std::memory_order_relaxed) ^ d;
-        if (k == key && data_bound(d) != BOUND_NONE) {
+    if (!clusters_) return false;
+    const TTCluster& cluster = clusters_[index(key)];
+    const uint16_t key16 = static_cast<uint16_t>(key);
+    for (int i = 0; i < TT_CLUSTER_ENTRIES; ++i) {
+        uint64_t d = cluster.data[i].load(std::memory_order_relaxed);
+        if (data_bound(d) == BOUND_NONE) continue;
+        uint16_t k = static_cast<uint16_t>(cluster.key_xor[i].load(std::memory_order_relaxed) ^ fold16(d));
+        if (k == key16) {
             out = unpack_tt_entry(k, d);
             return true;
         }
@@ -128,8 +159,9 @@ bool TranspositionTable::probe(uint64_t key, TTEntry& out) const {
 }
 
 void TranspositionTable::store(uint64_t key, Move move, int score, int eval, int depth, Bound bound, int ply, bool is_pv) {
-    if (!buckets_) return;
-    TTBucket& bucket = buckets_[index(key)];
+    if (!clusters_) return;
+    TTCluster& cluster = clusters_[index(key)];
+    const uint16_t key16 = static_cast<uint16_t>(key);
     const uint8_t cur_gen = generation_.load(std::memory_order_relaxed);
 
     int target_idx = 0;
@@ -137,19 +169,19 @@ void TranspositionTable::store(uint64_t key, Move move, int score, int eval, int
     bool found_same = false;
     int worst_value = 1000000;
 
-    for (int i = 0; i < 4; ++i) {
-        uint64_t d = bucket.entries[i].data.load(std::memory_order_relaxed);
-        uint64_t k = bucket.entries[i].key_xor_data.load(std::memory_order_relaxed) ^ d;
+    for (int i = 0; i < TT_CLUSTER_ENTRIES; ++i) {
+        uint64_t d = cluster.data[i].load(std::memory_order_relaxed);
         Bound b = data_bound(d);
-        if (k == key && b != BOUND_NONE) {
-            target_idx = i;
-            target_data = d;
-            found_same = true;
-            break;
-        }
         if (b == BOUND_NONE) {
             target_idx = i;
             target_data = d;
+            break;
+        }
+        uint16_t k = static_cast<uint16_t>(cluster.key_xor[i].load(std::memory_order_relaxed) ^ fold16(d));
+        if (k == key16) {
+            target_idx = i;
+            target_data = d;
+            found_same = true;
             break;
         }
         int age = static_cast<int>((cur_gen - data_gen(d)) & 31u);
@@ -162,13 +194,13 @@ void TranspositionTable::store(uint64_t key, Move move, int score, int eval, int
     }
 
     if (found_same) {
-        TTEntry old = unpack_tt_entry(key, target_data);
+        TTEntry old = unpack_tt_entry(key16, target_data);
         if (bound != BOUND_EXACT && old.gen() == cur_gen &&
             depth + 4 + (is_pv ? 2 : 0) < static_cast<int>(old.depth)) {
             if (move != MOVE_NONE && old.move == MOVE_NONE) {
                 uint64_t updated = pack_tt_data(move, old.score, old.eval, old.depth, old.gen_bound);
-                bucket.entries[target_idx].data.store(updated, std::memory_order_relaxed);
-                bucket.entries[target_idx].key_xor_data.store(key ^ updated, std::memory_order_relaxed);
+                cluster.data[target_idx].store(updated, std::memory_order_relaxed);
+                cluster.key_xor[target_idx].store(static_cast<uint16_t>(key16 ^ fold16(updated)), std::memory_order_relaxed);
             }
             return;
         }
@@ -192,24 +224,24 @@ void TranspositionTable::store(uint64_t key, Move move, int score, int eval, int
         gb
     );
 
-    bucket.entries[target_idx].data.store(new_data, std::memory_order_relaxed);
-    bucket.entries[target_idx].key_xor_data.store(key ^ new_data, std::memory_order_relaxed);
+    cluster.data[target_idx].store(new_data, std::memory_order_relaxed);
+    cluster.key_xor[target_idx].store(static_cast<uint16_t>(key16 ^ fold16(new_data)), std::memory_order_relaxed);
 }
 
 int TranspositionTable::hashfull() const {
-    if (!buckets_ || bucket_count_ == 0) return 0;
+    if (!clusters_ || cluster_count_ == 0) return 0;
     const uint8_t cur_gen = generation_.load(std::memory_order_relaxed);
-    size_t sample_buckets = std::min<size_t>(bucket_count_, 250);
+    size_t sample_clusters = std::min<size_t>(cluster_count_, 334);
     int used = 0;
-    for (size_t i = 0; i < sample_buckets; ++i) {
-        for (int j = 0; j < 4; ++j) {
-            uint64_t d = buckets_[i].entries[j].data.load(std::memory_order_relaxed);
+    for (size_t i = 0; i < sample_clusters; ++i) {
+        for (int j = 0; j < TT_CLUSTER_ENTRIES; ++j) {
+            uint64_t d = clusters_[i].data[j].load(std::memory_order_relaxed);
             if (data_bound(d) != BOUND_NONE && data_gen(d) == cur_gen) {
                 ++used;
             }
         }
     }
-    return static_cast<int>((used * 1000ULL) / (sample_buckets * 4ULL));
+    return static_cast<int>((used * 1000ULL) / (sample_clusters * static_cast<size_t>(TT_CLUSTER_ENTRIES)));
 }
 
 } // namespace vijo

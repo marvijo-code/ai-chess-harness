@@ -440,7 +440,8 @@ int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply, int alp
     return clamp_eval(w.eval.evaluate(pos, alpha, beta, was_lazy));
 }
 
-int Searcher::adjust_eval(const WorkerState& w, const Position& pos, int raw_eval, const StackEntry* ss) const {
+int Searcher::adjust_eval(const WorkerState& w, const Position& pos, int raw_eval, const StackEntry* ss,
+                          int* corr_out) const {
     Color stm = pos.side_to_move();
     int p_corr = static_cast<int>(w.pawn_corr[stm][pos.pawn_hash() & CORR_HIST_MASK]);
     int wp_corr = static_cast<int>(w.non_pawn_corr[stm][WHITE][pos.non_pawn_hash(WHITE) & CORR_HIST_MASK]);
@@ -457,6 +458,7 @@ int Searcher::adjust_eval(const WorkerState& w, const Position& pos, int raw_eva
     int corr = (p_corr * 28 + wp_corr * 24 + bp_corr * 24 + m_corr * 18 + maj_corr * 18 +
                 c2_corr * 16) / (CORR_HIST_SCALE * 96);
     corr = std::clamp(corr, -256, 256);
+    if (corr_out != nullptr) *corr_out = corr;
     return clamp_eval(raw_eval + corr);
 }
 
@@ -948,11 +950,14 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
     int tt_raw_eval = SCORE_NONE;
     int static_eval = SCORE_NONE;
     int eval = SCORE_NONE;
+    int corr_abs = 0;
     bool eval_lazy = false;
     if (in_check) {
         ss->static_eval = SCORE_NONE;
+        ss->corr_abs = 0;
     } else if (excluded != MOVE_NONE && ss->static_eval != SCORE_NONE) {
         static_eval = ss->static_eval;
+        corr_abs = ss->corr_abs;
         eval = static_eval;
     } else {
         if (tt_hit && tte.eval != SCORE_NONE) {
@@ -965,8 +970,11 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
             raw_eval = evaluate_raw(w, pos, ply);
         }
         tt_raw_eval = eval_lazy ? SCORE_NONE : raw_eval;
-        static_eval = adjust_eval(w, pos, raw_eval, ss);
+        int eval_corr = 0;
+        static_eval = adjust_eval(w, pos, raw_eval, ss, &eval_corr);
+        corr_abs = std::abs(eval_corr);
         ss->static_eval = static_eval;
+        ss->corr_abs = corr_abs;
 
         eval = static_eval;
         if (tt_hit && std::abs(tt_score) < SCORE_MATE_IN_MAX_PLY) {
@@ -1392,14 +1400,18 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
             int lmr_depth = std::max(0, depth - lmr_r);
 
             if (quiet && !in_check && !gives_chk) {
-                // Late Move Pruning (LMP) with skip_quiets fast-path (disabled on mate threats)
+                // History-aware Late Move Pruning (LMP) with monotonic skip_quiets fast-path
                 if (!mate_threat && depth <= 8) {
                     int lmp_limit = (3 + depth * depth) / (improving ? 1 : 2);
                     if (w.thread_id > 0 && (w.thread_id & 1) && (depth & 1)) {
                         ++lmp_limit;
                     }
-                    if (moves_searched >= lmp_limit) {
-                        skip_quiets = true;
+                    int hist_adj = std::clamp(quiet_hist / 4096, -2, 3);
+                    int adj_lmp_limit = std::max(1, lmp_limit + hist_adj);
+                    if (moves_searched >= adj_lmp_limit) {
+                        if (has_qhist || moves_searched >= lmp_limit + 3) {
+                            skip_quiets = true;
+                        }
                         continue;
                     }
                 }
@@ -1536,6 +1548,10 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                 if (tt_capture && quiet) r_scaled += LMR_SCALE;
                 if ((ss + 1)->cutoff_cnt > 3) r_scaled += LMR_SCALE;
                 if (protect_root_top3) r_scaled -= 2 * LMR_SCALE;
+                if (corr_abs > 0) {
+                    // Gently reduce LMR in positions where correction history flags high eval volatility
+                    r_scaled -= std::min((corr_abs * LMR_SCALE) / 140, LMR_SCALE);
+                }
                 if (w.thread_id > 0) {
                     r_scaled += (((depth + ply + w.thread_id) & 1) ? -(LMR_SCALE / 2) : (LMR_SCALE / 3));
                 }
@@ -1747,6 +1763,7 @@ void Searcher::run_helper(WorkerState& w, Position pos, int max_depth,
     }
     for (auto& s : w.stack_buf) {
         s.static_eval = SCORE_NONE;
+        s.corr_abs = 0;
         s.excluded = MOVE_NONE;
         s.current_move = MOVE_NONE;
         s.moved_piece = -1;
@@ -1960,6 +1977,7 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
     }
     for (auto& s : main_worker_.stack_buf) {
         s.static_eval = SCORE_NONE;
+        s.corr_abs = 0;
         s.excluded = MOVE_NONE;
         s.current_move = MOVE_NONE;
         s.moved_piece = -1;
@@ -2012,6 +2030,8 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
     Move best_move = root_moves.moves[0];
     int best_score = 0;
     int prev_score = 0;
+    double avg_score = 0.0;
+    bool has_avg_score = false;
     int best_move_stability = 0;
     bool root_in_check = pos.in_check();
 
@@ -2121,8 +2141,13 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
             double node_scale = std::clamp((1.50 - bm_frac) * 1.15, 0.55, 1.50);
             scale *= node_scale;
 
-            int drop = prev_score - best_score;
-            if (depth >= 6 && best_move_stability >= 4 && bm_frac > 0.70 && std::abs(best_score - prev_score) <= 15) {
+            int iter_drop = prev_score - best_score;
+            int avg_drop = (has_avg_score && std::abs(best_score) < SCORE_MATE_IN_MAX_PLY)
+                ? static_cast<int>(std::lround(avg_score - static_cast<double>(best_score)))
+                : iter_drop;
+            int drop = std::max(iter_drop, avg_drop);
+            if (depth >= 6 && best_move_stability >= 4 && bm_frac > 0.70 &&
+                std::abs(best_score - prev_score) <= 15 && std::abs(avg_drop) <= 20) {
                 double easy_cap = (bm_frac > 0.85) ? 0.55 : 0.68;
                 scale = std::min(scale, easy_cap);
             } else if (!sd_low_clock) {
@@ -2168,6 +2193,14 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
             }
         }
 
+        if (depth >= 4 && std::abs(best_score) < SCORE_MATE_IN_MAX_PLY) {
+            if (!has_avg_score) {
+                avg_score = static_cast<double>(best_score);
+                has_avg_score = true;
+            } else {
+                avg_score = 0.65 * avg_score + 0.35 * static_cast<double>(best_score);
+            }
+        }
         prev_score = best_score;
     }
 

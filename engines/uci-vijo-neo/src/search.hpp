@@ -69,6 +69,7 @@ private:
 
     struct StackEntry {
         int static_eval = SCORE_NONE;
+        int corr_abs = 0;
         Move excluded = MOVE_NONE;
         Move current_move = MOVE_NONE;
         int moved_piece = -1;
@@ -134,7 +135,8 @@ private:
     int evaluate_raw(WorkerState& w, const Position& pos, int ply) const;
     int evaluate_raw(WorkerState& w, const Position& pos, int ply, int alpha, int beta, bool* was_lazy,
                      int res_alpha = -SCORE_INF, int res_beta = SCORE_INF) const;
-    int adjust_eval(const WorkerState& w, const Position& pos, int raw_eval, const StackEntry* ss = nullptr) const;
+    int adjust_eval(const WorkerState& w, const Position& pos, int raw_eval, const StackEntry* ss = nullptr,
+                    int* corr_out = nullptr) const;
     void update_corr_hist(WorkerState& w, const Position& pos, int depth, int static_eval, int best_score, const StackEntry* ss);
 
     int qsearch(WorkerState& w, Position& pos, int alpha, int beta, int ply, StackEntry* ss, int qs_ply = 0);
