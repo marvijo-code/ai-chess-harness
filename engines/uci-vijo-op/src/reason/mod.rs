@@ -91,6 +91,8 @@ pub struct Mind {
     start: Instant,
     nodes: u64,
     stopped: bool,
+    /// Piece and square of the move that led to the position in question.
+    came_by: usize,
 }
 
 impl Mind {
@@ -106,6 +108,7 @@ impl Mind {
             start: Instant::now(),
             nodes: 0,
             stopped: false,
+            came_by: 768,
         }
     }
 

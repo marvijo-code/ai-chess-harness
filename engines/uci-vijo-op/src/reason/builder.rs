@@ -3,6 +3,7 @@
 //! the agenda, so this is never a search of all moves.
 
 use super::card::{After, Card};
+use super::repair::Why;
 use super::Mind;
 use crate::board::Board;
 use crate::classic;
@@ -79,11 +80,16 @@ impl Mind {
         }
         let (mut pass, mut threat) = (None, None);
         let mut best = -MATE + ply as i32;
-        if !b.in_check() && self.parts.threat {
+        let far = super::tune(26, 9999.0) as i32;
+        if !b.in_check() && self.parts.threat && calm < alpha.saturating_sub(far) {
+            pass = Some(calm);
+        } else if !b.in_check() && self.parts.threat {
             let idle = self.look(b, Move::NONE);
+            let last = std::mem::replace(&mut self.came_by, 768);
             let mut tail = Trail::EMPTY;
             let bar = alpha.max(-MATE_BOUND).min(calm - 400);
             let v = -self.probe(&idle, -beta, -bar, reach - super::tune(17, 3.0) as i32 - reach / 4, ply + 1, &mut tail);
+            self.came_by = last;
             if self.stopped {
                 return 0;
             }
@@ -99,8 +105,15 @@ impl Mind {
                 threat = Card::build(&idle, Move::NONE, NO_PIECE, v, tail.as_slice(), 1);
             }
         }
+        let reach = reach - (known == Move::NONE && reach >= super::tune(27, 99.0) as i32) as i32;
         let shown = if self.parts.repair { threat } else { None };
         let mut moves = self.candidates(b, calm, pass, shown.as_ref(), reach);
+        let last = self.came_by;
+        for c in &mut moves {
+            if !c.mv.is_noisy() {
+                c.value += self.store.answer_credit(last, b, c.mv) * super::tune(28, 40.0) as i32 / 1024;
+            }
+        }
         if moves.is_empty() {
             return if b.in_check() { -MATE + ply as i32 } else { 0 };
         }
@@ -115,16 +128,25 @@ impl Mind {
                 break;
             }
             let child = self.look(b, c.mv);
+            let came = b.piece_on(c.mv.from()) * 64 + c.mv.to();
+            self.came_by = came;
             let mut tail = Trail::EMPTY;
             let mut score = -INF;
-            let less = if reach >= 3 && i >= 3 && !child.in_check() { 1 + (i >= 8) as i32 } else { 0 };
+            let less = if reach >= 3 && i >= super::tune(22, 3.0) as usize && !child.in_check() {
+                let idle = matches!(c.why, Why::Idle | Why::Loses | Why::Known);
+                1 + (i >= super::tune(23, 8.0) as usize) as i32 + (reach >= super::tune(24, 99.0) as i32) as i32 + (idle && super::tune(25, 0.0) > 0.0) as i32
+            } else {
+                0
+            };
             if i > 0 && (beta - alpha > 1 || less > 0) {
                 score = -self.probe(&child, -alpha - 1, -alpha, reach - 1 - less, ply + 1, &mut tail);
                 if score > alpha && less > 0 {
+                    self.came_by = came;
                     score = -self.probe(&child, -alpha - 1, -alpha, reach - 1, ply + 1, &mut tail);
                 }
             }
             if i == 0 || beta - alpha == 1 && less == 0 || score > alpha && score < beta {
+                self.came_by = came;
                 score = -self.probe(&child, -beta, -alpha, reach - 1, ply + 1, &mut tail);
             }
             if self.stopped {
@@ -142,9 +164,9 @@ impl Mind {
                 alpha = alpha.max(score);
                 if score >= beta {
                     if !c.mv.is_noisy() {
-                        self.store.praise(b, c.mv, reach);
+                        self.store.praise(last, b, c.mv, reach);
                         for t in &moves[..i] {
-                            self.store.blame(b, t.mv, reach);
+                            self.store.blame(last, b, t.mv, reach);
                         }
                     }
                     break;
@@ -160,6 +182,17 @@ impl Mind {
     fn check(&mut self, b: &Board, mut alpha: i32, beta: i32, reach: i32, ply: usize, trail: &mut Trail) -> i32 {
         trail.len = 0;
         let cornered = b.in_check();
+        let key = b.key ^ if reach > 0 { 0x9E37_79B9_7F4A_7C15 } else { 0 };
+        let memory = super::tune(21, 1.0) > 0.0;
+        if let (true, Some(h)) = (memory, self.shared.table.probe(key, ply)) {
+            if h.bound == EXACT || h.bound == LOWER && h.score >= beta || h.bound == UPPER && h.score <= alpha {
+                if h.mv != Move::NONE {
+                    trail.set(h.mv, &Trail::EMPTY);
+                }
+                return h.score;
+            }
+        }
+        let before = alpha;
         let stand = first_look(b);
         let mut best = -MATE + ply as i32;
         let mut moves = [(0i32, Move::NONE); 256];
@@ -217,6 +250,11 @@ impl Mind {
                 }
                 alpha = alpha.max(score);
             }
+        }
+        if memory {
+            let bound = if best >= beta { LOWER } else if best > before { EXACT } else { UPPER };
+            let mv = trail.as_slice().first().copied().unwrap_or(Move::NONE);
+            self.shared.table.store(key, ply, Hit { mv, score: best, eval: NO_SCORE, depth: 0, bound, pv: false });
         }
         best
     }

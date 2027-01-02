@@ -47,6 +47,7 @@ impl Mind {
                 }
                 let child = self.look(root, c.mv);
                 self.keys.push(root.key);
+                self.came_by = root.piece_on(c.mv.from()) * 64 + c.mv.to();
                 let mut trail = Trail::EMPTY;
                 let mut score = -INF;
                 if self.is_draw(&child) {

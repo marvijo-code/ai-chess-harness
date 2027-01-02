@@ -218,7 +218,13 @@ impl Mind {
         }
         out.best = legal[0];
         if super::tune(15, 0.0) > 0.0 {
-            let r = self.rounds(root, 60, |_, _| true);
+            let r = self.rounds(root, 60, |me, r| {
+                if info {
+                    let pv: Vec<String> = std::iter::once(r.moves[0].mv).chain(r.trails[0].as_slice().iter().copied()).map(|m| m.uci()).collect();
+                    println!("info depth {} score cp {} nodes {} time {} pv {}", r.reach, r.moves[0].value, me.nodes, me.start.elapsed().as_millis(), pv.join(" "));
+                }
+                true
+            });
             out.best = r.moves[0].mv;
             out.score = r.moves[0].value;
             out.depth = r.reach;
