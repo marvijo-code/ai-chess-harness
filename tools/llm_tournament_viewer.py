@@ -65,18 +65,18 @@ header { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-templat
 .hdr-main { grid-area: main; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 h1 { font-size: 20px; line-height: 1.2; margin: 0; letter-spacing: .2px; }
 .chips { grid-area: chips; display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
-.climbs { grid-area: climbs; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; min-width: 0; font-size: 12.5px; color: var(--muted); }
+.climbs { grid-area: climbs; display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 6px; min-width: 0; }
 .climbs[hidden] { display: none; }
-.trophies { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }
-.trophies:empty { display: none; }
-.trophies .trophy-label { color: var(--muted); font-size: 12.5px; }
-.trophies .trophy-model { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 14px; }
-.trophies .plogo { margin: 0; }
-.trophies .trophy-icon { width: 17px; height: 17px; color: #ffd479; flex: none; }
-.trophies .trophy-count { color: #ffd479; font-size: 16px; font-variant-numeric: tabular-nums; }
-.trophies .runner-icon { color: #c5cdd8; margin-left: 3px; }
-.trophies .runner-count { color: #c5cdd8; }
-@media (max-width: 700px) { .trophies { gap: 4px 10px; } .trophies .trophy-model { font-size: 13px; } }
+.climbs a { display: flex; flex-direction: column; min-width: 0; padding: 4px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); color: var(--muted); text-decoration: none; font-size: 11.5px; line-height: 1.35; }
+.climbs a[aria-current="page"] { border-color: var(--accent); }
+.climbs a.live { border-color: rgba(52, 199, 123, .6); }
+.climbs .et-name { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--text); font-size: 13px; font-weight: 600; }
+.climbs .et-wins { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 2px; color: #ffd479; font-size: 11.5px; }
+.climbs .et-name .et-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.climbs .plogo { margin: 0; flex: none; }
+.climbs .et-wins svg { width: 11px; height: 11px; }
+.climbs .et-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.climbs a.live .et-when { color: var(--ok); font-weight: 700; }
 .chip { background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 .chip b { color: var(--text); font-weight: 600; }
 .chip.live { color: var(--ok); border-color: rgba(52, 199, 123, .45); }
@@ -842,7 +842,7 @@ body.stream #lichessLearningLink { display: none !important; }
   header { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; }
   .hdr-main { flex: 1 1 100%; min-width: 0; gap: 4px; }
   h1 { flex: 1 1 100%; min-width: 0; font-size: 16px; line-height: 1.25; text-wrap: balance; }
-  .climbs { order: 1; flex: 1 1 100%; font-size: 12px; }
+  .climbs { order: 1; flex: 1 1 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .chips { order: 2; }
   .hdr-links { order: 3; justify-content: flex-start; justify-self: auto; max-width: none; }
   .chips, .hdr-links { flex: none; width: calc(100% + 24px); margin: 0 -12px; padding: 0 12px; gap: 6px; flex-wrap: nowrap;
@@ -882,6 +882,7 @@ body.stream #lichessLearningLink { display: none !important; }
   .rc-m .bd { grid-column: 1 / -1; white-space: nowrap; }
   .rc-m .how { grid-column: 1 / -1; margin-top: 0; }
   .rc-r { grid-template-columns: 30px minmax(min-content, 1fr) 76px 74px; }
+  .game-head .head-right { flex: 1 1 100%; flex-wrap: wrap; }
   .board-wrap { grid-template-columns: 12px minmax(0, 1fr); gap: 6px; }
   .eng-toggle { gap: 5px; margin-top: 6px; }
   .eng-toggle .et-btn { min-height: 34px; padding: 5px 10px; font-size: 12px; flex: 1 1 auto; }
@@ -906,7 +907,6 @@ body.stream #lichessLearningLink { display: none !important; }
 <header>
   <div class="hdr-main">
     <h1 id="title">AI Chess Swiss</h1>
-    <div class="trophies" id="trophies" aria-label="Tournament wins and runner-up counts"></div>
   </div>
   <div class="hdr-links" id="hdrLinks">
     <a class="chip yt" id="liveLink" href="#" target="_blank" rel="noopener" hidden title="Open the YouTube livestream of this tournament" aria-label="Watch the livestream"><svg viewBox="0 0 24 17" aria-hidden="true"><path fill="#f00" d="M23.5 2.65A3.02 3.02 0 0 0 21.38.5C19.5 0 12 0 12 0S4.5 0 2.62.5A3.02 3.02 0 0 0 .5 2.65C0 4.53 0 8.46 0 8.46s0 3.93.5 5.81a3.02 3.02 0 0 0 2.12 2.14c1.88.5 9.38.5 9.38.5s7.5 0 9.38-.5a3.02 3.02 0 0 0 2.12-2.14c.5-1.88.5-5.81.5-5.81s0-3.93-.5-5.81z"/><path fill="#fff" d="M9.55 12.03V4.89l6.27 3.57z"/></svg><span><span class="wide">Watch the </span>livestream</span></a>
@@ -914,7 +914,7 @@ body.stream #lichessLearningLink { display: none !important; }
     <button type="button" class="chip learn" id="learntBtn" hidden title="Each AI keeps a memory file between games: open it here">What each AI has learnt</button>
     <a class="chip learn-hub" id="lichessLearningLink" href="/ai-chess/learning/" title="Full-career Lichess game analyzer, blunder trainer, and Road to GM">Lichess Learning</a>
   </div>
-  <nav class="climbs" id="climbs" hidden aria-label="Engine climbs"></nav>
+  <nav class="climbs" id="climbs" hidden aria-label="Engines: tap one to watch its newest match"></nav>
   <div class="chips" id="chips"></div>
 </header>
 <div class="archive-bar" id="archiveBar" hidden role="status"></div>
@@ -2651,7 +2651,6 @@ function render() {
   renderArchiveBar();
   if (!data || !data.id) return;
   syncHumanGameHash();
-  renderTrophies();
   document.body.classList.toggle("archive", isArchive());
   document.body.classList.toggle("no-think", HOSTED && isArchive());
   const em = engineMatch(), fallbackTitle = em ? "Chess engine match" : "AI Chess Swiss";
@@ -2928,19 +2927,6 @@ function miniBracketHtml(curId) {
 }
 
 // Standings strip in the sticky header, for layouts where the full table is not on screen.
-function renderTrophies() {
-  const totals = data && data.tournament_wins;
-  const el = document.getElementById("trophies");
-  if (!totals || !Array.isArray(totals.players)) { setHTML(el, ""); return; }
-  const winners = groupTrophies(totals.players);
-  if (!winners.length) { setHTML(el, ""); return; }
-  const trophy = '<svg class="trophy-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 2h10v2h4v3a5 5 0 0 1-5 5h-.1A5 5 0 0 1 13 14.9V19h4v3H7v-3h4v-4.1A5 5 0 0 1 8.1 12H8a5 5 0 0 1-5-5V4h4V2zm10 4v4a3 3 0 0 0 2-3V6h-2zM5 6v1a3 3 0 0 0 2 3V6H5z"/></svg>';
-  const medal = '<svg class="trophy-icon runner-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5 2h5l2 6-4 2-3-8zm9 0h5l-3 8-4-2 2-6z"/><circle cx="12" cy="15" r="7" fill="currentColor"/><text x="12" y="19" text-anchor="middle" font-size="11" font-weight="700" fill="#171a1f">2</text></svg>';
-  setHTML(el, '<span class="trophy-label">Wins / Runner-up</span>' + winners.map(p =>
-    `<span class="trophy-model" title="${esc(p.name)}: ${p.wins} tournament ${p.wins === 1 ? "win" : "wins"}, ${p.runners_up} runner-up ${p.runners_up === 1 ? "finish" : "finishes"}">${logo(p.name)}<span>${esc(p.name)}</span>${trophy}<b class="trophy-count">${p.wins}</b>${medal}<b class="trophy-count runner-count">${p.runners_up}</b></span>`
-  ).join(""));
-}
-
 function renderTicker() {
   const rows = (data.standings || []).slice().sort((a, b) => (a.rank || 99) - (b.rank || 99));
   const f = fmtInfo(), size = f ? (f.ko_size || (data.config || {}).knockoutSize || 4) : 0;
@@ -4591,7 +4577,7 @@ function extractEngineDepthDetails(t, engineName, isDedicatedMatch, ladderCache)
     }
   }
   const isAbandoned = !!(t && (t.abandoned || (cached && cached.abandoned)));
-  if (isDedicatedMatch && t && t.finished && !isAbandoned) {
+  if (isDedicatedMatch && t && t.finished && !isAbandoned && !/-turn-/.test(String(t.id || ""))) {
     const champ = canonicalModelName(t.champion || t.winner || "");
     if (champ === engineName && matchDepth !== null) {
       beaten = pickHigherDepth(beaten, matchDepth);
@@ -4757,6 +4743,7 @@ function engineLeaderboardRows(list, live, winsTotals, ladderCache, nowMs) {
       runners_up,
       status,
       live: isLive,
+      at: Number(latest && latest.updated_epoch_ms) || 0,
       id: (climb && climb.id) || (latest && latest.id) || "",
       current: isCur,
       title: (climb && climb.title) || (latest && (latest.title || latest.id)) || model,
@@ -4794,13 +4781,31 @@ function ladderArchiveIdsToFetch(list, live, ladderCache) {
 let climbLive = null;         // the current match when it was last seen: the list has only its id
 const ladderArchiveCache = {};        // archive id -> fetched full state (cached once per id)
 const ladderArchiveInFlight = new Set();
+function agoLabel(ms, nowMs) {
+  const min = Math.floor((nowMs - ms) / 60000);
+  if (!(ms > 0)) return "";
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  return min < 1440 ? `${Math.floor(min / 60)} h ago` : `${Math.floor(min / 1440)} d ago`;
+}
+const TILE_NAMES = { "uci-vijo-neo": "vijo-neo", "uci-vijo-op": "vijo-op", "uci_carlsen_mind": "carlsen mind",
+  "uci_natural_theory": "natural", "ai_natural_neon": "neon", "Queen (pawn-8 4-bit)": "Queen 4-bit" };
+const CUP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 2h10v2h4v3a5 5 0 0 1-5 5h-.1A5 5 0 0 1 13 14.9V19h4v3H7v-3h4v-4.1A5 5 0 0 1 8.1 12H8a5 5 0 0 1-5-5V4h4V2zm10 4v4a3 3 0 0 0 2-3V6h-2zM5 6v1a3 3 0 0 0 2 3V6H5z"/></svg>';
+// One tile per engine: when it last played, its Stockfish depth, its tournament wins. Tap = its newest match.
 function renderClimbs() {
   const el = document.getElementById("climbs");
   if (data && data.id && !data.archived && (!archiveId || (tourList && data.id === tourList.current))) climbLive = data;
-  const rows = climbRows(tourList, climbLive, Date.now() + serverSkewMs, ladderArchiveCache);
+  const nowMs = Date.now() + serverSkewMs;
+  const rows = engineLeaderboardRows(tourList, climbLive, data && data.tournament_wins, ladderArchiveCache, nowMs).filter(r => r.id);
   const shown = (data && data.id) || archiveId;
-  setHTML(el, rows.length ? `<span>Engine climbs</span>` + rows.map(r =>
-    `<a class="chip btn${r.live ? " live" : ""}" href="?id=${encodeURIComponent(r.id)}" data-climb="${esc(r.id)}"${r.current ? " data-climb-current" : ""}${r.id === shown ? ` aria-current="page"` : ""} title="Open the newest match: ${esc(r.title)}">${esc(r.engine)}${r.status ? `: <b>${esc(r.status)}</b>` : ""}</a>`).join("") : "");
+  setHTML(el, rows.map(r => {
+    const when = r.live ? "LIVE now" : agoLabel(r.at, nowMs);
+    const depth = r.activeDepth ? `depth ${r.activeDepth}` : "";
+    const wins = r.wins ? `<span class="et-wins" aria-label="${r.wins} tournament wins">${CUP}${r.wins}</span>` : "";
+    return `<a class="${r.live ? "live" : ""}" href="?id=${encodeURIComponent(r.id)}" data-climb="${esc(r.id)}"${r.current ? " data-climb-current" : ""}${r.id === shown ? ` aria-current="page"` : ""} title="${esc(r.model)}: ${esc(r.depthTitle)}. Open the newest match: ${esc(r.title)}">`
+      + `<span class="et-name">${logo(r.model)}<span class="et-n">${esc(TILE_NAMES[r.model] || r.model)}</span>${wins}</span>`
+      + `<span class="et-sub"><span class="et-when">${esc(when)}</span>${when && depth ? " \u00b7 " : ""}${esc(depth)}</span></a>`;
+  }).join(""));
   el.hidden = !rows.length;
 }
 function renderEngineLeaderboard() {

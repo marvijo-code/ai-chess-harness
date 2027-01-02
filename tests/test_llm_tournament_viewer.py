@@ -488,9 +488,8 @@ class PageTest(unittest.TestCase):
 
     def test_tournament_trophies_read_across_the_top(self):
         # Tournament wins (crowns) and runner-up totals per model: the data is built by
-        # tournament_wins() and drawn by renderTrophies() into the header strip.
-        for needle in ('id="trophies"', 'class="trophies"', "Wins / Runner-up", "function renderTrophies()",
-                       "renderTrophies();", "data.tournament_wins", "trophy-count", "runner-count"):
+        # tournament_wins() and shown on each engine's header tile.
+        for needle in ('class="climbs" id="climbs"', "function renderClimbs()", "data.tournament_wins", "et-wins"):
             self.assertIn(needle, viewer.PAGE, needle)
         self.assertIn('state["tournament_wins"] = tournament_wins(',
                       Path(viewer.__file__).read_text(encoding="utf-8"))
@@ -936,7 +935,7 @@ class EngineMatchWordingTest(unittest.TestCase):
             "const soundOn = false, commentaryOn = false, needGesture = false, FOCUS_MIN_MS = 1, FOCUS_MAX_MS = 1;\n"
             "const isArchive = () => true, pn = esc, route = () => '', clock = String, publishChip = () => '';\n"
             "const isGameLive = () => false, isGameAborted = () => false;\n"
-            "const noop = () => {}, renderLinks = noop, renderArchiveBar = noop, syncHumanGameHash = noop, renderTrophies = noop,\n"
+            "const noop = () => {}, renderLinks = noop, renderArchiveBar = noop, syncHumanGameHash = noop,\n"
             "  renderBanner = noop, renderBoards = noop, applySplit = noop, renderTicker = noop, renderBracket = noop,\n"
             "  renderAgents = noop, syncCommentaryTarget = noop;\n"
             + ladder + body + chip + "\nrender();\nconsole.log(JSON.stringify(out));")
@@ -1250,10 +1249,9 @@ class LeaderboardAndClockTest(unittest.TestCase):
         self.assertEqual(page.count('el.style.setProperty("--dur", RCARD_MIN_MS / 1000 + "s");'), 2)
         self.assertIn("if (age >= RCARD_MAX_MS || (age >= RCARD_MIN_MS && !talking && !coming)) { hideRoundCard(); return; }", page)
 
-    def test_trophies_css_wraps_and_leaderboard_card_present(self):
+    def test_engine_tiles_and_leaderboard_card_present(self):
         page = viewer.PAGE
-        self.assertIn(".trophies { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }", page)
-        self.assertNotIn(".trophies { display: flex; align-items: center; gap: 6px 18px; min-width: 0; overflow-x: auto; white-space: nowrap;", page)
+        self.assertIn(".climbs { grid-area: climbs; display: grid;", page)
         self.assertIn('id="engineLeaderboardCard"', page)
         self.assertIn("Engine Leaderboard (vs Stockfish 19)", page)
         self.assertLess(page.index('id="standingsCard"'), page.index('id="engineLeaderboardCard"'))

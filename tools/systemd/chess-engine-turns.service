@@ -1,0 +1,14 @@
+[Unit]
+Description=Chess engine turns on the marvijo.com/ai-chess live slot
+After=network-online.target
+
+[Service]
+Type=simple
+Nice=19
+Restart=on-failure
+RestartSec=30s
+WorkingDirectory=%h/dev/ai-chess-engine-turns
+ExecStart=/usr/bin/python3 -u %h/dev/ai-chess-engine-turns/tools/run_engine_turns.py
+
+[Install]
+WantedBy=default.target
