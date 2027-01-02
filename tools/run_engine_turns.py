@@ -130,10 +130,20 @@ def play_game(match: ladder.Match, publisher: ladder.Publisher, spec: dict, numb
     log(f"{match.id} game {number} ({name}): {points}, {termination}, {len(board.move_stack)} plies")
 
 
+def quietly(what: str, write) -> None:
+    """A local write that fails (full disk) never stops a match people are watching."""
+    try:
+        write()
+    except OSError as exc:
+        log(f"{what} not written ({exc})")
+
+
 def play_turn(spec: dict, opening: tuple[str, list[str]], publisher: ladder.Publisher, args) -> None:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     tid = f"{spec['slug']}-turn-d{spec['depth']}-{stamp}"
     match = ladder.Match(tid, spec["depth"], 1, spec["name"], {"net": ""}, WORK_DIR / "state", [opening], 0)
+    save = match.save
+    match.save = lambda: quietly("match state", save)     # the live page is fed from memory
     state = match.state
     state["title"] = f"{spec['name']} vs {ladder.SF_NAME} - depth {spec['depth']}"
     state["players"][0]["model"] = spec["model"]
@@ -185,13 +195,16 @@ def main(argv: list[str] | None = None) -> int:
     openings = ladder.load_openings()
     token = ladder.TOKEN_FILE.read_text(encoding="utf-8").strip()
     publisher = ladder.Publisher(args.relay_url, token, args.ssh_host, 0)
+    turn = -1
     try:
         while not stop_event.is_set():
-            turn = int(counter.read_text()) if counter.exists() else 0
+            stored = counter.read_text() if counter.exists() else ""     # empty after a full disk
+            turn = max(turn + 1, int(stored or 0))
             engines = roster(args.op_engine)
             spec = engines[turn % len(engines)]
             wait_for_slot()
-            counter.write_text(str(turn + 1))          # a broken engine must not block the others
+            # a broken engine must not block the others
+            quietly("turn counter", lambda: counter.write_text(str(turn + 1)))
             try:
                 play_turn(spec, openings[turn % len(openings)], publisher, args)
             except (ladder.EngineFault, OSError) as exc:
