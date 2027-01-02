@@ -59,7 +59,9 @@ public:
     bool is_square_attacked(Square sq, Color by) const;
     bool is_square_attacked_occ(Square sq, Color by, Bitboard occ, Bitboard exclude_enemy = 0) const;
     bool in_check() const { return is_square_attacked(king_sq(stm_), ~stm_); }
+    Bitboard pinned_pieces(Color c) const;
     bool is_legal(Move m) const;
+    bool is_legal_fast(Move m, Bitboard pinned, bool in_check) const;
     bool is_pseudo_legal(Move m) const;
     bool gives_check(Move m) const;
 
@@ -77,6 +79,9 @@ private:
     void put_piece(Piece p, Square s);
     void remove_piece(Square s);
     void move_piece(Square from, Square to);
+    void put_piece_nohash(Piece p, Square s);
+    void remove_piece_nohash(Square s);
+    void move_piece_nohash(Square from, Square to);
     Bitboard attackers_to(Square sq, Bitboard occ) const;
 
     Bitboard by_type_[PIECE_TYPE_NB] = {};

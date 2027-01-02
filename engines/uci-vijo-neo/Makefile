@@ -1,6 +1,6 @@
 CXX := g++
-CXXFLAGS := -O3 -std=c++20 -march=native -flto -pthread -Wall -Wextra
-LDFLAGS := -O3 -flto -pthread
+CXXFLAGS := -O3 -std=c++20 -march=native -flto=auto -pthread -Wall -Wextra
+LDFLAGS := -O3 -flto=auto -pthread -s
 
 TARGET := bin/uci-vijo-neo
 SRCS := \
