@@ -120,6 +120,8 @@ def resolve_engine_cmd(explicit: str | None) -> list[str]:
     if os.name == "nt" and DEFAULT_ENGINE_CMD_WIN.is_file():
         return [str(DEFAULT_ENGINE_CMD_WIN)]
     if DEFAULT_ENGINE_CMD_SH.is_file():
+        if os.name != "nt" and not os.access(DEFAULT_ENGINE_CMD_SH, os.X_OK):
+            return ["bash", str(DEFAULT_ENGINE_CMD_SH)]
         return [str(DEFAULT_ENGINE_CMD_SH)]
     return [str(DEFAULT_ENGINE_CMD_WIN if os.name == "nt" else DEFAULT_ENGINE_CMD_SH)]
 
@@ -354,9 +356,7 @@ class RelayClient:
         return False
 
     def push_archive(self, summary: dict, state: dict, retries: int = 3) -> bool:
-        own_slug = str(state.get("id") or summary.get("id") or "")
-        if not self.can_publish(own_slug, force_check=True):
-            return False
+        # /ingest/archive does not touch the live slot, so always persist finished archives.
         raw = json.dumps({"summary": summary, "state": state}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         packed = gzip.compress(raw, 6)
         for attempt in range(max(1, retries)):

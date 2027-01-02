@@ -75,6 +75,7 @@ def _load_status(path: Path) -> dict[str, Any]:
                 data.setdefault("last_turn", None)
                 data.setdefault("cooldowns", {})
                 data.setdefault("turns_completed", 0)
+                data.setdefault("carlsen_turns", 0)
                 data.setdefault("updated_at", iso_now())
                 return data
         except Exception as exc:
@@ -84,6 +85,7 @@ def _load_status(path: Path) -> dict[str, Any]:
         "last_turn": None,
         "cooldowns": {},
         "turns_completed": 0,
+        "carlsen_turns": 0,
         "updated_at": iso_now(),
     }
 
@@ -269,10 +271,15 @@ def build_slot_command(
     args: argparse.Namespace,
     effective_relay_url: str,
     *,
+    carlsen_turns: int = 0,
     vijo_op_resolved: Path | None = None,
     vijo_op_depth: int | None = None,
 ) -> list[str]:
     if slot == "carlsen_and_theory":
+        every = max(1, int(args.colab_train_every_cycles))
+        run_colab = args.train_backend == "colab" and ((int(carlsen_turns) + 1) % every == 0)
+        effective_train_backend = "colab" if run_colab else "none"
+        effective_train_every = "1" if run_colab else str(every)
         return [
             sys.executable,
             str(TOOLS_DIR / "run_carlsen_mind_forever.py"),
@@ -283,8 +290,8 @@ def build_slot_command(
             "--max-plies", "220",
             "--parallel-games", "1",
             "--eval-depth", "0",
-            "--train-backend", args.train_backend,
-            "--colab-train-every-cycles", str(args.colab_train_every_cycles),
+            "--train-backend", effective_train_backend,
+            "--colab-train-every-cycles", effective_train_every,
             "--out-dir", str(args.carlsen_out_dir),
             "--relay-ingest", effective_relay_url,
             "--token-file", str(args.token_file),
@@ -541,6 +548,7 @@ def main(argv: list[str] | None = None) -> int:
                     slot,
                     args,
                     relay_url,
+                    carlsen_turns=int(status.get("carlsen_turns", 0)),
                     vijo_op_resolved=vijo_resolved,
                     vijo_op_depth=vijo_depth,
                 )
@@ -575,6 +583,8 @@ def main(argv: list[str] | None = None) -> int:
                 cooldowns = status.setdefault("cooldowns", {})
                 if rc == 0:
                     cooldowns.pop(slot, None)
+                    if slot == "carlsen_and_theory":
+                        status["carlsen_turns"] = int(status.get("carlsen_turns", 0)) + 1
                     log(f"turn completed slot={slot} exit=0")
                 elif slot == "ai_natural_neon" and rc == 3:
                     cooldowns[slot] = time.time() + float(args.quota_backoff_seconds)

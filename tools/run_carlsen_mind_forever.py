@@ -1817,8 +1817,8 @@ class RelayStreamer:
         return best
 
     def push_archive(self, state: dict[str, Any], summary: dict[str, Any]) -> bool:
-        own_slug = str(state.get("id") or "")
-        if not self.can_publish(own_slug, force_check=True):
+        # /ingest/archive does not touch the live slot, so always persist finished archives.
+        if not self.enabled:
             return False
         body = gzip.compress(json.dumps({"summary": summary, "state": state}).encode("utf-8"))
         req = urllib.request.Request(
