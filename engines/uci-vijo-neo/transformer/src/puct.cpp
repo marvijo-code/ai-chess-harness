@@ -15,7 +15,7 @@ namespace vijo::tf {
 namespace {
 
 constexpr int PIECE_CP[PIECE_TYPE_NB] = {0, 100, 320, 330, 500, 950, 10000};
-constexpr const char* TF_VERSION_STR = "0.7.0-tf";
+constexpr const char* TF_VERSION_STR = "0.8.0-tf";
 
 std::array<int, 3> wdl_probs_to_uci_permille(const std::array<float, 3>& ldw) {
     // Internal order is [Loss, Draw, Win]; UCI WDL order is [Win, Draw, Loss] summing to 1000.
@@ -687,36 +687,63 @@ PuctResult PuctSearcher::search_hybrid(
         }
     }
 
-    // Step 2: Deep tactical calculation via guard_searcher_ (~82% of remaining budget, or ~90% when TF prior is highly confident)
-    const int64_t time_budget_ms = compute_time_budget_ms(pos, limits);
+    // Step 2: Single-pass deep tactical search with real dynamic time management
+    // and GM Transformer root-prior move ordering.
     const int64_t elapsed_after_tf = elapsed_since_t0();
+    const bool fixed_time_mode = (limits.movetime >= 0);
     const bool fixed_depth_mode = (limits.depth < MAX_PLY - 1);
     const bool fixed_nodes_mode = (limits.nodes > 0);
-    const bool has_time_budget = (time_budget_ms > 0) && !limits.infinite;
+    const bool is_clock_game = !limits.infinite && !fixed_time_mode &&
+                               ((stm == WHITE && limits.wtime >= 0) ||
+                                (stm == BLACK && limits.btime >= 0));
+    const int raw_my_time = (stm == WHITE) ? limits.wtime : limits.btime;
 
     const Move tf_top_move = legal.moves[prior_ord[0]];
     const float tf_top_prior = priors[prior_ord[0]];
-    int64_t rem_budget = has_time_budget ? std::max<int64_t>(15, time_budget_ms - elapsed_after_tf) : 0;
-    const bool do_cand_check = has_time_budget && (rem_budget >= 350) && !fixed_depth_mode && !fixed_nodes_mode;
+
+    // Account for the root Transformer forward pass + small safety buffer so dynamic TM
+    // in guard_searcher_ sees true remaining clock and never flags in 3+0 sudden death.
+    const int tf_overhead_ms = static_cast<int>(std::clamp<uint64_t>(res.tf_eval_ms, 0, 250));
+    const int spent_adj_ms = static_cast<int>(std::clamp<int64_t>(elapsed_after_tf + 25, 0, 5000));
 
     SearchLimits main_lim;
-    main_lim.move_overhead = 0;
-    if (has_time_budget) {
-        int main_pct = (tf_top_prior >= 0.65f) ? 90 : 82;
-        int64_t main_ms = do_cand_check ? std::max<int64_t>(60, (rem_budget * main_pct) / 100) : rem_budget;
-        main_lim.movetime = static_cast<int>(std::clamp<int64_t>(main_ms, 15, 600000));
-    } else if (fixed_depth_mode || fixed_nodes_mode) {
-        main_lim.depth = limits.depth;
-        main_lim.nodes = limits.nodes;
-    } else if (limits.infinite) {
-        main_lim.infinite = true;
-    } else {
+    main_lim.depth = limits.depth;
+    main_lim.nodes = limits.nodes;
+    main_lim.infinite = limits.infinite;
+    main_lim.move_overhead = std::clamp(limits.move_overhead + tf_overhead_ms + 30, 20, 500);
+
+    if (fixed_time_mode) {
+        main_lim.move_overhead = std::clamp(limits.move_overhead, 0, 500);
+        main_lim.movetime = std::max(15, limits.movetime - spent_adj_ms);
+    } else if (is_clock_game) {
+        main_lim.wtime = (limits.wtime >= 0)
+            ? (stm == WHITE ? std::max(1, limits.wtime - spent_adj_ms) : limits.wtime)
+            : -1;
+        main_lim.btime = (limits.btime >= 0)
+            ? (stm == BLACK ? std::max(1, limits.btime - spent_adj_ms) : limits.btime)
+            : -1;
+        main_lim.winc = limits.winc;
+        main_lim.binc = limits.binc;
+        main_lim.movestogo = limits.movestogo;
+    } else if (!fixed_depth_mode && !fixed_nodes_mode && !limits.infinite) {
+        main_lim.move_overhead = std::clamp(limits.move_overhead, 0, 500);
         main_lim.movetime = 1000;
     }
 
+    struct RootPriorGuard {
+        Searcher& s;
+        ~RootPriorGuard() { s.clear_root_priors(); }
+    };
+
     guard_searcher_.set_threads(std::clamp(cfg.threads, 1, 8));
     guard_stop_.store(stop_flag_.load(std::memory_order_relaxed), std::memory_order_relaxed);
-    SearchResult ab_res = guard_searcher_.go(pos, main_lim, true);
+    guard_searcher_.set_root_priors(legal.moves, priors.data(), legal.count);
+    SearchResult ab_res;
+    {
+        RootPriorGuard prior_guard{guard_searcher_};
+        ab_res = guard_searcher_.go(pos, main_lim, true);
+    }
+    const int64_t ab_elapsed_ms = std::max<int64_t>(1, elapsed_since_t0() - elapsed_after_tf);
 
     Move ab_best = ab_res.best_move;
     if (ab_best == MOVE_NONE || !pos.is_legal(ab_best)) {
@@ -726,51 +753,6 @@ PuctResult PuctSearcher::search_hybrid(
     int ab_depth = std::max(1, ab_res.depth);
     int ab_seldepth = std::max(ab_depth, ab_res.seldepth);
     uint64_t total_nodes = std::max<uint64_t>(1, ab_res.nodes);
-
-    // Step 3: Only verify higher-prior Transformer contenders when AB disagrees with top TF prior;
-    // when AB already matches the top TF prior (or has no stronger TF contender), skip extra candidate
-    // re-searches and give the saved time directly to a warm-TT main alpha-beta continuation (+1-2 ply!).
-    std::vector<int> gm_indices;
-    if (do_cand_check && !stop_flag_.load(std::memory_order_relaxed) && std::abs(ab_score) < 20000 &&
-        ab_best != tf_top_move) {
-        const float ab_prior = find_prior(ab_best);
-        const float min_cand_prior = std::max(0.12f, ab_prior * 1.15f);
-        gm_indices.reserve(2);
-        for (int idx : prior_ord) {
-            Move m = legal.moves[idx];
-            if (m == ab_best) continue;
-            if (priors[idx] < min_cand_prior) break;
-
-            // Skip moves that allow immediate mate-in-1
-            pos.make_move(m);
-            bool allows_m1 = opponent_has_mate_in_1(pos);
-            pos.unmake_move();
-            if (allows_m1) continue;
-
-            gm_indices.push_back(idx);
-            if (gm_indices.size() >= 2) break;
-        }
-    }
-
-    if (do_cand_check && gm_indices.empty() && !stop_flag_.load(std::memory_order_relaxed) &&
-        std::abs(ab_score) < 20000) {
-        const int64_t extra_ms = time_budget_ms - elapsed_since_t0() - 25;
-        if (extra_ms >= 45) {
-            SearchLimits extra_lim;
-            extra_lim.move_overhead = 0;
-            extra_lim.movetime = static_cast<int>(std::clamp<int64_t>(extra_ms, 20, 600000));
-            guard_stop_.store(stop_flag_.load(std::memory_order_relaxed), std::memory_order_relaxed);
-            SearchResult extra_res = guard_searcher_.go(pos, extra_lim, true);
-            total_nodes += extra_res.nodes;
-            if (extra_res.best_move != MOVE_NONE && pos.is_legal(extra_res.best_move) &&
-                extra_res.depth >= ab_depth) {
-                ab_best = extra_res.best_move;
-                ab_score = extra_res.score;
-                ab_depth = std::max(ab_depth, extra_res.depth);
-                ab_seldepth = std::max(ab_seldepth, extra_res.seldepth);
-            }
-        }
-    }
 
     std::vector<Move> ab_pv = extract_tt_pv(pos, ab_best, 8);
     if (ab_pv.empty()) ab_pv.push_back(ab_best);
@@ -782,13 +764,11 @@ PuctResult PuctSearcher::search_hybrid(
         int effective_cp = 0;
         int depth = 0;
         bool is_ab_best = false;
-        bool has_child_val = false;
-        float child_val = 0.0f;
         std::vector<Move> pv;
     };
 
     std::vector<HybridCandidate> verified;
-    verified.reserve(3);
+    verified.reserve(2);
     {
         HybridCandidate root_cand;
         root_cand.move = ab_best;
@@ -801,130 +781,79 @@ PuctResult PuctSearcher::search_hybrid(
         verified.push_back(std::move(root_cand));
     }
 
-    if (!gm_indices.empty() && !stop_flag_.load(std::memory_order_relaxed)) {
-        const int64_t elapsed_after_main = elapsed_since_t0();
-        const int64_t rem_after_main = time_budget_ms - elapsed_after_main;
-        // Keep ~30ms reserve for optional post-move Transformer WDL tie-break + overhead
-        const int64_t verify_total_ms = std::min<int64_t>((rem_budget * 16) / 100, rem_after_main - 30);
+    // Step 3: Optional bounded candidate check for top GM Transformer prior ONLY when
+    // remaining clock > 15s, AB disagrees with a strong TF prior (>= 0.25), and position
+    // is non-mate / balanced (|ab_score| < 400). Capped at <= 12% of move time and <= 150ms.
+    const int64_t rem_clock_after_main = is_clock_game
+        ? (static_cast<int64_t>(raw_my_time) - elapsed_since_t0())
+        : 0;
+    const bool allow_cand_check = is_clock_game &&
+                                  !fixed_depth_mode &&
+                                  !fixed_nodes_mode &&
+                                  !limits.infinite &&
+                                  !stop_flag_.load(std::memory_order_relaxed) &&
+                                  rem_clock_after_main > 15000 &&
+                                  ab_best != tf_top_move &&
+                                  tf_top_prior >= 0.25f &&
+                                  std::abs(ab_score) < 400;
 
-        if (verify_total_ms >= 50) {
-            const int64_t per_cand_ms = std::max<int64_t>(25, verify_total_ms / static_cast<int64_t>(gm_indices.size()));
-            for (int idx : gm_indices) {
-                if (stop_flag_.load(std::memory_order_relaxed)) break;
-                if (elapsed_since_t0() + 30 >= time_budget_ms) break;
-
-                Move m = legal.moves[idx];
-                Position child = pos;
-                child.make_move(m);
-
+    if (allow_cand_check) {
+        const int64_t cand_ms = std::min<int64_t>(150, (ab_elapsed_ms * 12) / 100);
+        if (cand_ms >= 35) {
+            Position child = pos;
+            child.make_move(tf_top_move);
+            if (!opponent_has_mate_in_1(child)) {
                 HybridCandidate cand;
-                cand.move = m;
-                cand.prior = priors[idx];
+                cand.move = tf_top_move;
+                cand.prior = tf_top_prior;
 
                 if (child.is_fifty_move_draw() || child.is_insufficient_material() || child.is_repetition(1)) {
                     cand.tact_cp = 0;
                     cand.effective_cp = 0;
                     cand.depth = ab_depth;
-                    cand.pv = {m};
+                    cand.pv = {tf_top_move};
                     verified.push_back(std::move(cand));
-                    continue;
-                }
-
-                SearchLimits clim;
-                clim.movetime = static_cast<int>(std::clamp<int64_t>(per_cand_ms, 20, 4000));
-                clim.move_overhead = 0;
-                clim.depth = std::max(6, ab_depth - 1);
-
-                guard_searcher_.set_threads(per_cand_ms >= 60 ? std::clamp(cfg.threads, 1, 8) : 1);
-                guard_stop_.store(stop_flag_.load(std::memory_order_relaxed), std::memory_order_relaxed);
-                SearchResult cres = guard_searcher_.go(child, clim, true);
-                total_nodes += cres.nodes;
-
-                const int c_depth = std::max(1, cres.depth);
-                if (c_depth < std::max(4, ab_depth - 4)) {
-                    continue;
-                }
-
-                cand.tact_cp = -cres.score;
-                cand.depth = c_depth;
-                // Guard against shallow-horizon optimism overriding a deeper tactical search
-                if (c_depth + 1 < ab_depth && cand.tact_cp < 20000) {
-                    cand.effective_cp = std::min(cand.tact_cp, ab_score + 12);
                 } else {
-                    cand.effective_cp = cand.tact_cp;
+                    SearchLimits clim;
+                    clim.movetime = static_cast<int>(cand_ms);
+                    clim.move_overhead = 0;
+                    clim.depth = std::max(6, ab_depth - 1);
+
+                    guard_searcher_.set_threads(cand_ms >= 80 ? std::clamp(cfg.threads, 1, 8) : 1);
+                    guard_stop_.store(stop_flag_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                    SearchResult cres = guard_searcher_.go(child, clim, true);
+                    total_nodes += cres.nodes;
+
+                    const int c_depth = std::max(1, cres.depth);
+                    if (c_depth >= std::max(6, ab_depth - 2)) {
+                        cand.tact_cp = -cres.score;
+                        cand.depth = c_depth;
+                        if (c_depth + 1 < ab_depth && cand.tact_cp < 20000) {
+                            cand.effective_cp = std::min(cand.tact_cp, ab_score + 10);
+                        } else {
+                            cand.effective_cp = cand.tact_cp;
+                        }
+                        cand.pv = extract_tt_pv(pos, tf_top_move, 8);
+                        if (cand.pv.empty()) cand.pv.push_back(tf_top_move);
+                        verified.push_back(std::move(cand));
+                    }
                 }
-                cand.pv = extract_tt_pv(pos, m, 8);
-                if (cand.pv.empty()) cand.pv.push_back(m);
-                verified.push_back(std::move(cand));
             }
         }
     }
 
-    // Step 4: Transformer Positional Tie-Break inside narrow <= 22 cp tactical band
+    // Step 4: Tight Transformer positional tie-break inside <= 15 cp tactical band
     size_t chosen_idx = 0;
-    if (verified.size() > 1 && std::abs(ab_score) < 20000) {
-        int best_eff_cp = verified[0].effective_cp;
-        for (size_t i = 1; i < verified.size(); ++i) {
-            if (verified[i].effective_cp > best_eff_cp) {
-                best_eff_cp = verified[i].effective_cp;
-            }
-        }
-
-        // Identify tactically safe moves within 22 cp of the best tactical score
-        std::vector<size_t> band;
-        band.reserve(verified.size());
-        for (size_t i = 0; i < verified.size(); ++i) {
-            const auto& c = verified[i];
-            if (c.tact_cp <= -20000) continue;
-            if (best_eff_cp - c.effective_cp > 22) continue;
-            // Never trade a clear winning edge for a 0-cp repetition draw
-            if (!c.is_ab_best && ab_score >= 120 && c.tact_cp == 0 && c.pv.size() == 1) continue;
-            band.push_back(i);
-        }
-
-        // Optional 1-eval Transformer WDL check on top 2 candidates in the band when time permits
-        const int64_t eval_cost = static_cast<int64_t>(std::max<uint64_t>(10, res.tf_eval_ms));
-        if (band.size() >= 2 && has_time_budget && !stop_flag_.load(std::memory_order_relaxed) &&
-            elapsed_since_t0() + 2 * eval_cost + 12 < time_budget_ms) {
-            // Pick ab_best (if in band) + highest-prior contender in band
-            size_t a_i = band[0];
-            size_t b_i = band[1];
-            float best_other_p = -1.0f;
-            for (size_t bi : band) {
-                if (bi == a_i) continue;
-                if (verified[bi].prior > best_other_p) {
-                    best_other_p = verified[bi].prior;
-                    b_i = bi;
-                }
-            }
-            for (size_t ti : {a_i, b_i}) {
-                Position child = pos;
-                child.make_move(verified[ti].move);
-                EvalOutput ceo;
-                forward(*weights_, child, scratch_, ceo);
-                verified[ti].has_child_val = true;
-                verified[ti].child_val = -ceo.value; // negate opponent POV to our POV
-            }
-        }
-
-        const float ab_prior = std::max(verified[0].prior, 1e-4f);
-        const bool ab_has_cv = verified[0].has_child_val;
-        const float ab_cv = verified[0].child_val;
-
-        float best_combined = -1e30f;
-        for (size_t bi : band) {
-            const auto& c = verified[bi];
-            float log_adv = std::log(std::max(c.prior, 1e-4f) / ab_prior);
-            float prior_bonus = std::clamp(8.5f * log_adv, -10.0f, 18.0f);
-            float wdl_bonus = 0.0f;
-            if (ab_has_cv && c.has_child_val) {
-                wdl_bonus = std::clamp(25.0f * (c.child_val - ab_cv), -8.0f, 8.0f);
-            }
-            float tf_bonus = std::clamp(prior_bonus + wdl_bonus, -16.0f, 20.0f);
-            float combined = static_cast<float>(c.effective_cp) + tf_bonus;
-            if (combined > best_combined) {
-                best_combined = combined;
-                chosen_idx = bi;
+    if (verified.size() > 1 && std::abs(ab_score) < 400) {
+        const auto& c0 = verified[0];
+        const auto& c1 = verified[1];
+        const bool safe_draw_guard = !(ab_score >= 120 && c1.tact_cp == 0 && c1.pv.size() == 1);
+        if (c1.tact_cp > -20000 && safe_draw_guard && (c0.effective_cp - c1.effective_cp) <= 15) {
+            const float ab_prior = std::max(c0.prior, 1e-4f);
+            const float log_adv = std::log(std::max(c1.prior, 1e-4f) / ab_prior);
+            const float prior_bonus = std::clamp(8.0f * log_adv, -10.0f, 14.0f);
+            if (static_cast<float>(c1.effective_cp) + prior_bonus > static_cast<float>(c0.effective_cp)) {
+                chosen_idx = 1;
             }
         }
     }

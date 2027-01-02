@@ -47,6 +47,8 @@ public:
     void clear();
     void set_threads(int threads);
     int threads() const { return threads_; }
+    void set_root_priors(const Move* moves, const float* priors, int count);
+    void clear_root_priors();
     bool set_eval_file(const std::string& path, std::string* error_out = nullptr);
     bool auto_load_eval_file(const std::string& argv0 = "");
     void set_use_nnue(bool enable);
@@ -124,10 +126,16 @@ private:
     void score_moves(WorkerState& w, const Position& pos, const MoveList& list, int* scores, Move tt_move, int ply, const StackEntry* ss) const;
     void score_captures(const WorkerState& w, const Position& pos, const MoveList& list, int* scores) const;
     void score_quiets(const WorkerState& w, const Position& pos, const MoveList& list, int* scores, const StackEntry* ss) const;
+    void apply_root_prior_bonuses(const MoveList& list, int* scores, bool evasions) const;
     static void pick_next_move(MoveList& list, int* scores, int idx);
 
     static void update_history_entry(int16_t& entry, int bonus);
     void update_capture_histories(WorkerState& w, const Position& pos, Move best, const Move* caps, int cap_cnt, int bonus);
+
+    struct RootPriorEntry {
+        Move move = MOVE_NONE;
+        int bonus = 0;
+    };
 
     TranspositionTable& tt_;
     std::atomic<bool>& stop_flag_;
@@ -137,6 +145,8 @@ private:
     std::string eval_file_;
     std::shared_ptr<const nnue::NnueWeights> nnue_weights_;
     bool use_nnue_ = true;
+    RootPriorEntry root_priors_[MAX_MOVES] = {};
+    int root_prior_count_ = 0;
 
     std::chrono::steady_clock::time_point start_time_;
     int64_t soft_limit_ms_ = 0;

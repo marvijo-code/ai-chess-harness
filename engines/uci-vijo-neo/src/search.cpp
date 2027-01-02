@@ -179,6 +179,45 @@ void Searcher::clear() {
     for (auto& hw : helper_workers_) {
         hw->clear();
     }
+    clear_root_priors();
+}
+
+void Searcher::set_root_priors(const Move* moves, const float* priors, int count) {
+    if (!moves || !priors || count <= 0) {
+        root_prior_count_ = 0;
+        return;
+    }
+    int n = std::min(count, MAX_MOVES);
+    int out = 0;
+    for (int i = 0; i < n; ++i) {
+        Move m = moves[i];
+        float p = priors[i];
+        if (m == MOVE_NONE || !(p > 0.0f)) continue;
+        float clamped_p = std::clamp(p, 0.0f, 1.0f);
+        int bonus = static_cast<int>(std::lround(clamped_p * 24000.0f));
+        if (bonus <= 0) continue;
+        root_priors_[out++] = {m, bonus};
+    }
+    root_prior_count_ = out;
+}
+
+void Searcher::clear_root_priors() {
+    root_prior_count_ = 0;
+}
+
+void Searcher::apply_root_prior_bonuses(const MoveList& list, int* scores, bool evasions) const {
+    for (int i = 0; i < list.count; ++i) {
+        Move m = list.moves[i];
+        if (evasions && (is_tactical(m) || scores[i] >= 3000000)) {
+            continue;
+        }
+        for (int j = 0; j < root_prior_count_; ++j) {
+            if (root_priors_[j].move == m) {
+                scores[i] += root_priors_[j].bonus;
+                break;
+            }
+        }
+    }
 }
 
 void Searcher::set_threads(int threads) {
@@ -908,6 +947,9 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                 case STAGE_EVASIONS_GEN:
                     movegen::generate_all(pos, stage_list);
                     score_moves(w, pos, stage_list, stage_scores, tt_move, ply, ss);
+                    if (root_node && root_prior_count_ > 0) {
+                        apply_root_prior_bonuses(stage_list, stage_scores, true);
+                    }
                     stage_idx = 0;
                     stage = STAGE_EVASIONS;
                     break;
@@ -990,6 +1032,9 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                     movegen::generate_quiets(pos, stage_list);
                     if (!skip_quiets) {
                         score_quiets(w, pos, stage_list, stage_scores, ss);
+                        if (root_node && root_prior_count_ > 0) {
+                            apply_root_prior_bonuses(stage_list, stage_scores, false);
+                        }
                     }
                     stage_idx = 0;
                     stage = STAGE_QUIETS;
