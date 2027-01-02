@@ -15,7 +15,7 @@ namespace vijo::tf {
 namespace {
 
 constexpr int PIECE_CP[PIECE_TYPE_NB] = {0, 100, 320, 330, 500, 950, 10000};
-constexpr const char* TF_VERSION_STR = "0.6.0-tf";
+constexpr const char* TF_VERSION_STR = "0.7.0-tf";
 
 std::array<int, 3> wdl_probs_to_uci_permille(const std::array<float, 3>& ldw) {
     // Internal order is [Loss, Draw, Win]; UCI WDL order is [Win, Draw, Loss] summing to 1000.
@@ -345,6 +345,7 @@ bool PuctSearcher::opponent_has_mate_in_1(Position& pos) const {
 }
 
 int PuctSearcher::quick_tactical_eval_cp(Position& pos, int depth, uint64_t nodes) {
+    guard_searcher_.set_threads(1);
     guard_stop_.store(false, std::memory_order_relaxed);
     SearchLimits lim;
     lim.depth = std::clamp(depth, 1, 6);
@@ -713,7 +714,7 @@ PuctResult PuctSearcher::search_hybrid(
         main_lim.movetime = 1000;
     }
 
-    guard_searcher_.set_threads(cfg.threads);
+    guard_searcher_.set_threads(std::clamp(cfg.threads, 1, 8));
     guard_stop_.store(stop_flag_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     SearchResult ab_res = guard_searcher_.go(pos, main_lim, true);
 
@@ -834,6 +835,7 @@ PuctResult PuctSearcher::search_hybrid(
                 clim.move_overhead = 0;
                 clim.depth = std::max(6, ab_depth - 1);
 
+                guard_searcher_.set_threads(per_cand_ms >= 60 ? std::clamp(cfg.threads, 1, 8) : 1);
                 guard_stop_.store(stop_flag_.load(std::memory_order_relaxed), std::memory_order_relaxed);
                 SearchResult cres = guard_searcher_.go(child, clim, true);
                 total_nodes += cres.nodes;
@@ -984,6 +986,7 @@ PuctResult PuctSearcher::search_hybrid(
                   << " depth=" << res.depth
                   << " nodes=" << res.nodes
                   << " nps=" << nps
+                  << " threads=" << std::clamp(cfg.threads, 1, 8)
                   << " rss_mb=" << std::fixed << std::setprecision(1) << get_rss_mb()
                   << " top_policy=" << format_top_policy(res.top_policy)
                   << " wdl=" << res.wdl_permille[0] << "/" << res.wdl_permille[1] << "/" << res.wdl_permille[2]
@@ -1078,6 +1081,7 @@ PuctResult PuctSearcher::search(
 
     // Tactical Safety Net Stage 2: shallow forced mate detector (mate-in-2/3)
     if (cfg.tactical_guard_depth >= 2 && !zero_mode) {
+        guard_searcher_.set_threads(1);
         guard_stop_.store(false, std::memory_order_relaxed);
         SearchLimits glim;
         glim.depth = std::min(cfg.tactical_guard_depth, 4);

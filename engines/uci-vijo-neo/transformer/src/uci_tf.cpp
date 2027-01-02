@@ -14,7 +14,7 @@ namespace vijo::tf {
 namespace {
 
 constexpr const char* TF_ENGINE_NAME = "uci-vijo-neo-tf";
-constexpr const char* TF_ENGINE_VERSION = "0.6.0-tf";
+constexpr const char* TF_ENGINE_VERSION = "0.7.0-tf";
 
 std::string to_lower(std::string s) {
     for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -89,7 +89,7 @@ void UciTfEngine::handle_setoption(const std::string& line) {
         }
     } else if (lname == "threads") {
         try {
-            cfg_.threads = std::clamp(std::stoi(value), 1, 4);
+            cfg_.threads = std::clamp(std::stoi(value), 1, 8);
         } catch (...) {}
     } else if (lname == "maxnodes") {
         try {
@@ -322,7 +322,7 @@ void UciTfEngine::loop() {
                       << "option name EvalFile type string default <empty>\n"
                       << "option name UseNNUE type check default true\n"
                       << "option name SearchMode type combo default hybrid var hybrid var puct\n"
-                      << "option name Threads type spin default 1 min 1 max 4\n"
+                      << "option name Threads type spin default 1 min 1 max 8\n"
                       << "option name MaxNodes type spin default 256 min 1 max 100000\n"
                       << "option name ZeroSearch type check default false\n"
                       << "option name Cpuct type string default 1.75\n"
