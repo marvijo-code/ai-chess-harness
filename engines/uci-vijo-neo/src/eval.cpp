@@ -951,6 +951,11 @@ int Evaluator::evaluate(const Position& pos) {
                 int ok_dist = CHEB_DIST[stop][own_ksq];
                 c_score += S(0, (ek_dist * PASSED_KING_DIST_ENEMY_EG +
                                  ok_dist * PASSED_KING_DIST_OWN_EG) * weight);
+            } else if (phase <= 6 && rr == 2) {
+                // Early endgame passer king proximity on 3rd rank
+                int ek_dist = CHEB_DIST[stop][enemy_ksq];
+                int ok_dist = CHEB_DIST[stop][own_ksq];
+                c_score += S(0, ek_dist * 3 - ok_dist * 3);
             }
 
             // Unstoppable passer (rule of the square when opponent has no pieces)
@@ -1075,17 +1080,26 @@ int Evaluator::evaluate(const Position& pos) {
                 if (phase == 2) {
                     int pawn_diff = std::abs(strong_pawns - weak_pawns);
                     int s_passers = bb::popcount(pentry.passed[strong]);
-                    scale = (pawn_diff >= 2 || s_passers >= 2) ? 88 : 68;
+                    if (pawn_diff <= 2 && s_passers <= 1) {
+                        scale = 70; // ~55% drawish scaling in pure OCB endgames
+                    } else if (pawn_diff <= 2) {
+                        scale = 82;
+                    } else {
+                        scale = 96;
+                    }
                 } else if (strong_mat == weak_mat) {
                     scale = 108;
                 }
             }
         }
 
-        // Pawnless strong side, KBP wrong-colored rook-pawn, and 1-pawn equal-piece scaling
+        // Pawnless strong side, KBP wrong-colored rook-pawn, rook+1P Philidor, and 1-pawn equal-piece scaling
         if (strong_pawns == 0) {
             if (s_n == 2 && s_b == 0 && s_r == 0 && s_q == 0 && weak_mat == 0) {
                 scale = 0; // KNN vs K is a theoretical draw
+            } else if (strong_mat <= 350) {
+                // Lone minor (N or B) without pawns cannot force checkmate
+                scale = (weak_mat == 0 && weak_pawns == 0) ? 0 : std::min(scale, 16);
             } else if (strong_mat - weak_mat <= 350) {
                 scale = (weak_mat == 0) ? 0 : std::min(scale, 24);
             }
@@ -1101,6 +1115,12 @@ int Evaluator::evaluate(const Position& pos) {
                 if (bishop_dark != promo_dark && CHEB_DIST[pos.king_sq(weak)][promo_sq] <= 2) {
                     scale = std::min(scale, 8);
                 }
+            }
+        } else if (strong_pawns == 1 && weak_pawns == 0 && phase == 4 && s_r == 1 && w_r == 1) {
+            Square psq = bb::lsb(pos.pieces(strong, PAWN));
+            Square promo_sq = make_square(file_of(psq), strong == WHITE ? 7 : 0);
+            if (CHEB_DIST[pos.king_sq(weak)][promo_sq] <= 1) {
+                scale = std::min(scale, 64);
             }
         } else if (strong_pawns == 1 && weak_pawns == 0 && phase >= 2 && strong_mat == weak_mat) {
             scale = std::min(scale, 100);
@@ -1128,7 +1148,15 @@ int Evaluator::evaluate(const Position& pos) {
     }
 
     // Winning-endgame mop-up so won endgames checkmate cleanly instead of shuffling
-    if (std::abs(eg) >= 320 && (!pos.has_non_pawn_material(weak) || (phase <= 4 && std::abs(eg) >= 480))) {
+    const bool weak_no_pieces = !pos.has_non_pawn_material(weak);
+    if (weak_no_pieces && std::abs(eg) >= 250) {
+        int full_mop = eval_mopup(pos, strong);
+        int mopup = (std::abs(eg) >= 350)
+            ? full_mop
+            : (full_mop * (std::abs(eg) - 250)) / 100;
+        if (strong == WHITE) eg += mopup;
+        else eg -= mopup;
+    } else if (phase <= 4 && std::abs(eg) >= 480) {
         int mopup = eval_mopup(pos, strong);
         if (strong == WHITE) eg += mopup;
         else eg -= mopup;
@@ -1136,10 +1164,10 @@ int Evaluator::evaluate(const Position& pos) {
 
     int final_score = (mg * mg_phase + eg * eg_phase) / MAX_PHASE;
 
-    // 50-move rule damping so engine avoids shuffling into draws and values progress
+    // Smooth 50-move rule dampening (1.0x at hmc=20, smoothly down toward 0.556x at hmc=100)
     int hmc = pos.halfmove_clock();
-    if (hmc > 16) {
-        final_score = (final_score * (200 - std::min(hmc, 100))) / 200;
+    if (hmc > 20 && std::abs(final_score) < SCORE_MATE_IN_MAX_PLY) {
+        final_score = (final_score * (200 - std::min(hmc, 100))) / 180;
     }
 
     return pos.side_to_move() == WHITE ? final_score : -final_score;

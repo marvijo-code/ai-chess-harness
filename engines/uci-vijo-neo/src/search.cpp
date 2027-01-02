@@ -85,7 +85,11 @@ int score_to_telemetry_cp(int score) {
 }
 
 inline int history_bonus(int depth) {
-    return std::min(300 * depth - 250, 2200);
+    return std::min(22 * depth * depth + 160 * depth - 130, 2400);
+}
+
+inline int history_malus(int depth) {
+    return std::min(16 * depth * depth + 120 * depth - 90, 1800);
 }
 
 } // namespace
@@ -249,9 +253,7 @@ void Searcher::apply_root_prior_bonuses(const MoveList& list, int* scores, bool 
 
 void Searcher::set_threads(int threads) {
     threads_ = std::clamp(threads, 1, 8);
-    if (threads_ == 1) {
-        helper_workers_.clear();
-    } else if (helper_workers_.size() > static_cast<size_t>(threads_ - 1)) {
+    if (threads_ > 1 && helper_workers_.size() > static_cast<size_t>(threads_ - 1)) {
         helper_workers_.resize(static_cast<size_t>(threads_ - 1));
     }
 }
@@ -456,6 +458,8 @@ void Searcher::score_quiets(const WorkerState& w, const Position& pos,
     Square t2 = (ss - 2)->moved_to;
     int p4 = (ss - 4)->moved_piece;
     Square t4 = (ss - 4)->moved_to;
+    int p6 = (ss - 6)->moved_piece;
+    Square t6 = (ss - 6)->moved_to;
 
     for (int i = 0; i < list.count; ++i) {
         Move m = list.moves[i];
@@ -471,6 +475,7 @@ void Searcher::score_quiets(const WorkerState& w, const Position& pos,
             h += static_cast<int>(w.cont_value(p1, t1, p_idx, to));
             h += static_cast<int>(w.cont_value(p2, t2, p_idx, to));
             h += static_cast<int>(w.cont_value(p4, t4, p_idx, to)) / 2;
+            h += static_cast<int>(w.cont_value(p6, t6, p_idx, to)) / 4;
         }
         scores[i] = h;
     }
@@ -492,6 +497,8 @@ void Searcher::score_moves(WorkerState& w, const Position& pos, const MoveList& 
     Square t2 = (ss - 2)->moved_to;
     int p4 = (ss - 4)->moved_piece;
     Square t4 = (ss - 4)->moved_to;
+    int p6 = (ss - 6)->moved_piece;
+    Square t6 = (ss - 6)->moved_to;
 
     for (int i = 0; i < list.count; ++i) {
         Move m = list.moves[i];
@@ -535,6 +542,7 @@ void Searcher::score_moves(WorkerState& w, const Position& pos, const MoveList& 
                 h += static_cast<int>(w.cont_value(p1, t1, p_idx, to));
                 h += static_cast<int>(w.cont_value(p2, t2, p_idx, to));
                 h += static_cast<int>(w.cont_value(p4, t4, p_idx, to)) / 2;
+                h += static_cast<int>(w.cont_value(p6, t6, p_idx, to)) / 4;
             }
             scores[i] = h;
         }
@@ -780,6 +788,15 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
         if (tt_bound == BOUND_EXACT ||
             (tt_bound == BOUND_LOWER && tt_score >= beta) ||
             (tt_bound == BOUND_UPPER && tt_score <= alpha)) {
+            if (tt_bound == BOUND_LOWER && tt_score >= beta && tt_move != MOVE_NONE && !is_tactical(tt_move)) {
+                Color stm = pos.side_to_move();
+                Bitboard epa = bb::pawn_attacks_bb(~stm, pos.pieces(~stm, PAWN));
+                Square tf = move_from(tt_move);
+                Square tt_to = move_to(tt_move);
+                int tfa = (epa & bb::square_bb(tf)) != 0 ? 1 : 0;
+                int tta = (epa & bb::square_bb(tt_to)) != 0 ? 1 : 0;
+                update_history_entry(w.history[stm][tf][tt_to][tfa][tta], history_bonus(depth) / 4);
+            }
             return tt_score;
         }
     }
@@ -916,9 +933,9 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
             }
         }
 
-        // 4. ProbCut (skip if TT upper bound already proves score < pc_beta; require SEE >= 0)
+        // 4. ProbCut (mate-safe pc_beta, TT upper-bound skip, SEE >= pc_beta - eval)
         if (depth >= 5 && std::abs(beta) < SCORE_MATE_IN_MAX_PLY) {
-            int pc_beta = beta + 170 - (improving ? 35 : 0);
+            int pc_beta = std::min(beta + 175 - (improving ? 35 : 0), SCORE_MATE_IN_MAX_PLY - 1);
             int pc_depth = depth - 4;
             if (!(tt_hit && tt_depth >= pc_depth && (tt_bound & BOUND_UPPER) && tt_score < pc_beta)) {
                 MoveList caps;
@@ -1202,6 +1219,7 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                     quiet_hist += static_cast<int>(w.cont_value((ss - 1)->moved_piece, (ss - 1)->moved_to, moved_idx, m_to));
                     quiet_hist += static_cast<int>(w.cont_value((ss - 2)->moved_piece, (ss - 2)->moved_to, moved_idx, m_to));
                     quiet_hist += static_cast<int>(w.cont_value((ss - 4)->moved_piece, (ss - 4)->moved_to, moved_idx, m_to)) / 2;
+                    quiet_hist += static_cast<int>(w.cont_value((ss - 6)->moved_piece, (ss - 6)->moved_to, moved_idx, m_to)) / 4;
                 }
             }
         } else {
@@ -1420,6 +1438,7 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                     }
                     int bonus_depth = depth + ((best_score > beta + 80 || (!in_check && static_eval <= alpha)) ? 1 : 0);
                     int bonus = history_bonus(bonus_depth);
+                    int malus = history_malus(bonus_depth);
 
                     if (quiet) {
                         // Update killers, countermove, threat butterfly + pawn + 1/2/4/6-ply continuation history
@@ -1434,7 +1453,7 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                         for (int q = 0; q < quiet_cnt; ++q) {
                             Move qm = quiets_tried[q];
                             int qp = quiet_pieces[q];
-                            int delta = (qm == m) ? bonus : -bonus;
+                            int delta = (qm == m) ? bonus : -malus;
                             Square qf = move_from(qm);
                             Square qt = move_to(qm);
                             int qfa = (enemy_pawn_att & bb::square_bb(qf)) != 0 ? 1 : 0;
@@ -1458,16 +1477,21 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                                         w.cont_entry((ss - 4)->moved_piece, (ss - 4)->moved_to, qp, qt),
                                         delta / 2);
                                 }
+                                if ((ss - 6)->moved_piece >= 0 && (ss - 6)->moved_to != SQ_NONE) {
+                                    update_history_entry(
+                                        w.cont_entry((ss - 6)->moved_piece, (ss - 6)->moved_to, qp, qt),
+                                        delta / 4);
+                                }
                             }
                         }
                         // Penalize failed captures tried before this quiet cutoff
                         if (cap_cnt > 0) {
-                            update_capture_histories(w, pos, MOVE_NONE, caps_tried, cap_cnt, bonus / 2);
+                            update_capture_histories(w, pos, MOVE_NONE, caps_tried, cap_cnt, malus / 2);
                         }
                     } else {
                         update_capture_histories(w, pos, m, caps_tried, cap_cnt, bonus);
                         // Also penalize quiet moves that failed before this tactical cutoff
-                        int q_malus = -(bonus / 2);
+                        int q_malus = -(malus / 2);
                         for (int q = 0; q < quiet_cnt; ++q) {
                             Move qm = quiets_tried[q];
                             int qp = quiet_pieces[q];
@@ -1492,6 +1516,11 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                                     update_history_entry(
                                         w.cont_entry((ss - 4)->moved_piece, (ss - 4)->moved_to, qp, qt),
                                         q_malus / 2);
+                                }
+                                if ((ss - 6)->moved_piece >= 0 && (ss - 6)->moved_to != SQ_NONE) {
+                                    update_history_entry(
+                                        w.cont_entry((ss - 6)->moved_piece, (ss - 6)->moved_to, qp, qt),
+                                        q_malus / 4);
                                 }
                             }
                         }
@@ -1664,47 +1693,53 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
     bool is_clock_game = !limits.infinite && !fixed_time &&
                          ((pos.side_to_move() == WHITE && limits.wtime >= 0) ||
                           (pos.side_to_move() == BLACK && limits.btime >= 0));
+    int my_time = -1;
+    int my_inc = 0;
+    bool sd_low_clock = false;
+    bool sd_emergency_single = false;
 
     if (fixed_time) {
         use_time_limit_ = true;
         hard_limit_ms_ = std::max(1, limits.movetime - overhead);
         soft_limit_ms_ = hard_limit_ms_;
     } else if (is_clock_game) {
-        int my_time = (pos.side_to_move() == WHITE) ? limits.wtime : limits.btime;
-        int my_inc = (pos.side_to_move() == WHITE) ? limits.winc : limits.binc;
-        int safe_overhead = overhead + (my_inc == 0 ? 35 : 20);
-        int sudden_death_reserve = (my_inc == 0) ? std::min(my_time / 16, 400) : 0;
+        my_time = (pos.side_to_move() == WHITE) ? limits.wtime : limits.btime;
+        my_inc = (pos.side_to_move() == WHITE) ? limits.winc : limits.binc;
+        int safe_overhead = overhead + (my_inc == 0 ? 45 : 20);
+        int sudden_death_reserve = (my_inc == 0) ? std::min(my_time / 12, 800) : 0;
         int time_left = std::max(1, my_time - safe_overhead - sudden_death_reserve);
+        sd_low_clock = (my_inc == 0 && my_time < 12000);
+        sd_emergency_single = (my_inc == 0 && my_time <= 3000);
 
         int fm = std::max(1, pos.fullmove_number());
         int mtg = 30;
         if (limits.movestogo > 0) {
             mtg = std::min(limits.movestogo, 50);
         } else if (my_inc == 0) {
-            // Sudden-death (e.g., 3+0, 1+0): pace cleanly over ~36 moves early, ~22 moves late
-            mtg = std::clamp(38 - fm / 3, 22, 36);
+            // Sudden-death (e.g., 3+0, 1+0): pace cleanly over long 120-move games
+            mtg = std::clamp(46 - fm / 4, 26, 44);
         } else {
             mtg = std::clamp(32 - fm / 4, 20, 32);
         }
 
         int64_t base = static_cast<int64_t>(time_left) / mtg + (static_cast<int64_t>(my_inc) * 3) / 4;
         if (my_inc == 0) {
-            if (my_time <= 400) {
-                // Emergency anti-flagging mode on sudden death
-                max_depth = std::min(max_depth, 4);
-                hard_limit_ms_ = 5;
-                soft_limit_ms_ = 3;
-            } else if (time_left < 2000) {
-                hard_limit_ms_ = std::max<int64_t>(5, static_cast<int64_t>(time_left) / 20);
-                soft_limit_ms_ = std::max<int64_t>(3, static_cast<int64_t>(time_left) / 35);
+            if (my_time <= 1000) {
+                // Ultra-low-clock emergency mode: play 100+ instant moves on the final second without flagging
+                max_depth = std::min(max_depth, my_time <= 300 ? 3 : 4);
+                hard_limit_ms_ = 4;
+                soft_limit_ms_ = 2;
+            } else if (my_time <= 3000) {
+                hard_limit_ms_ = std::max<int64_t>(6, static_cast<int64_t>(time_left) / 35);
+                soft_limit_ms_ = std::max<int64_t>(4, static_cast<int64_t>(time_left) / 55);
+            } else if (my_time <= 8000) {
+                hard_limit_ms_ = std::max<int64_t>(15, static_cast<int64_t>(time_left) / 25);
+                soft_limit_ms_ = std::max<int64_t>(10, static_cast<int64_t>(time_left) / 40);
             } else {
-                int64_t hard_cap = (time_left > 5000) ? (static_cast<int64_t>(time_left) / 7)
-                                                      : (static_cast<int64_t>(time_left) / 10);
-                hard_limit_ms_ = std::min<int64_t>(
-                    (base * 7) / 2,
-                    std::max<int64_t>(1, hard_cap));
-                hard_limit_ms_ = std::clamp<int64_t>(hard_limit_ms_, 1, time_left);
-                soft_limit_ms_ = std::clamp<int64_t>((base * 72) / 100, 1, hard_limit_ms_);
+                int64_t hard_cap = std::max<int64_t>(1, static_cast<int64_t>(time_left) / 8);
+                hard_limit_ms_ = std::clamp<int64_t>(
+                    std::min<int64_t>(base * 3, hard_cap), 1, time_left);
+                soft_limit_ms_ = std::clamp<int64_t>((base * 70) / 100, 1, hard_limit_ms_);
             }
         } else {
             hard_limit_ms_ = std::min<int64_t>(
@@ -1775,7 +1810,7 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
     };
 
     HelperJoinGuard helper_guard{stop_flag_, {}};
-    const bool use_helpers = (threads_ > 1 && !single_legal_fast);
+    const bool use_helpers = (threads_ > 1 && !single_legal_fast && !sd_emergency_single);
     if (use_helpers) {
         ensure_helper_workers();
         helper_guard.threads.reserve(static_cast<size_t>(threads_ - 1));
@@ -1889,6 +1924,11 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
             }
         }
 
+        // Emergency sudden-death low-clock fast exit as soon as soft limit is hit
+        if (use_soft_limit_ && sd_emergency_single && ms >= soft_limit_ms_) {
+            break;
+        }
+
         // Adaptive soft time cap: best-move stability + node-fraction TM + score-drop scaling
         if (use_soft_limit_ && depth >= 5) {
             static constexpr double STABILITY_SCALE[6] = {1.35, 1.15, 1.00, 0.90, 0.80, 0.72};
@@ -1901,11 +1941,28 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
             scale *= node_scale;
 
             int drop = prev_score - best_score;
-            if (drop >= 100) scale *= 1.55;
-            else if (drop >= 50) scale *= 1.32;
-            else if (drop >= 20) scale *= 1.15;
+            if (depth >= 6 && best_move_stability >= 4 && bm_frac > 0.70 && std::abs(best_score - prev_score) <= 15) {
+                double easy_cap = (bm_frac > 0.85) ? 0.55 : 0.68;
+                scale = std::min(scale, easy_cap);
+            } else if (!sd_low_clock) {
+                if (my_inc == 0) {
+                    if (drop >= 100) scale *= 1.45;
+                    else if (drop >= 50) scale *= 1.28;
+                    else if (drop >= 25) scale *= 1.15;
+                } else {
+                    if (drop >= 100) scale *= 1.55;
+                    else if (drop >= 50) scale *= 1.32;
+                    else if (drop >= 20) scale *= 1.15;
+                }
+            }
 
-            scale = std::clamp(scale, 0.42, 2.30);
+            if (sd_low_clock) {
+                scale = std::clamp(scale, 0.40, 1.00);
+            } else if (my_inc == 0) {
+                scale = std::clamp(scale, 0.42, 1.45);
+            } else {
+                scale = std::clamp(scale, 0.42, 2.30);
+            }
 
             int64_t effective_soft = std::min<int64_t>(
                 hard_limit_ms_,
