@@ -1,5 +1,10 @@
 # uci-vijo-op
 
+Version 0.2.0-dev is a prototype that plays by reasons. It asks "what is wrong with
+this move?", keeps the answer as a card, and uses the cards to choose which moves to
+ask about next. [METHOD.md](METHOD.md) has the idea, the gates and the results.
+The engine of version 0.1.1 is still inside (`Reasons` off), for comparison.
+
 A small chess engine written from scratch in Rust. It speaks UCI, so any chess
 program can run it. It needs one processor thread and 16 MB of hash memory. It
 uses no GPU, no language model, no opening book, and no endgame tables.
@@ -30,6 +35,14 @@ moves are the same, only slower.
 | `EvalFile` | empty | Load a network from a file instead of the built-in one |
 | `Move Overhead` | 20 | Milliseconds kept back per move on a clock |
 | `Clear Hash` | | Forget everything learned so far |
+| `Reasons` | true | Off: play with the search of version 0.1.1 |
+| `Threat` | true | Ask what happens if we do nothing, and keep that as a card |
+| `Repair` | true | Use the threat card to tell moves that cure it from moves that do not |
+| `Reuse` | true | Use cards of earlier positions |
+| `Exchange` | true | Count the exchange on the landing square |
+| `Agenda` | true | Leave out first moves that a card rules out |
+| `Persist` | true | Keep cards from move to move |
+| `Explain` | true | Print one sentence about the chosen move |
 
 With one thread, `go nodes N` stops after exactly N nodes. From a fresh game,
 the same position and N give the same move on every machine.
@@ -52,6 +65,10 @@ the same position and N give the same move on every machine.
 - **Search** (`search`, `picker`, `history`, `reductions`, `see`, `tt`): looks deeper step
   by step, tries the most promising moves first, and spends less time on
   unlikely ones.
+- **Reasons** (`src/reason/`): `card` is the reason a move fails, `store` keeps
+  and matches cards, `builder` answers one question, `repair` proposes moves from
+  cards, `agenda` decides what to ask next, `explain` writes the sentence. Every
+  position looked at goes through one counted function.
 - **Evaluation** (`eval`, `classic`, `nnue`): `eval` is the single entry point. It uses
   the network when there is one, else the hand-written rules in `classic`.
 - **Network**: if `net/vijo-op.nnue` exists at build time, it is built into the
