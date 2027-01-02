@@ -14,7 +14,6 @@ mod builder;
 mod card;
 mod explain;
 mod repair;
-mod rounds;
 mod store;
 
 use std::sync::atomic::Ordering::Relaxed;

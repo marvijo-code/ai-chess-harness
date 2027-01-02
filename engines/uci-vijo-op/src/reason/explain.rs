@@ -2,7 +2,7 @@
 //! Every line in it is replayed on the board first; a claim that does not come
 //! true in the replay is not made. `tools/check_comments.py` checks the text again.
 
-use super::agenda::{principal, Tree};
+use super::agenda::Desk;
 use super::card::{After, Card};
 use crate::attacks as att;
 use crate::board::Board;
@@ -136,46 +136,38 @@ fn threat_sentence(b: &Board, card: &Card, m: Move) -> Option<String> {
     Some(format!("{} answers the threat {first}, {cost}: {how}.", san(b, m)))
 }
 
-pub fn sentence(tree: &Tree, best: Move) -> Option<String> {
-    let root = &tree.spots[0];
-    let b = &root.board;
-    let chosen = root.moves.iter().find(|c| c.mv == best && c.child != u32::MAX)?;
+pub fn sentence(d: &Desk) -> String {
+    let b = &d.board;
+    let chosen = &d.moves[0];
+    let best = chosen.mv;
     let name = san(b, best);
-    let reply = principal(tree, chosen.child);
+    let reply = d.trails[0].as_slice();
     let mut line = vec![best];
-    line.extend_from_slice(reply.as_slice());
-    let own = replay(b, &line);
-    if let Some(p) = &own {
+    line.extend_from_slice(reply);
+    if let Some(p) = replay(b, &line) {
         if p.mate {
-            return Some(if p.text == name { format!("{name} is mate.") } else { format!("{name} forces mate: {}.", p.text) });
+            return if p.text == name { format!("{name} is mate.") } else { format!("{name} forces mate: {}.", p.text) };
         }
-        if chosen.value > root.floor.max(-MATE) + 60 || p.gain >= 2 {
-            return Some(format!("{name} wins {}: {}.", plural(p.gain), p.text));
+        if chosen.value > d.floor.max(-MATE) + 60 || p.gain >= 2 {
+            return format!("{name} wins {}: {}.", plural(p.gain), p.text);
         }
     }
-    if let Some(text) = root.threat.as_ref().and_then(|t| threat_sentence(b, t, best)) {
-        return Some(text);
+    if let Some(text) = d.threat.as_ref().and_then(|t| threat_sentence(b, t, best)) {
+        return text;
     }
     // The most tempting move that fails, and why.
-    let mut others: Vec<_> = root
-        .moves
-        .iter()
-        .filter(|c| c.child != u32::MAX && c.mv != best && c.value <= chosen.value - 80)
-        .collect();
-    others.sort_by(|a, c| c.weight.total_cmp(&a.weight));
-    for c in others.iter().take(4) {
+    for (c, trail) in d.moves.iter().zip(&d.trails).skip(1).filter(|(c, _)| c.asked).take(8) {
         let after = b.make(c.mv);
-        let line = principal(tree, c.child);
-        if let Some(p) = replay(&after, line.as_slice()) {
+        if let Some(p) = replay(&after, trail.as_slice()) {
             let why = if p.mate { format!("{} is mate", p.text) } else { format!("{} costs {}", p.text, plural(p.gain)) };
-            return Some(format!("{name} is better than {}, which fails: {why}.", san(b, c.mv)));
+            return format!("{name} is better than {}, which fails: {why}.", san(b, c.mv));
         }
     }
     let after = b.make(best);
-    match reply.as_slice().first() {
+    match reply.first() {
         Some(&r) if legal_moves(&after).as_slice().contains(&r) => {
-            Some(format!("{name}: no card shows anything wrong with it, the expected answer is {}.", san(&after, r)))
+            format!("{name}: no card shows anything wrong with it, the expected answer is {}.", san(&after, r))
         }
-        _ => Some(format!("{name}: no card shows anything wrong with it.")),
+        _ => format!("{name}: no card shows anything wrong with it."),
     }
 }

@@ -70,3 +70,49 @@ pub fn see_ge(b: &Board, m: Move, threshold: i32) -> bool {
     // The side to recapture has run out of useful captures and loses.
     side != b.us()
 }
+
+/// What the whole exchange on the landing square is worth to the mover. Pins are ignored.
+pub fn exchange_value(b: &Board, m: Move) -> i32 {
+    let to = m.to();
+    let mut gains = [0i32; 32];
+    gains[0] = VALUE[b.captured_kind(m)];
+    let mut on = VALUE[piece_kind(b.piece_on(m.from()))];
+    if m.is_promotion() {
+        on = VALUE[m.promo_kind()];
+        gains[0] += on - VALUE[PAWN];
+    }
+    let mut occ = (b.occ() ^ 1 << m.from()) | 1 << to;
+    if m.flag() == EN_PASSANT {
+        occ ^= 1 << (to ^ 8);
+    }
+    let diag = b.kinds[BISHOP] | b.kinds[QUEEN];
+    let straight = b.kinds[ROOK] | b.kinds[QUEEN];
+    let mut attackers = b.attackers_to(to, occ) & occ & !(1 << to);
+    let mut side = b.us() ^ 1;
+    let mut n = 0;
+    while attackers & b.colors[side] != 0 && n < 31 {
+        let mine = attackers & b.colors[side];
+        let kind = (PAWN..=KING).find(|&k| mine & b.kinds[k] != 0).unwrap_or(KING);
+        if kind == KING && attackers & b.colors[side ^ 1] != 0 {
+            break;
+        }
+        n += 1;
+        gains[n] = on - gains[n - 1];
+        on = VALUE[kind];
+        let bb = mine & b.kinds[kind];
+        occ ^= bb & bb.wrapping_neg();
+        if kind == PAWN || kind == BISHOP || kind == QUEEN {
+            attackers |= att::bishop(to, occ) & diag;
+        }
+        if kind == ROOK || kind == QUEEN {
+            attackers |= att::rook(to, occ) & straight;
+        }
+        attackers &= occ & !(1 << to);
+        side ^= 1;
+    }
+    while n > 0 {
+        gains[n - 1] = gains[n - 1].min(-gains[n]);
+        n -= 1;
+    }
+    gains[0]
+}

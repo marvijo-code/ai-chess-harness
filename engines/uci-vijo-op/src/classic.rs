@@ -384,11 +384,15 @@ fn mop_up(b: &Board, score: i32) -> i32 {
     if strong == WHITE { bonus } else { -bonus }
 }
 
+/// Material left for attacking, from 0 (endgame) to MAX_PHASE.
+pub fn phase(b: &Board) -> i32 {
+    (KNIGHT..=QUEEN).map(|k| PHASE[k] * b.kinds[k].count_ones() as i32).sum::<i32>().min(MAX_PHASE)
+}
+
 /// What a move gains on the square tables, for the mover. No threats, no exchange.
-pub fn square_gain(b: &Board, m: Move) -> i32 {
+pub fn square_gain(b: &Board, m: Move, phase: i32) -> i32 {
     let flip = if b.us() == WHITE { 0 } else { 56 };
     let kind = piece_kind(b.piece_on(m.from()));
-    let phase: i32 = (KNIGHT..=QUEEN).map(|k| PHASE[k] * b.kinds[k].count_ones() as i32).sum::<i32>().min(MAX_PHASE);
     let (old, new) = (SQUARES[kind][m.from() ^ flip], SQUARES[kind][m.to() ^ flip]);
     ((new.0 - old.0) * phase + (new.1 - old.1) * (MAX_PHASE - phase)) / MAX_PHASE
 }

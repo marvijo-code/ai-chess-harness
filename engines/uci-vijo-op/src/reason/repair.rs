@@ -6,9 +6,9 @@
 use super::card::{new_threat, touched, After, Card};
 use super::Mind;
 use crate::board::Board;
-use crate::classic::square_gain;
+use crate::classic::{phase, square_gain};
 use crate::movegen::legal_moves;
-use crate::see::{see_ge, VALUE};
+use crate::see::{exchange_value, VALUE};
 use crate::types::*;
 
 /// Why a move is on the list. The explanation uses it.
@@ -33,22 +33,15 @@ pub struct Cand {
     pub mv: Move,
     /// Value for the side that plays it: a guess from cards, or the answer once asked.
     pub value: i32,
-    pub child: u32,
     pub why: Why,
-    /// Share of the attention this move deserves before it is asked.
-    pub weight: f32,
-}
-
-/// Exchange value of a move in coarse steps, for the mover.
-fn exchange(b: &Board, m: Move) -> i32 {
-    const STEPS: [i32; 12] = [900, 600, 450, 300, 200, 80, 0, -80, -200, -300, -450, -900];
-    STEPS.into_iter().find(|&s| see_ge(b, m, s)).unwrap_or(-950)
+    pub asked: bool,
 }
 
 impl Mind {
     /// `calm` is the first impression, `pass` what remains if we do nothing.
     pub(super) fn candidates(&mut self, b: &Board, calm: i32, pass: Option<i32>, threat: Option<&Card>, reach: i32) -> Vec<Cand> {
         let us = b.us();
+        let phase = phase(b);
         let attacked = b.threats(us ^ 1);
         let floor = pass.unwrap_or(calm).min(calm);
         let mut out: Vec<Cand> = Vec::with_capacity(40);
@@ -68,11 +61,11 @@ impl Mind {
             let swap = if !self.parts.exchange {
                 VALUE[b.captured_kind(m)]
             } else if noisy || risky {
-                exchange(b, m)
+                exchange_value(b, m)
             } else {
                 0
             };
-            value += square_gain(b, m) + menace.min(300) / 6 + 25 * check as i32;
+            value += square_gain(b, m, phase) + menace.min(300) / 6 + 25 * check as i32;
             if swap > 0 {
                 value += swap;
                 why = Why::Chance;
@@ -100,16 +93,7 @@ impl Mind {
                     }
                 }
             }
-            out.push(Cand { mv: m, value, child: u32::MAX, why, weight: 0.0 });
-        }
-        let top = out.iter().map(|c| c.value).max().unwrap_or(0);
-        let mut sum = 0.0;
-        for c in &mut out {
-            c.weight = (((c.value - top).max(-1200)) as f32 / super::tune(3, 60.0)).exp();
-            sum += c.weight;
-        }
-        for c in &mut out {
-            c.weight /= sum;
+            out.push(Cand { mv: m, value, why, asked: false });
         }
         out
     }

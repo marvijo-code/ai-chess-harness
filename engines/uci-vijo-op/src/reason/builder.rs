@@ -42,14 +42,6 @@ pub fn first_look(b: &Board) -> i32 {
 }
 
 impl Mind {
-    /// "What is wrong with this position?" for the side to move, with the line that shows it.
-    pub(super) fn question(&mut self, b: &Board, ply: usize) -> (i32, Trail) {
-        self.tally.questions += 1;
-        let mut trail = Trail::EMPTY;
-        let score = self.probe(b, -INF, INF, super::tune(6, 1.0) as i32, ply, &mut trail);
-        (score, trail)
-    }
-
     /// A few plies of the moves that the cards propose, then the local check.
     /// Never all moves: a card that already answers a move ends it here.
     pub(super) fn probe(&mut self, b: &Board, alpha: i32, beta: i32, reach: i32, ply: usize, trail: &mut Trail) -> i32 {
@@ -80,7 +72,11 @@ impl Mind {
         }
         let known = hit.map_or(Move::NONE, |h| h.mv);
         let reach = reach + (b.in_check() && super::tune(30, 0.0) > 0.0 && ply < 40) as i32;
-        let calm = first_look(b);
+        let calm = match hit {
+            Some(h) if h.eval != NO_SCORE => h.eval,
+            _ => first_look(b),
+        };
+        self.tally.questions += 1;
         // Far enough ahead that no small thing wrong here can matter.
         let sure = super::tune(16, 90.0) as i32;
         if sure > 0 && !b.in_check() && beta - alpha == 1 && reach <= 7 && !is_mate(beta) && calm - sure * reach >= beta {
@@ -183,7 +179,7 @@ impl Mind {
         }
         let bound = if best >= beta { LOWER } else if best > before { EXACT } else { UPPER };
         let mv = trail.as_slice().first().copied().unwrap_or(Move::NONE);
-        self.shared.table.store(b.key, ply, Hit { mv, score: best, eval: NO_SCORE, depth: reach, bound, pv: false });
+        self.shared.table.store(b.key, ply, Hit { mv, score: best, eval: calm, depth: reach, bound, pv: false });
         best
     }
 
