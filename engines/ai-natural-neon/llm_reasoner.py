@@ -23,7 +23,9 @@ import time
 from pathlib import Path
 from typing import Callable
 import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
 
 import chess
 
@@ -43,6 +45,10 @@ DEFAULT_MODELS = {
     "claude": "sonnet",
     "http": "llama3.1",
 }
+OPENCODE_AUTH_PATH = Path.home() / ".local" / "share" / "opencode" / "auth.json"
+OPENCODE_CONFIG_PATH = Path.home() / ".config" / "opencode" / "opencode.json"
+OPENCODE_ZEN_BASE_URL = "https://opencode.ai/zen/v1"
+OPENCODE_GO_DEFAULT_BASE_URL = "https://opencode.ai/zen/go/v1"
 
 PIECE_VALUES = {
     chess.PAWN: 1,
@@ -420,6 +426,165 @@ def _kill_proc_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+def _validate_opencode_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or host != "opencode.ai":
+        raise ReasoningLLMError(f"Refusing non-opencode.ai HTTPS endpoint: {url!r}")
+    return url
+
+
+def _load_opencode_http_config() -> dict[str, str]:
+    auth_opencode_key = ""
+    auth_go_key = ""
+    if OPENCODE_AUTH_PATH.is_file():
+        try:
+            auth = json.loads(OPENCODE_AUTH_PATH.read_text(encoding="utf-8"))
+            if isinstance(auth, dict):
+                oc = auth.get("opencode")
+                if isinstance(oc, dict):
+                    auth_opencode_key = str(oc.get("key") or "").strip()
+                oc_go = auth.get("opencode-go")
+                if isinstance(oc_go, dict):
+                    auth_go_key = str(oc_go.get("key") or "").strip()
+        except (OSError, ValueError):
+            pass
+
+    cfg_go_key = ""
+    go_base = OPENCODE_GO_DEFAULT_BASE_URL
+    if OPENCODE_CONFIG_PATH.is_file():
+        try:
+            cfg = json.loads(OPENCODE_CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(cfg, dict):
+                opts = (((cfg.get("provider") or {}).get("opencode-go") or {}).get("options") or {})
+                if isinstance(opts, dict):
+                    raw_base = str(opts.get("baseURL") or "").strip().rstrip("/")
+                    if raw_base:
+                        go_base = raw_base
+                    raw_key = str(opts.get("apiKey") or "").strip()
+                    if raw_key and not raw_key.startswith("{"):
+                        cfg_go_key = raw_key
+        except (OSError, ValueError):
+            pass
+
+    _validate_opencode_url(go_base)
+    zen_key = auth_opencode_key or auth_go_key or cfg_go_key
+    go_key = auth_go_key or cfg_go_key or auth_opencode_key
+    return {"zen_key": zen_key, "go_key": go_key, "go_base": go_base}
+
+
+def _has_opencode_auth_key() -> bool:
+    try:
+        cfg = _load_opencode_http_config()
+    except ReasoningLLMError:
+        return False
+    return bool(cfg["zen_key"] or cfg["go_key"])
+
+
+def _post_opencode_chat(
+    endpoint: str,
+    api_key: str,
+    model_id: str,
+    prompt: str,
+    timeout_seconds: float,
+    session_id: str,
+) -> tuple[int, str, str]:
+    """POST to an opencode.ai chat completions endpoint. Returns (status, err_body, text)."""
+    _validate_opencode_url(endpoint)
+    payload = json.dumps(
+        {
+            "model": model_id,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.2,
+        }
+    ).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "Authorization": f"Bearer {api_key}",
+        "User-Agent": "opencode/1.0",
+        "x-opencode-session": session_id,
+    }
+    req = urllib.request.Request(endpoint, data=payload, method="POST", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+            status = getattr(resp, "status", 200)
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
+        return exc.code, body, ""
+    except (OSError, ValueError) as exc:
+        raise ReasoningLLMError(f"opencode HTTPS request failed: {exc}") from exc
+
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise ReasoningLLMError(f"opencode HTTPS returned invalid JSON: {raw[:200]}") from exc
+    choices = data.get("choices") if isinstance(data, dict) else None
+    if not choices or not isinstance(choices, list):
+        raise ReasoningLLMError("opencode HTTPS returned no choices")
+    msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+    if not isinstance(msg, dict):
+        raise ReasoningLLMError("opencode HTTPS returned malformed message")
+    content = (msg.get("content") or "").strip()
+    if not content:
+        content = (msg.get("reasoning_content") or "").strip()
+    if not content:
+        raise ReasoningLLMError("opencode HTTPS returned empty content")
+    return status, "", content
+
+
+def call_opencode_http(
+    prompt: str,
+    model: str,
+    timeout_seconds: float,
+    session_id: str | None = None,
+) -> str:
+    """Call OpenCode Zen free-first over direct HTTPS, falling back once to OpenCode Go subscription."""
+    cfg = _load_opencode_http_config()
+    sid = (session_id or "").strip() or f"ses_{uuid.uuid4().hex}"
+    raw_model = (model or "").strip()
+
+    if raw_model.startswith("opencode-go/"):
+        model_id = raw_model.split("/", 1)[1].strip()
+        go_key = cfg["go_key"]
+        if not go_key:
+            raise ReasoningLLMError("opencode-go API key not found in local OpenCode config")
+        endpoint = f"{cfg['go_base']}/chat/completions"
+        code, body, text = _post_opencode_chat(endpoint, go_key, model_id, prompt, timeout_seconds, sid)
+        if 200 <= code < 300 and text:
+            return text
+        raise ReasoningLLMError(f"opencode-go HTTP {code}: {body.strip()[:300]}")
+
+    if raw_model.startswith("opencode/"):
+        model_id = raw_model.split("/", 1)[1].strip()
+        zen_key = cfg["zen_key"]
+        if not zen_key:
+            raise ReasoningLLMError("opencode API key not found in local OpenCode config")
+        zen_endpoint = f"{OPENCODE_ZEN_BASE_URL}/chat/completions"
+        code, body, text = _post_opencode_chat(zen_endpoint, zen_key, model_id, prompt, timeout_seconds, sid)
+        if 200 <= code < 300 and text:
+            return text
+        body_low = body.lower()
+        is_free_limit = code == 429 and (
+            "freeusagelimiterror" in body_low or "free usage limit" in body_low
+        )
+        if is_free_limit and cfg["go_key"] and model_id.endswith("-free"):
+            go_model_id = model_id[: -len("-free")]
+            go_endpoint = f"{cfg['go_base']}/chat/completions"
+            fb_code, fb_body, fb_text = _post_opencode_chat(
+                go_endpoint, cfg["go_key"], go_model_id, prompt, timeout_seconds, sid
+            )
+            if 200 <= fb_code < 300 and fb_text:
+                return fb_text
+            raise ReasoningLLMError(f"opencode-go HTTP {fb_code}: {fb_body.strip()[:300]}")
+        raise ReasoningLLMError(f"opencode HTTP {code}: {body.strip()[:300]}")
+
+    raise ReasoningLLMError(
+        f"opencode direct HTTPS supports only opencode/ or opencode-go/ models, got {raw_model!r}"
+    )
+
+
 def call_opencode_cli(prompt: str, model: str, timeout_seconds: float) -> str:
     """Invoke `opencode run -m <model>` in an isolated temp directory."""
     binary = resolve_cli_binary("opencode")
@@ -656,6 +821,7 @@ class ReasoningLLMPlayer:
         self.effort = effort
         self.llm_callable = llm_callable
         self.game_id = game_id
+        self._opencode_session_id = f"ses_{uuid.uuid4().hex}"
 
     def load_playbook(self) -> tuple[str, str]:
         """Read COACHING_PLAYBOOK.md fresh on every move; return (text, sha256_prefix)."""
@@ -789,6 +955,13 @@ class ReasoningLLMPlayer:
         if self.llm_callable is not None:
             return self.llm_callable(prompt)
         if self.backend == "opencode":
+            if os.environ.get("AI_NATURAL_NEON_OPENCODE_CLI") != "1" and _has_opencode_auth_key():
+                return call_opencode_http(
+                    prompt,
+                    self.model,
+                    self.timeout_seconds,
+                    session_id=self._opencode_session_id,
+                )
             return call_opencode_cli(prompt, self.model, self.timeout_seconds)
         if self.backend == "codex":
             return call_codex_cli(prompt, self.model, self.timeout_seconds, effort=self.effort)

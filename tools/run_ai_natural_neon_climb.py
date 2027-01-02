@@ -53,7 +53,7 @@ NEON_NAME = "ai_natural_neon"
 SF_NAME = "Stockfish 19"
 
 QUOTA_LIMIT_RE = re.compile(
-    r"(?:free usage limit reached|usage limit reached|rate[ -]?limit|quota exceeded|insufficient_quota|out of credits|http\s*429|\b429\b)",
+    r"(?:FreeUsageLimitError|GoUsageLimitError|free usage limit reached|usage limit reached|rate[ -]?limit|quota exceeded|insufficient_quota|out of credits|http\s*429|\b429\b)",
     re.IGNORECASE,
 )
 
