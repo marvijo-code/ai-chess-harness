@@ -147,6 +147,39 @@ void Position::move_piece(Square from, Square to) {
     }
 }
 
+void Position::put_piece_nohash(Piece p, Square s) {
+    Bitboard b = bb::square_bb(s);
+    Color c = piece_color(p);
+    PieceType pt = piece_type(p);
+    board_[s] = p;
+    by_type_[NO_PIECE_TYPE] |= b;
+    by_type_[pt] |= b;
+    by_color_[c] |= b;
+}
+
+void Position::remove_piece_nohash(Square s) {
+    Piece p = board_[s];
+    Bitboard b = bb::square_bb(s);
+    Color c = piece_color(p);
+    PieceType pt = piece_type(p);
+    board_[s] = NO_PIECE;
+    by_type_[NO_PIECE_TYPE] ^= b;
+    by_type_[pt] ^= b;
+    by_color_[c] ^= b;
+}
+
+void Position::move_piece_nohash(Square from, Square to) {
+    Piece p = board_[from];
+    Bitboard from_to = bb::square_bb(from) | bb::square_bb(to);
+    Color c = piece_color(p);
+    PieceType pt = piece_type(p);
+    board_[from] = NO_PIECE;
+    board_[to] = p;
+    by_type_[NO_PIECE_TYPE] ^= from_to;
+    by_type_[pt] ^= from_to;
+    by_color_[c] ^= from_to;
+}
+
 void Position::set_startpos() {
     set_fen(STARTPOS_FEN);
 }
@@ -339,27 +372,27 @@ void Position::unmake_move() {
     MoveFlag flag = move_flag(m);
 
     if (flag == MF_EP_CAPTURE) {
-        move_piece(to, from);
+        move_piece_nohash(to, from);
         Square cap_sq = static_cast<Square>(us == WHITE ? (to - 8) : (to + 8));
-        put_piece(u.captured, cap_sq);
+        put_piece_nohash(u.captured, cap_sq);
     } else if (flag == MF_KING_CASTLE) {
-        move_piece(to, from);
-        if (us == WHITE) move_piece(SQ_F1, SQ_H1);
-        else move_piece(SQ_F8, SQ_H8);
+        move_piece_nohash(to, from);
+        if (us == WHITE) move_piece_nohash(SQ_F1, SQ_H1);
+        else move_piece_nohash(SQ_F8, SQ_H8);
     } else if (flag == MF_QUEEN_CASTLE) {
-        move_piece(to, from);
-        if (us == WHITE) move_piece(SQ_D1, SQ_A1);
-        else move_piece(SQ_D8, SQ_A8);
+        move_piece_nohash(to, from);
+        if (us == WHITE) move_piece_nohash(SQ_D1, SQ_A1);
+        else move_piece_nohash(SQ_D8, SQ_A8);
     } else if (is_promotion(m)) {
-        remove_piece(to);
-        put_piece(make_piece(us, PAWN), from);
+        remove_piece_nohash(to);
+        put_piece_nohash(make_piece(us, PAWN), from);
         if (u.captured != NO_PIECE) {
-            put_piece(u.captured, to);
+            put_piece_nohash(u.captured, to);
         }
     } else {
-        move_piece(to, from);
+        move_piece_nohash(to, from);
         if (u.captured != NO_PIECE) {
-            put_piece(u.captured, to);
+            put_piece_nohash(u.captured, to);
         }
     }
 
@@ -428,6 +461,40 @@ bool Position::is_square_attacked_occ(Square sq, Color by, Bitboard occ, Bitboar
     if (bb::bishop_attacks(sq, occ) & (enemy & (by_type_[BISHOP] | by_type_[QUEEN]))) return true;
     if (bb::rook_attacks(sq, occ) & (enemy & (by_type_[ROOK] | by_type_[QUEEN]))) return true;
     return false;
+}
+
+Bitboard Position::pinned_pieces(Color c) const {
+    Square ksq = king_sq(c);
+    Color them = ~c;
+    Bitboard occ = pieces();
+    Bitboard own = pieces(c);
+    Bitboard pinned = 0;
+
+    Bitboard snipers =
+        (bb::rook_attacks(ksq, 0) & pieces(them, ROOK, QUEEN)) |
+        (bb::bishop_attacks(ksq, 0) & pieces(them, BISHOP, QUEEN));
+    while (snipers) {
+        Square s = bb::pop_lsb(snipers);
+        Bitboard between = bb::BETWEEN_BB[ksq][s] & occ;
+        if (between && !bb::more_than_one(between)) {
+            pinned |= (between & own);
+        }
+    }
+    return pinned;
+}
+
+bool Position::is_legal_fast(Move m, Bitboard pinned, bool in_check) const {
+    if (!in_check) {
+        Color us = stm_;
+        Square from = move_from(m);
+        Square ksq = king_sq(us);
+        MoveFlag flag = move_flag(m);
+        if (from != ksq && flag != MF_EP_CAPTURE) {
+            if (!(pinned & bb::square_bb(from))) return true;
+            return (bb::LINE_BB[ksq][from] & bb::square_bb(move_to(m))) != 0;
+        }
+    }
+    return is_legal(m);
 }
 
 bool Position::is_legal(Move m) const {
@@ -599,23 +666,28 @@ bool Position::gives_check(Move m) const {
             if (bb::KNIGHT_ATTACKS[enemy_ksq] & to_bb) return true;
             break;
         case BISHOP:
-            if (bb::bishop_attacks(enemy_ksq, occ) & to_bb) return true;
+            if ((bb::bishop_attacks(enemy_ksq, 0) & to_bb) &&
+                !(bb::BETWEEN_BB[enemy_ksq][to] & occ)) return true;
             break;
         case ROOK:
-            if (bb::rook_attacks(enemy_ksq, occ) & to_bb) return true;
+            if ((bb::rook_attacks(enemy_ksq, 0) & to_bb) &&
+                !(bb::BETWEEN_BB[enemy_ksq][to] & occ)) return true;
             break;
         case QUEEN:
-            if (bb::queen_attacks(enemy_ksq, occ) & to_bb) return true;
+            if (bb::LINE_BB[enemy_ksq][to] &&
+                !(bb::BETWEEN_BB[enemy_ksq][to] & occ)) return true;
             break;
         default:
             break;
     }
 
-    // Discovered check from our sliders (excluding moved piece at from)
-    Bitboard our_bishops_queens = (pieces(us, BISHOP, QUEEN) & ~bb::square_bb(from));
-    if (bb::bishop_attacks(enemy_ksq, occ) & our_bishops_queens) return true;
-    Bitboard our_rooks_queens = (pieces(us, ROOK, QUEEN) & ~bb::square_bb(from));
-    if (bb::rook_attacks(enemy_ksq, occ) & our_rooks_queens) return true;
+    // Discovered check from our sliders (only possible if from or ep cap_sq aligns with enemy king)
+    if (bb::LINE_BB[enemy_ksq][from] || flag == MF_EP_CAPTURE) {
+        Bitboard our_bishops_queens = (pieces(us, BISHOP, QUEEN) & ~bb::square_bb(from));
+        if (our_bishops_queens && (bb::bishop_attacks(enemy_ksq, occ) & our_bishops_queens)) return true;
+        Bitboard our_rooks_queens = (pieces(us, ROOK, QUEEN) & ~bb::square_bb(from));
+        if (our_rooks_queens && (bb::rook_attacks(enemy_ksq, occ) & our_rooks_queens)) return true;
+    }
 
     return false;
 }
@@ -627,6 +699,9 @@ bool Position::is_repetition(int search_ply) const {
     int count = 0;
 
     for (int dist = 2; dist <= limit; dist += 2) {
+        if (history_[n - dist + 1].move == MOVE_NONE || history_[n - dist].move == MOVE_NONE) {
+            break;
+        }
         int idx = n - dist;
         if (history_[idx].hash == hash_) {
             if (idx >= root_idx) return true; // 2-fold inside search tree

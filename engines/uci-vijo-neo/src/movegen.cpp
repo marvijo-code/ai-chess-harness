@@ -21,9 +21,18 @@ inline void push_promotions(MoveList& list, Square from, Square to, bool is_cap)
     }
 }
 
-template <bool CapturesOnly>
+enum GenMode {
+    GEN_ALL,
+    GEN_CAPTURES,
+    GEN_QUIETS
+};
+
+template <GenMode Mode>
 void generate_impl(const Position& pos, MoveList& list) {
     list.clear();
+
+    constexpr bool DoCaps = (Mode != GEN_QUIETS);
+    constexpr bool DoQuiets = (Mode != GEN_CAPTURES);
 
     Color us = pos.side_to_move();
     Color them = ~us;
@@ -37,51 +46,53 @@ void generate_impl(const Position& pos, MoveList& list) {
         Bitboard promo_pawns = pawns & bb::RANK_7_BB;
         Bitboard non_promo = pawns & ~bb::RANK_7_BB;
 
-        // Promotion pushes (always generated, including in qsearch)
-        Bitboard p_push = (promo_pawns << 8) & empty;
-        while (p_push) {
-            Square to = bb::pop_lsb(p_push);
-            Square from = static_cast<Square>(static_cast<int>(to) - 8);
-            push_promotions(list, from, to, false);
-        }
+        if constexpr (DoCaps) {
+            // Promotion pushes (always tactical, generated with captures)
+            Bitboard p_push = (promo_pawns << 8) & empty;
+            while (p_push) {
+                Square to = bb::pop_lsb(p_push);
+                Square from = static_cast<Square>(static_cast<int>(to) - 8);
+                push_promotions(list, from, to, false);
+            }
 
-        // Promotion captures
-        Bitboard p_cap_l = ((promo_pawns & ~bb::FILE_A_BB) << 7) & enemy;
-        while (p_cap_l) {
-            Square to = bb::pop_lsb(p_cap_l);
-            Square from = static_cast<Square>(static_cast<int>(to) - 7);
-            push_promotions(list, from, to, true);
-        }
-        Bitboard p_cap_r = ((promo_pawns & ~bb::FILE_H_BB) << 9) & enemy;
-        while (p_cap_r) {
-            Square to = bb::pop_lsb(p_cap_r);
-            Square from = static_cast<Square>(static_cast<int>(to) - 9);
-            push_promotions(list, from, to, true);
-        }
+            // Promotion captures
+            Bitboard p_cap_l = ((promo_pawns & ~bb::FILE_A_BB) << 7) & enemy;
+            while (p_cap_l) {
+                Square to = bb::pop_lsb(p_cap_l);
+                Square from = static_cast<Square>(static_cast<int>(to) - 7);
+                push_promotions(list, from, to, true);
+            }
+            Bitboard p_cap_r = ((promo_pawns & ~bb::FILE_H_BB) << 9) & enemy;
+            while (p_cap_r) {
+                Square to = bb::pop_lsb(p_cap_r);
+                Square from = static_cast<Square>(static_cast<int>(to) - 9);
+                push_promotions(list, from, to, true);
+            }
 
-        // Normal captures
-        Bitboard cap_l = ((non_promo & ~bb::FILE_A_BB) << 7) & enemy;
-        while (cap_l) {
-            Square to = bb::pop_lsb(cap_l);
-            list.push(make_move(static_cast<Square>(static_cast<int>(to) - 7), to, MF_CAPTURE));
-        }
-        Bitboard cap_r = ((non_promo & ~bb::FILE_H_BB) << 9) & enemy;
-        while (cap_r) {
-            Square to = bb::pop_lsb(cap_r);
-            list.push(make_move(static_cast<Square>(static_cast<int>(to) - 9), to, MF_CAPTURE));
-        }
+            // Normal captures
+            Bitboard cap_l = ((non_promo & ~bb::FILE_A_BB) << 7) & enemy;
+            while (cap_l) {
+                Square to = bb::pop_lsb(cap_l);
+                list.push(make_move(static_cast<Square>(static_cast<int>(to) - 7), to, MF_CAPTURE));
+            }
+            Bitboard cap_r = ((non_promo & ~bb::FILE_H_BB) << 9) & enemy;
+            while (cap_r) {
+                Square to = bb::pop_lsb(cap_r);
+                list.push(make_move(static_cast<Square>(static_cast<int>(to) - 9), to, MF_CAPTURE));
+            }
 
-        // En passant
-        Square ep = pos.ep_square();
-        if (ep != SQ_NONE) {
-            Bitboard ep_attackers = bb::PAWN_ATTACKS[BLACK][ep] & non_promo;
-            while (ep_attackers) {
-                Square from = bb::pop_lsb(ep_attackers);
-                list.push(make_move(from, ep, MF_EP_CAPTURE));
+            // En passant
+            Square ep = pos.ep_square();
+            if (ep != SQ_NONE) {
+                Bitboard ep_attackers = bb::PAWN_ATTACKS[BLACK][ep] & non_promo;
+                while (ep_attackers) {
+                    Square from = bb::pop_lsb(ep_attackers);
+                    list.push(make_move(from, ep, MF_EP_CAPTURE));
+                }
             }
         }
 
-        if constexpr (!CapturesOnly) {
+        if constexpr (DoQuiets) {
             Bitboard single = (non_promo << 8) & empty;
             Bitboard dbl = ((single & bb::RANK_BB[2]) << 8) & empty;
             while (single) {
@@ -97,51 +108,53 @@ void generate_impl(const Position& pos, MoveList& list) {
         Bitboard promo_pawns = pawns & bb::RANK_2_BB;
         Bitboard non_promo = pawns & ~bb::RANK_2_BB;
 
-        // Promotion pushes
-        Bitboard p_push = (promo_pawns >> 8) & empty;
-        while (p_push) {
-            Square to = bb::pop_lsb(p_push);
-            Square from = static_cast<Square>(static_cast<int>(to) + 8);
-            push_promotions(list, from, to, false);
-        }
+        if constexpr (DoCaps) {
+            // Promotion pushes
+            Bitboard p_push = (promo_pawns >> 8) & empty;
+            while (p_push) {
+                Square to = bb::pop_lsb(p_push);
+                Square from = static_cast<Square>(static_cast<int>(to) + 8);
+                push_promotions(list, from, to, false);
+            }
 
-        // Promotion captures
-        Bitboard p_cap_l = ((promo_pawns & ~bb::FILE_H_BB) >> 7) & enemy;
-        while (p_cap_l) {
-            Square to = bb::pop_lsb(p_cap_l);
-            Square from = static_cast<Square>(static_cast<int>(to) + 7);
-            push_promotions(list, from, to, true);
-        }
-        Bitboard p_cap_r = ((promo_pawns & ~bb::FILE_A_BB) >> 9) & enemy;
-        while (p_cap_r) {
-            Square to = bb::pop_lsb(p_cap_r);
-            Square from = static_cast<Square>(static_cast<int>(to) + 9);
-            push_promotions(list, from, to, true);
-        }
+            // Promotion captures
+            Bitboard p_cap_l = ((promo_pawns & ~bb::FILE_H_BB) >> 7) & enemy;
+            while (p_cap_l) {
+                Square to = bb::pop_lsb(p_cap_l);
+                Square from = static_cast<Square>(static_cast<int>(to) + 7);
+                push_promotions(list, from, to, true);
+            }
+            Bitboard p_cap_r = ((promo_pawns & ~bb::FILE_A_BB) >> 9) & enemy;
+            while (p_cap_r) {
+                Square to = bb::pop_lsb(p_cap_r);
+                Square from = static_cast<Square>(static_cast<int>(to) + 9);
+                push_promotions(list, from, to, true);
+            }
 
-        // Normal captures
-        Bitboard cap_l = ((non_promo & ~bb::FILE_H_BB) >> 7) & enemy;
-        while (cap_l) {
-            Square to = bb::pop_lsb(cap_l);
-            list.push(make_move(static_cast<Square>(static_cast<int>(to) + 7), to, MF_CAPTURE));
-        }
-        Bitboard cap_r = ((non_promo & ~bb::FILE_A_BB) >> 9) & enemy;
-        while (cap_r) {
-            Square to = bb::pop_lsb(cap_r);
-            list.push(make_move(static_cast<Square>(static_cast<int>(to) + 9), to, MF_CAPTURE));
-        }
+            // Normal captures
+            Bitboard cap_l = ((non_promo & ~bb::FILE_H_BB) >> 7) & enemy;
+            while (cap_l) {
+                Square to = bb::pop_lsb(cap_l);
+                list.push(make_move(static_cast<Square>(static_cast<int>(to) + 7), to, MF_CAPTURE));
+            }
+            Bitboard cap_r = ((non_promo & ~bb::FILE_A_BB) >> 9) & enemy;
+            while (cap_r) {
+                Square to = bb::pop_lsb(cap_r);
+                list.push(make_move(static_cast<Square>(static_cast<int>(to) + 9), to, MF_CAPTURE));
+            }
 
-        // En passant
-        Square ep = pos.ep_square();
-        if (ep != SQ_NONE) {
-            Bitboard ep_attackers = bb::PAWN_ATTACKS[WHITE][ep] & non_promo;
-            while (ep_attackers) {
-                Square from = bb::pop_lsb(ep_attackers);
-                list.push(make_move(from, ep, MF_EP_CAPTURE));
+            // En passant
+            Square ep = pos.ep_square();
+            if (ep != SQ_NONE) {
+                Bitboard ep_attackers = bb::PAWN_ATTACKS[WHITE][ep] & non_promo;
+                while (ep_attackers) {
+                    Square from = bb::pop_lsb(ep_attackers);
+                    list.push(make_move(from, ep, MF_EP_CAPTURE));
+                }
             }
         }
 
-        if constexpr (!CapturesOnly) {
+        if constexpr (DoQuiets) {
             Bitboard single = (non_promo >> 8) & empty;
             Bitboard dbl = ((single & bb::RANK_BB[5]) >> 8) & empty;
             while (single) {
@@ -157,11 +170,13 @@ void generate_impl(const Position& pos, MoveList& list) {
 
     // Helper lambda for piece moves
     auto emit_piece_moves = [&](Square from, Bitboard attacks) {
-        Bitboard caps = attacks & enemy;
-        while (caps) {
-            list.push(make_move(from, bb::pop_lsb(caps), MF_CAPTURE));
+        if constexpr (DoCaps) {
+            Bitboard caps = attacks & enemy;
+            while (caps) {
+                list.push(make_move(from, bb::pop_lsb(caps), MF_CAPTURE));
+            }
         }
-        if constexpr (!CapturesOnly) {
+        if constexpr (DoQuiets) {
             Bitboard quiets = attacks & empty;
             while (quiets) {
                 list.push(make_move(from, bb::pop_lsb(quiets), MF_QUIET));
@@ -202,7 +217,7 @@ void generate_impl(const Position& pos, MoveList& list) {
     emit_piece_moves(ksq, bb::KING_ATTACKS[ksq]);
 
     // 7. Castling
-    if constexpr (!CapturesOnly) {
+    if constexpr (DoQuiets) {
         uint8_t cr = pos.castling_rights();
         if (us == WHITE) {
             if ((cr & WK_CASTLE) &&
@@ -241,19 +256,25 @@ void generate_impl(const Position& pos, MoveList& list) {
 } // namespace
 
 void generate_all(const Position& pos, MoveList& list) {
-    generate_impl<false>(pos, list);
+    generate_impl<GEN_ALL>(pos, list);
 }
 
 void generate_captures(const Position& pos, MoveList& list) {
-    generate_impl<true>(pos, list);
+    generate_impl<GEN_CAPTURES>(pos, list);
+}
+
+void generate_quiets(const Position& pos, MoveList& list) {
+    generate_impl<GEN_QUIETS>(pos, list);
 }
 
 void generate_legal(const Position& pos, MoveList& list) {
     MoveList pseudo;
     generate_all(pos, pseudo);
     list.clear();
+    bool chk = pos.in_check();
+    Bitboard pinned = chk ? 0ULL : pos.pinned_pieces(pos.side_to_move());
     for (int i = 0; i < pseudo.count; ++i) {
-        if (pos.is_legal(pseudo.moves[i])) {
+        if (pos.is_legal_fast(pseudo.moves[i], pinned, chk)) {
             list.push(pseudo.moves[i]);
         }
     }
@@ -264,11 +285,13 @@ uint64_t perft(Position& pos, int depth) {
 
     MoveList list;
     generate_all(pos, list);
+    bool chk = pos.in_check();
+    Bitboard pinned = chk ? 0ULL : pos.pinned_pieces(pos.side_to_move());
 
     if (depth == 1) {
         uint64_t legal = 0;
         for (int i = 0; i < list.count; ++i) {
-            if (pos.is_legal(list.moves[i])) ++legal;
+            if (pos.is_legal_fast(list.moves[i], pinned, chk)) ++legal;
         }
         return legal;
     }
@@ -276,7 +299,7 @@ uint64_t perft(Position& pos, int depth) {
     uint64_t nodes = 0;
     for (int i = 0; i < list.count; ++i) {
         Move m = list.moves[i];
-        if (!pos.is_legal(m)) continue;
+        if (!pos.is_legal_fast(m, pinned, chk)) continue;
         pos.make_move(m);
         nodes += perft(pos, depth - 1);
         pos.unmake_move();

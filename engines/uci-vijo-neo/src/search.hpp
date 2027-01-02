@@ -85,6 +85,8 @@ private:
         uint64_t nodes = 0;
         int seldepth = 0;
         int completed_depth = 0;
+        int nmp_min_ply = 0;
+        uint64_t root_nodes[SQ_NB][SQ_NB] = {};
         bool is_main = true;
 
         WorkerState();
@@ -103,9 +105,11 @@ private:
     void update_corr_hist(WorkerState& w, const Position& pos, int depth, int static_eval, int best_score);
 
     int qsearch(WorkerState& w, Position& pos, int alpha, int beta, int ply, StackEntry* ss);
-    int negamax(WorkerState& w, Position& pos, int depth, int alpha, int beta, int ply, bool pv_node, StackEntry* ss, bool cut_node);
+    int negamax(WorkerState& w, Position& pos, int depth, int alpha, int beta, int ply, bool pv_node, StackEntry* ss, bool cut_node, bool in_check);
 
     void score_moves(WorkerState& w, const Position& pos, const MoveList& list, int* scores, Move tt_move, int ply, const StackEntry* ss) const;
+    void score_captures(const WorkerState& w, const Position& pos, const MoveList& list, int* scores) const;
+    void score_quiets(const WorkerState& w, const Position& pos, const MoveList& list, int* scores, const StackEntry* ss) const;
     static void pick_next_move(MoveList& list, int* scores, int idx);
 
     static void update_history_entry(int16_t& entry, int bonus);

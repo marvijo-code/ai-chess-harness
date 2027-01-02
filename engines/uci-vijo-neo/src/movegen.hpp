@@ -18,6 +18,7 @@ namespace movegen {
 
 void generate_all(const Position& pos, MoveList& list);
 void generate_captures(const Position& pos, MoveList& list);
+void generate_quiets(const Position& pos, MoveList& list);
 void generate_legal(const Position& pos, MoveList& list);
 
 uint64_t perft(Position& pos, int depth);

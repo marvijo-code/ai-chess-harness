@@ -40,7 +40,7 @@ void free_buckets(TTBucket* ptr) {
 } // namespace
 
 TranspositionTable::TranspositionTable() {
-    resize(16);
+    resize(32);
 }
 
 TranspositionTable::~TranspositionTable() {
@@ -67,7 +67,7 @@ void TranspositionTable::clear() {
 }
 
 void TranspositionTable::new_search() {
-    generation_ = static_cast<uint8_t>((generation_ + 1) & 63u);
+    generation_ = static_cast<uint8_t>((generation_ + 1) & 31u);
 }
 
 size_t TranspositionTable::index(uint64_t key) const {
@@ -99,7 +99,7 @@ bool TranspositionTable::probe(uint64_t key, TTEntry& out) const {
     return false;
 }
 
-void TranspositionTable::store(uint64_t key, Move move, int score, int eval, int depth, Bound bound, int ply) {
+void TranspositionTable::store(uint64_t key, Move move, int score, int eval, int depth, Bound bound, int ply, bool is_pv) {
     if (!buckets_) return;
     TTBucket& bucket = buckets_[index(key)];
     TTEntry* target = &bucket.entries[0];
@@ -118,8 +118,8 @@ void TranspositionTable::store(uint64_t key, Move move, int score, int eval, int
             target = &e;
             break;
         }
-        int age = static_cast<int>((generation_ - e.gen()) & 63u);
-        int val = static_cast<int>(e.depth) - 8 * age;
+        int age = static_cast<int>((generation_ - e.gen()) & 31u);
+        int val = static_cast<int>(e.depth) + (e.pv() ? 2 : 0) - 8 * age;
         if (val < worst_value) {
             worst_value = val;
             target = &e;
@@ -127,7 +127,8 @@ void TranspositionTable::store(uint64_t key, Move move, int score, int eval, int
     }
 
     if (found_same) {
-        if (bound != BOUND_EXACT && target->gen() == generation_ && depth + 4 < static_cast<int>(target->depth)) {
+        if (bound != BOUND_EXACT && target->gen() == generation_ &&
+            depth + 4 + (is_pv ? 2 : 0) < static_cast<int>(target->depth)) {
             if (move != MOVE_NONE && target->move == MOVE_NONE) {
                 target->move = move;
             }
@@ -136,6 +137,12 @@ void TranspositionTable::store(uint64_t key, Move move, int score, int eval, int
         if (move == MOVE_NONE) {
             move = target->move;
         }
+        if (eval == SCORE_NONE && target->eval != SCORE_NONE) {
+            eval = target->eval;
+        }
+        if (target->pv()) {
+            is_pv = true;
+        }
     }
 
     target->key = key;
@@ -143,7 +150,7 @@ void TranspositionTable::store(uint64_t key, Move move, int score, int eval, int
     target->score = static_cast<int16_t>(score_to_tt(score, ply));
     target->eval = static_cast<int16_t>(eval);
     target->depth = static_cast<int8_t>(std::clamp(depth, -128, 127));
-    target->gen_bound = static_cast<uint8_t>((generation_ << 2) | static_cast<uint8_t>(bound));
+    target->gen_bound = static_cast<uint8_t>((generation_ << 3) | (is_pv ? 4u : 0u) | static_cast<uint8_t>(bound));
 }
 
 int TranspositionTable::hashfull() const {

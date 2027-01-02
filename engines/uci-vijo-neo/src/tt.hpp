@@ -19,10 +19,11 @@ struct TTEntry {
     int16_t score;
     int16_t eval;
     int8_t depth;
-    uint8_t gen_bound; // bits 0..1: Bound, bits 2..7: generation (0..63)
+    uint8_t gen_bound; // bits 0..1: Bound, bit 2: pv flag, bits 3..7: generation (0..31)
 
     Bound bound() const { return static_cast<Bound>(gen_bound & 3u); }
-    uint8_t gen() const { return static_cast<uint8_t>(gen_bound >> 2); }
+    bool pv() const { return (gen_bound & 4u) != 0; }
+    uint8_t gen() const { return static_cast<uint8_t>(gen_bound >> 3); }
 };
 
 static_assert(sizeof(TTEntry) == 16, "TTEntry must be exactly 16 bytes");
@@ -58,7 +59,7 @@ public:
     void new_search();
 
     bool probe(uint64_t key, TTEntry& out) const;
-    void store(uint64_t key, Move move, int score, int eval, int depth, Bound bound, int ply);
+    void store(uint64_t key, Move move, int score, int eval, int depth, Bound bound, int ply, bool is_pv = false);
     void prefetch(uint64_t key) const;
     int hashfull() const;
     size_t size_mb() const { return size_mb_; }
@@ -68,7 +69,7 @@ private:
 
     TTBucket* buckets_ = nullptr;
     size_t bucket_count_ = 0;
-    size_t size_mb_ = 16;
+    size_t size_mb_ = 32;
     uint8_t generation_ = 0;
 };
 

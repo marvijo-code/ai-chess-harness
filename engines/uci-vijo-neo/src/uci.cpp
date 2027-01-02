@@ -274,7 +274,7 @@ void UciEngine::loop() {
         if (cmd == "uci") {
             std::cout << "id name " << ENGINE_NAME << " " << ENGINE_VERSION << "\n"
                       << "id author " << ENGINE_AUTHOR << "\n"
-                      << "option name Hash type spin default 16 min 1 max 1024\n"
+                      << "option name Hash type spin default 32 min 1 max 1024\n"
                       << "option name Threads type spin default 1 min 1 max 64\n"
                       << "option name Move Overhead type spin default 20 min 0 max 5000\n"
                       << "option name EvalFile type string default <empty>\n"
