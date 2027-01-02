@@ -4705,7 +4705,12 @@ function climbProgress(model, spec, climbMatch, latest, beaten, active, nowMs, l
   const champ = canonicalModelName(climbMatch.champion || climbMatch.winner || "");
   out.result = climbMatch.finished === false ? "playing" : climbMatch.abandoned ? "stopped"
     : champ === model ? "won" : champ ? "lost" : "";
-  const fullMatch = (climbMatch && ladderCache && ladderCache[climbMatch.id]) || climbMatch;
+  const hasInlineData = !!(climbMatch && (
+    climbMatch.ladder
+    || (Array.isArray(climbMatch.standings) && climbMatch.standings.length)
+    || (climbMatch.games && typeof climbMatch.games === "object" && (Array.isArray(climbMatch.games) ? climbMatch.games.length : Object.keys(climbMatch.games).length))
+  ));
+  const fullMatch = hasInlineData ? climbMatch : ((climbMatch && ladderCache && ladderCache[climbMatch.id]) || climbMatch);
   const pts = extractClimbPoints(model, spec, fullMatch);
   out.score = pts.score;
   out.games = pts.games;
@@ -4973,13 +4978,16 @@ async function pollClimbLive() {
 async function pollLadderArchives() {
   if (!tourList || !Array.isArray(tourList.tournaments)) return;
   const cur = tourList.current || "";
-  const ids = ladderArchiveIdsToFetch(tourList, climbLive, ladderArchiveCache);
+  const liveState = climbLive || (data && data.id && !data.archived ? data : null);
+  const ids = ladderArchiveIdsToFetch(tourList, liveState, ladderArchiveCache);
   let changed = false;
   for (const id of ids) {
     if (Object.prototype.hasOwnProperty.call(ladderArchiveCache, id) || ladderArchiveInFlight.has(id)) continue;
-    if (id === cur && climbLive && climbLive.id === id && climbLive.ladder) {
-      ladderArchiveCache[id] = climbLive;
-      changed = true;
+    if (id === cur && liveState && liveState.id === id && liveState.ladder) {
+      if (liveState.finished !== false) {
+        ladderArchiveCache[id] = liveState;
+        changed = true;
+      }
       continue;
     }
     ladderArchiveInFlight.add(id);
@@ -4987,7 +4995,7 @@ async function pollLadderArchives() {
       const res = await fetch(`${API_BASE}/api/tournament?id=${encodeURIComponent(id)}`, { cache: "no-store" });
       if (res.ok) {
         const got = await res.json();
-        if (got && typeof got === "object" && got.id) {
+        if (got && typeof got === "object" && got.id && !(id === cur && got.finished === false)) {
           ladderArchiveCache[id] = got;
           changed = true;
         }
