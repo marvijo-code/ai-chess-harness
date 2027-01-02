@@ -1272,7 +1272,7 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             net_name=net_name,
             force_promote=args.force_promote,
         )
-        return {
+        result: dict[str, Any] = {
             "ok": bool(summary.get("ok")),
             "error": summary.get("error"),
             "bundle_bytes": bundle_info["bytes"],
@@ -1289,6 +1289,11 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             "cpp_verify": summary.get("cpp_verify"),
             "promotion": promo,
         }
+        if not bool(summary.get("ok")):
+            result["runner_returncode"] = proc.returncode
+            result["runner_stdout_tail"] = (proc.stdout or "")[-1200:]
+            result["runner_stderr_tail"] = (proc.stderr or "")[-1200:]
+        return result
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
