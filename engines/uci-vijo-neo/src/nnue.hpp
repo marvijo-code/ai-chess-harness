@@ -14,24 +14,31 @@ namespace vijo::nnue {
 // Supported .vnnue architectures:
 //   v1 ("VNNUE01\0"): Perspective HalfKP-768 (768 -> 512)x2 -> 1 SCReLU (789,538 / 789,542 B)
 //   v2 ("VNNUE02\0", ver=2): Perspective HalfKP-768 (768 -> 128|256|512)x2 -> B SCReLU (B in 1..8 buckets, 36-byte header)
-//   v3 ("VNNUE02\0", ver=3): Same payload + 40-byte header with flags (FLAG_RESIDUAL = 1u for classical + clamped residual)
-constexpr int INPUT_SIZE      = 768;
-constexpr int MAX_HIDDEN_SIZE = 512;
-constexpr int HIDDEN_SIZE     = 512; // v1 default hidden size
-constexpr int HIDDEN_SIZE_V2  = 256; // v2/v3 medium hidden size
-constexpr int HIDDEN_SIZE_V3  = 128; // v3/v4 ultra-fast L2-resident residual hidden size
-constexpr int MAX_OUT_BUCKETS = 8;
-constexpr int OUT_BUCKETS_V2  = 8;
-constexpr int QA              = 255;
-constexpr int QB              = 64;
-constexpr int EVAL_SCALE      = 400;
+//   v2-res ("VNNUE02\0", ver=3): Same payload + 40-byte header with flags (FLAG_RESIDUAL = 1u for classical + clamped residual)
+//   v3-kb ("VNNUE03\0", ver=3): Mirrored King-Bucketed (K*768 -> 128|256|512)x2 -> B SCReLU (K in 1..4, 48-byte header)
+constexpr int INPUT_SIZE       = 768;
+constexpr int MAX_KING_BUCKETS = 4;
+constexpr int KING_BUCKETS_V3  = 4;
+constexpr int MAX_FEATURES     = MAX_KING_BUCKETS * INPUT_SIZE; // 3072
+constexpr int MAX_HIDDEN_SIZE  = 512;
+constexpr int HIDDEN_SIZE      = 512; // v1 default hidden size
+constexpr int HIDDEN_SIZE_V2   = 256; // v2/v3 medium hidden size
+constexpr int HIDDEN_SIZE_V3   = 128; // ultra-fast L2-resident residual hidden size
+constexpr int MAX_OUT_BUCKETS  = 8;
+constexpr int OUT_BUCKETS_V2   = 8;
+constexpr int QA               = 255;
+constexpr int QB               = 64;
+constexpr int EVAL_SCALE       = 400;
 
 constexpr uint32_t FORMAT_VERSION    = 1;
 constexpr uint32_t FORMAT_VERSION_V2 = 2;
 constexpr uint32_t FORMAT_VERSION_V3 = 3;
 constexpr uint32_t FLAG_RESIDUAL     = 1u;
+constexpr uint32_t FLAG_WDL_TRAINED  = 2u;
+constexpr uint32_t FLAG_KNOWN_MASK   = FLAG_RESIDUAL | FLAG_WDL_TRAINED;
 constexpr char FORMAT_MAGIC[8]    = {'V', 'N', 'N', 'U', 'E', '0', '1', '\0'};
 constexpr char FORMAT_MAGIC_V2[8] = {'V', 'N', 'N', 'U', 'E', '0', '2', '\0'};
+constexpr char FORMAT_MAGIC_V3[8] = {'V', 'N', 'N', 'U', 'E', '0', '3', '\0'};
 
 // Residual NNUE runtime guardrails (centipawns)
 constexpr int RESIDUAL_SCALE_NUM      = 5;
@@ -40,9 +47,25 @@ constexpr int RESIDUAL_CLAMP_CP       = 140;
 constexpr int RESIDUAL_LAZY_SKIP_CP   = 500;
 constexpr int RESIDUAL_LAZY_MARGIN_CP = 160;
 
+// King-bucketed WDL Residual NNUE v3 guardrails (proven zero-bloat bounds matching v0.17.0)
+constexpr int RESIDUAL_V3_SCALE_NUM      = 5;
+constexpr int RESIDUAL_V3_SCALE_DEN      = 8;
+constexpr int RESIDUAL_V3_CLAMP_CP       = 140;
+constexpr int RESIDUAL_V3_LAZY_SKIP_CP   = 500;
+constexpr int RESIDUAL_V3_LAZY_MARGIN_CP = 160;
+
 inline int scale_clamp_residual(int raw_res, int halfmove_clock) {
     int res = (raw_res * RESIDUAL_SCALE_NUM) / RESIDUAL_SCALE_DEN;
     res = std::clamp(res, -RESIDUAL_CLAMP_CP, RESIDUAL_CLAMP_CP);
+    if (halfmove_clock > 20) {
+        res = (res * (200 - std::min(halfmove_clock, 100))) / 180;
+    }
+    return res;
+}
+
+inline int scale_clamp_residual_kb(int raw_res, int halfmove_clock) {
+    int res = (raw_res * RESIDUAL_V3_SCALE_NUM) / RESIDUAL_V3_SCALE_DEN;
+    res = std::clamp(res, -RESIDUAL_V3_CLAMP_CP, RESIDUAL_V3_CLAMP_CP);
     if (halfmove_clock > 20) {
         res = (res * (200 - std::min(halfmove_clock, 100))) / 180;
     }
@@ -55,11 +78,11 @@ constexpr size_t PAYLOAD_BYTES =
     static_cast<size_t>(2) * HIDDEN_SIZE * sizeof(int16_t) +          //   2,048
     sizeof(int16_t);                                                  //       2
 
-// v1 accepts both 32-byte header (789,538 B) and 36-byte header (789,542 B).
-// v2 uses 36-byte header (401,972 B); v3 uses 40-byte header with flags (401,976 B).
+// v1 accepts 32B/36B header; v2 uses 36B/40B header; v3 king-bucketed uses 48B header.
 constexpr size_t HEADER_BYTES_32  = 32;
 constexpr size_t HEADER_BYTES_36  = 36;
 constexpr size_t HEADER_BYTES_40  = 40;
+constexpr size_t HEADER_BYTES_48  = 48;
 constexpr size_t FILE_BYTES_V1_32 = HEADER_BYTES_32 + PAYLOAD_BYTES; // 789,538
 constexpr size_t FILE_BYTES_V1_36 = HEADER_BYTES_36 + PAYLOAD_BYTES; // 789,542
 
@@ -70,10 +93,18 @@ constexpr size_t payload_bytes_v2(int hidden_size, int out_buckets) {
             static_cast<size_t>(out_buckets)) * sizeof(int16_t);
 }
 
+constexpr size_t payload_bytes_v3(int king_buckets, int hidden_size, int out_buckets) {
+    return (static_cast<size_t>(king_buckets) * static_cast<size_t>(INPUT_SIZE) * static_cast<size_t>(hidden_size) +
+            static_cast<size_t>(hidden_size) +
+            static_cast<size_t>(out_buckets) * 2ULL * static_cast<size_t>(hidden_size) +
+            static_cast<size_t>(out_buckets)) * sizeof(int16_t);
+}
+
 constexpr size_t FILE_BYTES_V2_128_8 = HEADER_BYTES_36 + payload_bytes_v2(HIDDEN_SIZE_V3, OUT_BUCKETS_V2); // 201,012
 constexpr size_t FILE_BYTES_V3_128_8 = HEADER_BYTES_40 + payload_bytes_v2(HIDDEN_SIZE_V3, OUT_BUCKETS_V2); // 201,016
 constexpr size_t FILE_BYTES_V2_256_8 = HEADER_BYTES_36 + payload_bytes_v2(HIDDEN_SIZE_V2, OUT_BUCKETS_V2); // 401,972
 constexpr size_t FILE_BYTES_V3_256_8 = HEADER_BYTES_40 + payload_bytes_v2(HIDDEN_SIZE_V2, OUT_BUCKETS_V2); // 401,976
+constexpr size_t FILE_BYTES_V3_KB4_256_8 = HEADER_BYTES_48 + payload_bytes_v3(KING_BUCKETS_V3, HIDDEN_SIZE_V2, OUT_BUCKETS_V2); // 1,581,632
 
 // Piece-count output bucket index in [0..num_buckets-1]
 inline int output_bucket(int piece_count, int num_buckets) {
@@ -83,11 +114,37 @@ inline int output_bucket(int piece_count, int num_buckets) {
     return std::clamp(b, 0, num_buckets - 1);
 }
 
-// Perspective feature index in [0..767]:
-//   rel_color = (piece_color == persp) ? 0 : 1
-//   pt_idx    = piece_type - 1  (PAWN=0..KING=5)
-//   rel_sq    = (persp == WHITE) ? sq : (sq ^ 56)
-//   idx       = rel_color * 384 + pt_idx * 64 + rel_sq
+// Horizontal mirroring mask (0 or 7) for perspective persp given its king square ksq.
+inline int king_mirror_mask(Color persp, Square ksq, bool mirrored) {
+    if (!mirrored) return 0;
+    int rel_ksq = (persp == WHITE) ? static_cast<int>(ksq) : (static_cast<int>(ksq) ^ 56);
+    return ((rel_ksq & 7) >= 4) ? 7 : 0;
+}
+
+// Mirrored 4-king-bucket index in [0..num_king_buckets-1]:
+//   0: rank <= 1 && file <= 1 (castled corner a1,b1,a2,b2 / mirrored g1,h1,g2,h2)
+//   1: rank <= 1 && file >= 2 (back-rank center c1,d1,c2,d2 / mirrored e1,f1,e2,f2)
+//   2: rank 2..3 (active rank 3-4 king)
+//   3: rank 4..7 (deep endgame rank 5-8 king)
+inline int king_bucket(Color persp, Square ksq, int num_king_buckets, bool mirrored) {
+    if (num_king_buckets <= 1) return 0;
+    int rel_ksq = (persp == WHITE) ? static_cast<int>(ksq) : (static_cast<int>(ksq) ^ 56);
+    int m_mask = mirrored ? (((rel_ksq & 7) >= 4) ? 7 : 0) : 0;
+    int m_ksq = rel_ksq ^ m_mask;
+    int f = m_ksq & 7;
+    int r = m_ksq >> 3;
+    int b;
+    if (r <= 1) {
+        b = (f <= 1) ? 0 : 1;
+    } else if (r <= 3) {
+        b = 2;
+    } else {
+        b = 3;
+    }
+    return std::min(b, num_king_buckets - 1);
+}
+
+// Perspective feature index in [0..767] (non-king-bucketed v1/v2):
 inline int feature_index(Color persp, Piece p, Square sq) {
     int rel_color = (piece_color(p) == persp) ? 0 : 1;
     int pt_idx = static_cast<int>(piece_type(p)) - 1;
@@ -95,11 +152,21 @@ inline int feature_index(Color persp, Piece p, Square sq) {
     return rel_color * 384 + pt_idx * 64 + rel_sq;
 }
 
+// King-bucketed + horizontally mirrored perspective feature index in [0..king_buckets*768 - 1]:
+inline int feature_index_kb(Color persp, int kb, int mirror_mask, Piece p, Square sq) {
+    int rel_color = (piece_color(p) == persp) ? 0 : 1;
+    int pt_idx = static_cast<int>(piece_type(p)) - 1;
+    int rel_sq = (persp == WHITE) ? static_cast<int>(sq) : (static_cast<int>(sq) ^ 56);
+    return kb * INPUT_SIZE + rel_color * 384 + pt_idx * 64 + (rel_sq ^ mirror_mask);
+}
+
 struct alignas(32) NnueWeights {
-    alignas(32) int16_t ft_weights[INPUT_SIZE * MAX_HIDDEN_SIZE];
+    alignas(32) int16_t ft_weights[MAX_FEATURES * MAX_HIDDEN_SIZE];
     alignas(32) int16_t ft_biases[MAX_HIDDEN_SIZE];
     alignas(32) int16_t out_weights[MAX_OUT_BUCKETS][2][MAX_HIDDEN_SIZE];
     int16_t out_biases[MAX_OUT_BUCKETS] = {};
+    int32_t king_buckets = 1;
+    bool mirrored = false;
     int32_t hidden_size = HIDDEN_SIZE;
     int32_t out_buckets = 1;
     int32_t eval_scale = EVAL_SCALE;
@@ -111,10 +178,32 @@ struct alignas(32) NnueWeights {
         return (flags & FLAG_RESIDUAL) != 0u;
     }
 
+    bool is_wdl_trained() const {
+        return (flags & FLAG_WDL_TRAINED) != 0u;
+    }
+
+    bool is_king_bucketed() const {
+        return king_buckets > 1 || mirrored;
+    }
+
     const int16_t* ft_row(int feat) const {
         return ft_weights + static_cast<size_t>(feat) * static_cast<size_t>(hidden_size);
     }
 };
+
+inline int residual_lazy_skip_cp(const NnueWeights& w) {
+    return w.is_king_bucketed() ? RESIDUAL_V3_LAZY_SKIP_CP : RESIDUAL_LAZY_SKIP_CP;
+}
+
+inline int residual_lazy_margin_cp(const NnueWeights& w) {
+    return w.is_king_bucketed() ? RESIDUAL_V3_LAZY_MARGIN_CP : RESIDUAL_LAZY_MARGIN_CP;
+}
+
+inline int scale_clamp_residual(int raw_res, int halfmove_clock, const NnueWeights& w) {
+    return w.is_king_bucketed()
+        ? scale_clamp_residual_kb(raw_res, halfmove_clock)
+        : scale_clamp_residual(raw_res, halfmove_clock);
+}
 
 struct alignas(32) NnueAccumulator {
     alignas(32) int16_t values[COLOR_NB][MAX_HIDDEN_SIZE];
@@ -250,6 +339,68 @@ inline NnueDelta decode_move_rec(const NnueMoveRec& rec) {
     return d;
 }
 
+struct PerspDelta {
+    uint8_t num_add = 0;
+    uint8_t num_sub = 0;
+    uint16_t add_feat[2] = {};
+    uint16_t sub_feat[2] = {};
+};
+
+// Decode a compact 4-byte move record into a single-perspective king-bucketed feature delta.
+inline PerspDelta decode_move_rec_persp(const NnueMoveRec& rec, Color persp, int kb, int mirror_mask) {
+    PerspDelta d{};
+    Move m = rec.move;
+    if (m == MOVE_NONE) return d;
+
+    Piece moved = static_cast<Piece>(rec.moved);
+    Color us = piece_color(moved);
+    Color them = ~us;
+    Square from = move_from(m);
+    Square to = move_to(m);
+    MoveFlag flag = move_flag(m);
+
+    auto push_add = [&](Piece p, Square sq) {
+        d.add_feat[d.num_add++] = static_cast<uint16_t>(feature_index_kb(persp, kb, mirror_mask, p, sq));
+    };
+    auto push_sub = [&](Piece p, Square sq) {
+        d.sub_feat[d.num_sub++] = static_cast<uint16_t>(feature_index_kb(persp, kb, mirror_mask, p, sq));
+    };
+
+    if (flag == MF_EP_CAPTURE) {
+        Square cap_sq = static_cast<Square>(us == WHITE ? (to - 8) : (to + 8));
+        push_sub(moved, from);
+        push_sub(make_piece(them, PAWN), cap_sq);
+        push_add(moved, to);
+    } else if (flag == MF_KING_CASTLE) {
+        Square rfrom = (us == WHITE) ? SQ_H1 : SQ_H8;
+        Square rto = (us == WHITE) ? SQ_F1 : SQ_F8;
+        Piece rook = make_piece(us, ROOK);
+        push_sub(moved, from);
+        push_sub(rook, rfrom);
+        push_add(moved, to);
+        push_add(rook, rto);
+    } else if (flag == MF_QUEEN_CASTLE) {
+        Square rfrom = (us == WHITE) ? SQ_A1 : SQ_A8;
+        Square rto = (us == WHITE) ? SQ_D1 : SQ_D8;
+        Piece rook = make_piece(us, ROOK);
+        push_sub(moved, from);
+        push_sub(rook, rfrom);
+        push_add(moved, to);
+        push_add(rook, rto);
+    } else {
+        push_sub(moved, from);
+        if (is_capture(m)) {
+            push_sub(static_cast<Piece>(rec.captured), to);
+        }
+        if (is_promotion(m)) {
+            push_add(make_piece(us, promo_piece_type(m)), to);
+        } else {
+            push_add(moved, to);
+        }
+    }
+    return d;
+}
+
 class alignas(32) NnueAccStack {
 public:
     static constexpr int STACK_SIZE = MAX_PLY + 8;
@@ -262,16 +413,25 @@ public:
             recs_[next_ply].move = m;
             recs_[next_ply].moved = static_cast<uint8_t>(moved);
             recs_[next_ply].captured = static_cast<uint8_t>(captured);
+            ksq_[next_ply][WHITE] = ksq_[next_ply - 1][WHITE];
+            ksq_[next_ply][BLACK] = ksq_[next_ply - 1][BLACK];
+            if (piece_type(moved) == KING) {
+                ksq_[next_ply][piece_color(moved)] = static_cast<uint8_t>(move_to(m));
+            }
             has_delta_[next_ply] = 0;
-            computed_[next_ply] = 0;
+            computed_[next_ply][WHITE] = 0;
+            computed_[next_ply][BLACK] = 0;
         }
     }
 
     inline void push_delta(int next_ply, const NnueDelta& delta) {
         if (next_ply > 0 && next_ply < STACK_SIZE) {
             deltas_[next_ply] = delta;
+            ksq_[next_ply][WHITE] = ksq_[next_ply - 1][WHITE];
+            ksq_[next_ply][BLACK] = ksq_[next_ply - 1][BLACK];
             has_delta_[next_ply] = 1;
-            computed_[next_ply] = 0;
+            computed_[next_ply][WHITE] = 0;
+            computed_[next_ply][BLACK] = 0;
         }
     }
 
@@ -280,36 +440,41 @@ public:
             recs_[next_ply].move = MOVE_NONE;
             recs_[next_ply].moved = 0;
             recs_[next_ply].captured = 0;
+            ksq_[next_ply][WHITE] = ksq_[next_ply - 1][WHITE];
+            ksq_[next_ply][BLACK] = ksq_[next_ply - 1][BLACK];
             has_delta_[next_ply] = 0;
-            computed_[next_ply] = 0;
+            computed_[next_ply][WHITE] = 0;
+            computed_[next_ply][BLACK] = 0;
         }
     }
 
-    // Materialize ply accumulator (packed 2*H stride + zero-copy null-move aliasing) and evaluate directly.
-    int evaluate_ply(const NnueWeights& weights, int ply, Color stm, int piece_count);
+    // Materialize ply accumulator (packed 2*H stride + per-perspective king-bucket refresh + zero-copy null moves) and evaluate directly.
+    int evaluate_ply(const NnueWeights& weights, const Position& pos, int ply);
 
     // Materialize ply accumulator and copy into a caller-visible NnueAccumulator (for parity/debug checks).
-    void materialize_to(const NnueWeights& weights, int ply, NnueAccumulator& out);
+    void materialize_to(const NnueWeights& weights, const Position& pos, int ply, NnueAccumulator& out);
 
-    // Legacy view returning pointer pair (white, black) of length weights.hidden_size.
-    void ensure_computed_ptrs(const NnueWeights& weights, int ply, const int16_t*& out_w, const int16_t*& out_b);
+    // Return pointer pair (white, black) of length weights.hidden_size.
+    void ensure_computed_ptrs(const NnueWeights& weights, const Position& pos, int ply,
+                              const int16_t*& out_w, const int16_t*& out_b);
 
 private:
     inline int16_t* slot_ptr(int slot, Color c) {
         return acc_data_ + (static_cast<size_t>(slot) * COLOR_NB + static_cast<size_t>(c)) * static_cast<size_t>(stride_);
     }
 
-    // Hot compact metadata arrays (L1-resident: ~2.1 KB total)
+    // Hot compact metadata arrays (L1-resident: ~2.6 KB total)
     NnueMoveRec recs_[STACK_SIZE] = {};
-    uint8_t computed_[STACK_SIZE] = {};
+    uint8_t ksq_[STACK_SIZE][COLOR_NB] = {};
+    uint8_t computed_[STACK_SIZE][COLOR_NB] = {};
     uint8_t has_delta_[STACK_SIZE] = {};
-    uint8_t slot_[STACK_SIZE] = {};
-    int32_t stride_ = HIDDEN_SIZE_V3;
+    uint8_t slot_[STACK_SIZE][COLOR_NB] = {};
+    int32_t stride_ = HIDDEN_SIZE_V2;
 
     // Cold explicit delta fallback (only used by legacy push_delta)
     NnueDelta deltas_[STACK_SIZE] = {};
 
-    // Packed accumulator slab: ply p uses [2*p*H .. 2*(p+1)*H) (512 B/ply for H=128!)
+    // Packed accumulator slab: ply p uses [2*p*H .. 2*(p+1)*H)
     alignas(32) int16_t acc_data_[STACK_SIZE * COLOR_NB * MAX_HIDDEN_SIZE];
 };
 

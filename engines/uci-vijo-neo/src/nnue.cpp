@@ -431,32 +431,105 @@ void apply_delta_flat_t(const NnueWeights& weights,
     }
 }
 
-void refresh_flat(const NnueWeights& weights, const Position& pos, int16_t* dst_w, int16_t* dst_b) {
+template <int H>
+void apply_persp_delta_flat_t(const NnueWeights& weights,
+                              const int16_t* src, int16_t* dst,
+                              const PerspDelta& delta) {
+    if (delta.num_add == 1 && delta.num_sub == 1) {
+        acc_add_sub_t<H>(src, dst,
+                         weights.ft_row(delta.add_feat[0]),
+                         weights.ft_row(delta.sub_feat[0]));
+    } else if (delta.num_add == 1 && delta.num_sub == 2) {
+        acc_add_sub_sub_t<H>(src, dst,
+                             weights.ft_row(delta.add_feat[0]),
+                             weights.ft_row(delta.sub_feat[0]),
+                             weights.ft_row(delta.sub_feat[1]));
+    } else if (delta.num_add == 2 && delta.num_sub == 2) {
+        acc_add_add_sub_sub_t<H>(src, dst,
+                                 weights.ft_row(delta.add_feat[0]),
+                                 weights.ft_row(delta.add_feat[1]),
+                                 weights.ft_row(delta.sub_feat[0]),
+                                 weights.ft_row(delta.sub_feat[1]));
+    } else {
+        std::memcpy(dst, src, static_cast<size_t>(H) * sizeof(int16_t));
+    }
+}
+
+inline void apply_persp_delta_flat(const NnueWeights& weights,
+                                   const int16_t* src, int16_t* dst,
+                                   const PerspDelta& delta) {
+    if (weights.hidden_size == 128) {
+        apply_persp_delta_flat_t<128>(weights, src, dst, delta);
+    } else if (weights.hidden_size == 256) {
+        apply_persp_delta_flat_t<256>(weights, src, dst, delta);
+    } else {
+        apply_persp_delta_flat_t<512>(weights, src, dst, delta);
+    }
+}
+
+void refresh_persp_flat(const NnueWeights& weights, const Position& pos, Color persp, int16_t* dst) {
     const int H = weights.hidden_size;
-    std::memcpy(dst_w, weights.ft_biases, static_cast<size_t>(H) * sizeof(int16_t));
-    std::memcpy(dst_b, weights.ft_biases, static_cast<size_t>(H) * sizeof(int16_t));
+    std::memcpy(dst, weights.ft_biases, static_cast<size_t>(H) * sizeof(int16_t));
+
+    const Square ksq = pos.king_sq(persp);
+    const int kb = king_bucket(persp, ksq, weights.king_buckets, weights.mirrored);
+    const int mir = king_mirror_mask(persp, ksq, weights.mirrored);
 
     Bitboard occ = pos.pieces();
     if (H == 128) {
         while (occ) {
             Square sq = bb::pop_lsb(occ);
             Piece p = pos.piece_on(sq);
-            acc_add_inplace_t<128>(dst_w, weights.ft_row(feature_index(WHITE, p, sq)));
-            acc_add_inplace_t<128>(dst_b, weights.ft_row(feature_index(BLACK, p, sq)));
+            acc_add_inplace_t<128>(dst, weights.ft_row(feature_index_kb(persp, kb, mir, p, sq)));
         }
     } else if (H == 256) {
         while (occ) {
             Square sq = bb::pop_lsb(occ);
             Piece p = pos.piece_on(sq);
-            acc_add_inplace_t<256>(dst_w, weights.ft_row(feature_index(WHITE, p, sq)));
-            acc_add_inplace_t<256>(dst_b, weights.ft_row(feature_index(BLACK, p, sq)));
+            acc_add_inplace_t<256>(dst, weights.ft_row(feature_index_kb(persp, kb, mir, p, sq)));
         }
     } else {
         while (occ) {
             Square sq = bb::pop_lsb(occ);
             Piece p = pos.piece_on(sq);
-            acc_add_inplace_t<512>(dst_w, weights.ft_row(feature_index(WHITE, p, sq)));
-            acc_add_inplace_t<512>(dst_b, weights.ft_row(feature_index(BLACK, p, sq)));
+            acc_add_inplace_t<512>(dst, weights.ft_row(feature_index_kb(persp, kb, mir, p, sq)));
+        }
+    }
+}
+
+void refresh_flat(const NnueWeights& weights, const Position& pos, int16_t* dst_w, int16_t* dst_b) {
+    const int H = weights.hidden_size;
+    std::memcpy(dst_w, weights.ft_biases, static_cast<size_t>(H) * sizeof(int16_t));
+    std::memcpy(dst_b, weights.ft_biases, static_cast<size_t>(H) * sizeof(int16_t));
+
+    const Square wk = pos.king_sq(WHITE);
+    const Square bk = pos.king_sq(BLACK);
+    const int kb_w = king_bucket(WHITE, wk, weights.king_buckets, weights.mirrored);
+    const int mir_w = king_mirror_mask(WHITE, wk, weights.mirrored);
+    const int kb_b = king_bucket(BLACK, bk, weights.king_buckets, weights.mirrored);
+    const int mir_b = king_mirror_mask(BLACK, bk, weights.mirrored);
+
+    Bitboard occ = pos.pieces();
+    if (H == 128) {
+        while (occ) {
+            Square sq = bb::pop_lsb(occ);
+            Piece p = pos.piece_on(sq);
+            acc_add_inplace_t<128>(dst_w, weights.ft_row(feature_index_kb(WHITE, kb_w, mir_w, p, sq)));
+            acc_add_inplace_t<128>(dst_b, weights.ft_row(feature_index_kb(BLACK, kb_b, mir_b, p, sq)));
+        }
+    } else if (H == 256) {
+        while (occ) {
+            Square sq = bb::pop_lsb(occ);
+            Piece p = pos.piece_on(sq);
+            acc_add_inplace_t<256>(dst_w, weights.ft_row(feature_index_kb(WHITE, kb_w, mir_w, p, sq)));
+            acc_add_inplace_t<256>(dst_b, weights.ft_row(feature_index_kb(BLACK, kb_b, mir_b, p, sq)));
+        }
+    } else {
+        while (occ) {
+            Square sq = bb::pop_lsb(occ);
+            Piece p = pos.piece_on(sq);
+            acc_add_inplace_t<512>(dst_w, weights.ft_row(feature_index_kb(WHITE, kb_w, mir_w, p, sq)));
+            acc_add_inplace_t<512>(dst_b, weights.ft_row(feature_index_kb(BLACK, kb_b, mir_b, p, sq)));
         }
     }
 }
@@ -506,7 +579,7 @@ std::string find_default_eval_file(const std::string& argv0) {
     std::vector<fs::path> candidates;
 
     std::string exe_dir = executable_dir(argv0);
-    static const char* NAMES[4] = {"vijo-neo-v4-res.vnnue", "vijo-neo-v3-res.vnnue", "vijo-neo-v2.vnnue", "vijo-neo-v1.vnnue"};
+    static const char* NAMES[5] = {"vijo-neo-v5-kb-res.vnnue", "vijo-neo-v4-res.vnnue", "vijo-neo-v3-res.vnnue", "vijo-neo-v2.vnnue", "vijo-neo-v1.vnnue"};
     for (const char* name : NAMES) {
         if (!exe_dir.empty()) {
             fs::path ed(exe_dir);
@@ -551,6 +624,81 @@ std::shared_ptr<const NnueWeights> load_weights(const std::string& path, std::st
     in.seekg(0, std::ios::beg);
     if (!in.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(file_size))) {
         return fail("failed to read .vnnue payload");
+    }
+
+    if (std::memcmp(raw.data(), FORMAT_MAGIC_V3, 8) == 0) {
+        if (file_size < HEADER_BYTES_48) return fail("truncated .vnnue v3-kb header");
+        uint32_t version      = read_u32_le(raw.data() + 8);
+        uint32_t input_size   = read_u32_le(raw.data() + 12);
+        uint32_t king_buckets = read_u32_le(raw.data() + 16);
+        uint32_t mirrored     = read_u32_le(raw.data() + 20);
+        uint32_t hidden_size  = read_u32_le(raw.data() + 24);
+        uint32_t out_buckets  = read_u32_le(raw.data() + 28);
+        uint32_t qa           = read_u32_le(raw.data() + 32);
+        uint32_t qb           = read_u32_le(raw.data() + 36);
+        uint32_t eval_scale   = read_u32_le(raw.data() + 40);
+        uint32_t flags        = read_u32_le(raw.data() + 44);
+
+        if (version != FORMAT_VERSION_V3) return fail("unsupported .vnnue v3-kb version: " + std::to_string(version));
+        if (input_size != static_cast<uint32_t>(INPUT_SIZE)) return fail("invalid input_size");
+        if (king_buckets < 1u || king_buckets > static_cast<uint32_t>(MAX_KING_BUCKETS)) {
+            return fail("invalid king_buckets: " + std::to_string(king_buckets));
+        }
+        if (mirrored > 1u) return fail("invalid mirrored flag");
+        if (hidden_size != 128u && hidden_size != 256u && hidden_size != 512u) {
+            return fail("invalid v3-kb hidden_size (expected 128, 256, or 512)");
+        }
+        if (out_buckets < 1u || out_buckets > static_cast<uint32_t>(MAX_OUT_BUCKETS)) return fail("invalid out_buckets");
+        if (qa != static_cast<uint32_t>(QA)) return fail("invalid QA");
+        if (qb != static_cast<uint32_t>(QB)) return fail("invalid QB");
+        if (eval_scale == 0 || eval_scale > 4096) return fail("invalid eval_scale");
+        if ((flags & ~FLAG_KNOWN_MASK) != 0u) return fail("unsupported .vnnue v3-kb flags: " + std::to_string(flags));
+
+        const size_t expected_sz = HEADER_BYTES_48 + payload_bytes_v3(
+            static_cast<int>(king_buckets), static_cast<int>(hidden_size), static_cast<int>(out_buckets));
+        if (file_size != expected_sz) {
+            return fail("unexpected .vnnue v3-kb file size: " + std::to_string(file_size) +
+                        " (expected " + std::to_string(expected_sz) + ")");
+        }
+
+        auto weights = std::make_shared<NnueWeights>();
+        std::memset(weights->ft_weights, 0, sizeof(weights->ft_weights));
+        std::memset(weights->ft_biases, 0, sizeof(weights->ft_biases));
+        std::memset(weights->out_weights, 0, sizeof(weights->out_weights));
+        std::memset(weights->out_biases, 0, sizeof(weights->out_biases));
+        weights->king_buckets = static_cast<int32_t>(king_buckets);
+        weights->mirrored = (mirrored != 0u);
+        weights->hidden_size = static_cast<int32_t>(hidden_size);
+        weights->out_buckets = static_cast<int32_t>(out_buckets);
+        weights->eval_scale = static_cast<int32_t>(eval_scale);
+        weights->format_version = version;
+        weights->flags = flags;
+        weights->path = path;
+
+        const uint8_t* ptr = raw.data() + HEADER_BYTES_48;
+        const size_t ft_w_count = static_cast<size_t>(king_buckets) * static_cast<size_t>(INPUT_SIZE) * static_cast<size_t>(hidden_size);
+        for (size_t i = 0; i < ft_w_count; ++i) {
+            weights->ft_weights[i] = read_i16_le(ptr);
+            ptr += 2;
+        }
+        for (int i = 0; i < weights->hidden_size; ++i) {
+            weights->ft_biases[i] = read_i16_le(ptr);
+            ptr += 2;
+        }
+        for (int b = 0; b < weights->out_buckets; ++b) {
+            for (int p = 0; p < 2; ++p) {
+                for (int i = 0; i < weights->hidden_size; ++i) {
+                    int16_t w = read_i16_le(ptr);
+                    ptr += 2;
+                    weights->out_weights[b][p][i] = std::clamp<int16_t>(w, -127, 127);
+                }
+            }
+        }
+        for (int b = 0; b < weights->out_buckets; ++b) {
+            weights->out_biases[b] = read_i16_le(ptr);
+            ptr += 2;
+        }
+        return weights;
     }
 
     if (std::memcmp(raw.data(), FORMAT_MAGIC_V2, 8) == 0) {
@@ -713,62 +861,136 @@ void apply_move(const NnueWeights& weights, const Position& pos_before, Move m,
 
 void NnueAccStack::reset(const NnueWeights& weights, const Position& root_pos) {
     stride_ = weights.hidden_size;
-    slot_[0] = 0;
+    ksq_[0][WHITE] = static_cast<uint8_t>(root_pos.king_sq(WHITE));
+    ksq_[0][BLACK] = static_cast<uint8_t>(root_pos.king_sq(BLACK));
+    slot_[0][WHITE] = 0;
+    slot_[0][BLACK] = 0;
     recs_[0] = {};
     has_delta_[0] = 0;
-    computed_[0] = 1;
+    computed_[0][WHITE] = 1;
+    computed_[0][BLACK] = 1;
     refresh_flat(weights, root_pos, slot_ptr(0, WHITE), slot_ptr(0, BLACK));
-    std::memset(computed_ + 1, 0, static_cast<size_t>(STACK_SIZE - 1));
+    std::memset(computed_ + 1, 0, static_cast<size_t>(STACK_SIZE - 1) * sizeof(computed_[0]));
 }
 
-void NnueAccStack::ensure_computed_ptrs(const NnueWeights& weights, int ply,
+void NnueAccStack::ensure_computed_ptrs(const NnueWeights& weights, const Position& pos, int ply,
                                         const int16_t*& out_w, const int16_t*& out_b) {
-    if (!computed_[ply]) {
-        int base = ply - 1;
-        while (base > 0 && !computed_[base]) {
+    const bool kb_mode = weights.is_king_bucketed();
+
+    for (int ci = 0; ci < COLOR_NB; ++ci) {
+        const Color c = static_cast<Color>(ci);
+        if (computed_[ply][ci]) continue;
+
+        const Square target_ksq = static_cast<Square>(ksq_[ply][ci]);
+        const int target_kb = kb_mode ? king_bucket(c, target_ksq, weights.king_buckets, weights.mirrored) : 0;
+        const int target_mir = kb_mode ? king_mirror_mask(c, target_ksq, weights.mirrored) : 0;
+
+        bool need_refresh = false;
+        int base = ply;
+        while (base > 0 && !computed_[base][ci]) {
+            if (kb_mode) {
+                if (has_delta_[base]) {
+                    need_refresh = true;
+                    break;
+                }
+                Square prev_ksq = static_cast<Square>(ksq_[base - 1][ci]);
+                if (prev_ksq != target_ksq) {
+                    if (king_bucket(c, prev_ksq, weights.king_buckets, weights.mirrored) != target_kb ||
+                        king_mirror_mask(c, prev_ksq, weights.mirrored) != target_mir) {
+                        need_refresh = true;
+                        break;
+                    }
+                }
+            }
             --base;
         }
-        for (int p = base + 1; p <= ply; ++p) {
-            int prev_slot = slot_[p - 1];
-            if (has_delta_[p]) {
-                const NnueDelta& d = deltas_[p];
-                if (d.num_add == 0 && d.num_sub == 0) {
-                    slot_[p] = static_cast<uint8_t>(prev_slot);
+
+        if (need_refresh) {
+            slot_[ply][ci] = static_cast<uint8_t>(ply);
+            refresh_persp_flat(weights, pos, c, slot_ptr(ply, c));
+            computed_[ply][ci] = 1;
+            // Back-propagate refreshed accumulator up to the crossing ply `base` so all siblings
+            // in this subtree reuse it incrementally instead of re-refreshing from scratch!
+            for (int p = ply; p > base; --p) {
+                if (has_delta_[p]) break;
+                int cur_slot = slot_[p][ci];
+                if (recs_[p].move == MOVE_NONE) {
+                    slot_[p - 1][ci] = static_cast<uint8_t>(p - 1);
+                    std::memcpy(slot_ptr(p - 1, c), slot_ptr(cur_slot, c),
+                                static_cast<size_t>(weights.hidden_size) * sizeof(int16_t));
                 } else {
-                    slot_[p] = static_cast<uint8_t>(p);
-                    apply_delta_flat(weights,
-                                     slot_ptr(prev_slot, WHITE), slot_ptr(prev_slot, BLACK),
-                                     slot_ptr(p, WHITE), slot_ptr(p, BLACK), d);
+                    PerspDelta pd = decode_move_rec_persp(recs_[p], c, target_kb, target_mir);
+                    PerspDelta inv{};
+                    inv.num_add = pd.num_sub;
+                    inv.num_sub = pd.num_add;
+                    for (uint8_t k = 0; k < pd.num_sub; ++k) inv.add_feat[k] = pd.sub_feat[k];
+                    for (uint8_t k = 0; k < pd.num_add; ++k) inv.sub_feat[k] = pd.add_feat[k];
+                    // Note: for captures (num_sub=2, num_add=1), inv has num_add=2, num_sub=1;
+                    // handle generic (num_add, num_sub) cleanly!
+                    if (inv.num_add == 2 && inv.num_sub == 1) {
+                        // src + add0 + add1 - sub0: do (src + add0 - sub0) then += add1
+                        PerspDelta step1{};
+                        step1.num_add = 1;
+                        step1.num_sub = 1;
+                        step1.add_feat[0] = inv.add_feat[0];
+                        step1.sub_feat[0] = inv.sub_feat[0];
+                        slot_[p - 1][ci] = static_cast<uint8_t>(p - 1);
+                        int16_t* dst = slot_ptr(p - 1, c);
+                        apply_persp_delta_flat(weights, slot_ptr(cur_slot, c), dst, step1);
+                        if (weights.hidden_size == 128) acc_add_inplace_t<128>(dst, weights.ft_row(inv.add_feat[1]));
+                        else if (weights.hidden_size == 256) acc_add_inplace_t<256>(dst, weights.ft_row(inv.add_feat[1]));
+                        else acc_add_inplace_t<512>(dst, weights.ft_row(inv.add_feat[1]));
+                    } else {
+                        slot_[p - 1][ci] = static_cast<uint8_t>(p - 1);
+                        apply_persp_delta_flat(weights, slot_ptr(cur_slot, c), slot_ptr(p - 1, c), inv);
+                    }
                 }
-            } else if (recs_[p].move == MOVE_NONE) {
-                // Zero-copy null move aliasing!
-                slot_[p] = static_cast<uint8_t>(prev_slot);
-            } else {
-                slot_[p] = static_cast<uint8_t>(p);
-                NnueDelta d = decode_move_rec(recs_[p]);
-                apply_delta_flat(weights,
-                                 slot_ptr(prev_slot, WHITE), slot_ptr(prev_slot, BLACK),
-                                 slot_ptr(p, WHITE), slot_ptr(p, BLACK), d);
+                computed_[p - 1][ci] = 1;
             }
-            computed_[p] = 1;
+        } else {
+            for (int p = base + 1; p <= ply; ++p) {
+                int prev_slot = slot_[p - 1][ci];
+                if (has_delta_[p]) {
+                    const NnueDelta& d = deltas_[p];
+                    if (d.num_add == 0 && d.num_sub == 0) {
+                        slot_[p][ci] = static_cast<uint8_t>(prev_slot);
+                    } else {
+                        PerspDelta pd{};
+                        pd.num_add = d.num_add;
+                        pd.num_sub = d.num_sub;
+                        for (uint8_t k = 0; k < d.num_add; ++k) pd.add_feat[k] = d.add_feat[ci][k];
+                        for (uint8_t k = 0; k < d.num_sub; ++k) pd.sub_feat[k] = d.sub_feat[ci][k];
+                        slot_[p][ci] = static_cast<uint8_t>(p);
+                        apply_persp_delta_flat(weights, slot_ptr(prev_slot, c), slot_ptr(p, c), pd);
+                    }
+                } else if (recs_[p].move == MOVE_NONE) {
+                    // Zero-copy null move aliasing!
+                    slot_[p][ci] = static_cast<uint8_t>(prev_slot);
+                } else {
+                    slot_[p][ci] = static_cast<uint8_t>(p);
+                    PerspDelta pd = decode_move_rec_persp(recs_[p], c, target_kb, target_mir);
+                    apply_persp_delta_flat(weights, slot_ptr(prev_slot, c), slot_ptr(p, c), pd);
+                }
+                computed_[p][ci] = 1;
+            }
         }
     }
-    int s = slot_[ply];
-    out_w = slot_ptr(s, WHITE);
-    out_b = slot_ptr(s, BLACK);
+
+    out_w = slot_ptr(slot_[ply][WHITE], WHITE);
+    out_b = slot_ptr(slot_[ply][BLACK], BLACK);
 }
 
-int NnueAccStack::evaluate_ply(const NnueWeights& weights, int ply, Color stm, int piece_count) {
+int NnueAccStack::evaluate_ply(const NnueWeights& weights, const Position& pos, int ply) {
     const int16_t* acc_w = nullptr;
     const int16_t* acc_b = nullptr;
-    ensure_computed_ptrs(weights, ply, acc_w, acc_b);
-    return evaluate_flat(weights, acc_w, acc_b, stm, piece_count);
+    ensure_computed_ptrs(weights, pos, ply, acc_w, acc_b);
+    return evaluate_flat(weights, acc_w, acc_b, pos.side_to_move(), bb::popcount(pos.pieces()));
 }
 
-void NnueAccStack::materialize_to(const NnueWeights& weights, int ply, NnueAccumulator& out) {
+void NnueAccStack::materialize_to(const NnueWeights& weights, const Position& pos, int ply, NnueAccumulator& out) {
     const int16_t* acc_w = nullptr;
     const int16_t* acc_b = nullptr;
-    ensure_computed_ptrs(weights, ply, acc_w, acc_b);
+    ensure_computed_ptrs(weights, pos, ply, acc_w, acc_b);
     const size_t bytes = static_cast<size_t>(weights.hidden_size) * sizeof(int16_t);
     std::memcpy(out.values[WHITE], acc_w, bytes);
     std::memcpy(out.values[BLACK], acc_b, bytes);
@@ -854,21 +1076,24 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
     std::shared_ptr<const NnueWeights> weights = weights_opt;
     if (!weights) {
         auto synthetic = std::make_shared<NnueWeights>();
-        synthetic->hidden_size = HIDDEN_SIZE_V3;
+        synthetic->king_buckets = KING_BUCKETS_V3;
+        synthetic->mirrored = true;
+        synthetic->hidden_size = HIDDEN_SIZE_V2;
         synthetic->out_buckets = OUT_BUCKETS_V2;
         synthetic->eval_scale = EVAL_SCALE;
         synthetic->format_version = FORMAT_VERSION_V3;
-        synthetic->flags = FLAG_RESIDUAL;
-        uint64_t rng = 0x56494A4F3032ULL;
-        for (size_t i = 0; i < static_cast<size_t>(INPUT_SIZE) * HIDDEN_SIZE_V3; ++i) {
+        synthetic->flags = FLAG_RESIDUAL | FLAG_WDL_TRAINED;
+        uint64_t rng = 0x56494A4F3033ULL;
+        const size_t ft_cnt = static_cast<size_t>(KING_BUCKETS_V3) * INPUT_SIZE * HIDDEN_SIZE_V2;
+        for (size_t i = 0; i < ft_cnt; ++i) {
             synthetic->ft_weights[i] = static_cast<int16_t>(static_cast<int>(splitmix64(rng) % 193ULL) - 96);
         }
-        for (int i = 0; i < HIDDEN_SIZE_V3; ++i) {
+        for (int i = 0; i < HIDDEN_SIZE_V2; ++i) {
             synthetic->ft_biases[i] = static_cast<int16_t>(static_cast<int>(splitmix64(rng) % 129ULL) - 32);
         }
         for (int b = 0; b < OUT_BUCKETS_V2; ++b) {
             for (int p = 0; p < 2; ++p) {
-                for (int i = 0; i < HIDDEN_SIZE_V3; ++i) {
+                for (int i = 0; i < HIDDEN_SIZE_V2; ++i) {
                     synthetic->out_weights[b][p][i] = static_cast<int16_t>(static_cast<int>(splitmix64(rng) % 255ULL) - 127);
                 }
             }
@@ -905,7 +1130,7 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
         int max_walk = std::min(80, MAX_PLY - 4);
         while (ply < max_walk && rep.plies_checked < target_plies) {
             NnueAccumulator inc_acc{};
-            stack->materialize_to(*weights, ply, inc_acc);
+            stack->materialize_to(*weights, pos, ply, inc_acc);
             refresh(*weights, pos, ref_acc);
 
             for (int c = 0; c < COLOR_NB; ++c) {
@@ -916,7 +1141,7 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
             }
 
             const int pc = bb::popcount(pos.pieces());
-            int cp_simd = stack->evaluate_ply(*weights, ply, pos.side_to_move(), pc);
+            int cp_simd = stack->evaluate_ply(*weights, pos, ply);
             int cp_scalar = evaluate_scalar(*weights, ref_acc, pos.side_to_move(), pc);
             int cp_diff = std::abs(cp_simd - cp_scalar);
             if (cp_diff > rep.max_cp_diff) rep.max_cp_diff = cp_diff;
@@ -927,7 +1152,7 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
                 stack->push_null(ply + 1);
                 pos.make_null_move();
                 NnueAccumulator null_acc{};
-                stack->materialize_to(*weights, ply + 1, null_acc);
+                stack->materialize_to(*weights, pos, ply + 1, null_acc);
                 refresh(*weights, pos, ref_acc);
                 for (int c = 0; c < COLOR_NB; ++c) {
                     for (int i = 0; i < H; ++i) {
@@ -936,7 +1161,7 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
                     }
                 }
                 const int npc = bb::popcount(pos.pieces());
-                int null_simd = stack->evaluate_ply(*weights, ply + 1, pos.side_to_move(), npc);
+                int null_simd = stack->evaluate_ply(*weights, pos, ply + 1);
                 int null_scalar = evaluate_scalar(*weights, ref_acc, pos.side_to_move(), npc);
                 int ndiff = std::abs(null_simd - null_scalar);
                 if (ndiff > rep.max_cp_diff) rep.max_cp_diff = ndiff;
@@ -951,10 +1176,20 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
             }
 
             Move chosen = list.moves[splitmix64(rng) % static_cast<uint64_t>(list.count)];
-            if ((splitmix64(rng) & 3ULL) == 0) {
+            uint64_t rsel = splitmix64(rng) & 7ULL;
+            if (rsel == 0ULL) {
                 for (int i = 0; i < list.count; ++i) {
                     Move m = list.moves[i];
                     if (is_castle(m) || is_ep(m) || is_promotion(m)) {
+                        chosen = m;
+                        break;
+                    }
+                }
+            } else if (rsel == 1ULL) {
+                // Stress-test king moves across mirror and bucket boundaries
+                for (int i = 0; i < list.count; ++i) {
+                    Move m = list.moves[i];
+                    if (piece_type(pos.piece_on(move_from(m))) == KING) {
                         chosen = m;
                         break;
                     }

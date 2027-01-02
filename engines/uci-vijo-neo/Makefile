@@ -1,6 +1,8 @@
 CXX := g++
-CXXFLAGS := -O3 -std=c++20 -march=native -flto=2 -pthread -Wall -Wextra -Werror
-LDFLAGS := -O3 -flto=2 -pthread -s
+NO_LTO ?= 0
+LTO_FLAGS := $(if $(filter 1 true yes,$(NO_LTO)),,-flto=2)
+CXXFLAGS := -O3 -std=c++20 -march=native $(LTO_FLAGS) -pthread -Wall -Wextra -Werror
+LDFLAGS := -O3 $(LTO_FLAGS) -pthread -s
 
 TARGET := bin/uci-vijo-neo
 SRCS := \

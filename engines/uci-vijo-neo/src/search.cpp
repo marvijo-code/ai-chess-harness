@@ -128,6 +128,7 @@ Searcher::WorkerState::WorkerState()
 void Searcher::WorkerState::clear() {
     eval.clear_pawn_hash();
     std::fill_n(res_cache.get(), RES_CACHE_SIZE, static_cast<uint64_t>(static_cast<uint16_t>(RES_CACHE_EMPTY)));
+    res_cache_weights = nullptr;
     std::memset(history, 0, sizeof(history));
     std::memset(cap_hist, 0, sizeof(cap_hist));
     std::memset(pawn_hist.get(), 0, PAWN_HIST_TOTAL * sizeof(int16_t));
@@ -149,6 +150,15 @@ void Searcher::WorkerState::clear() {
     best_move = MOVE_NONE;
     best_score = 0;
     shared_nodes.store(0, std::memory_order_relaxed);
+}
+
+void Searcher::WorkerState::sync_nnue_weights(const std::shared_ptr<const nnue::NnueWeights>& w) {
+    active_nnue = w;
+    const nnue::NnueWeights* ptr = w.get();
+    if (ptr != res_cache_weights) {
+        std::fill_n(res_cache.get(), RES_CACHE_SIZE, static_cast<uint64_t>(static_cast<uint16_t>(RES_CACHE_EMPTY)));
+        res_cache_weights = ptr;
+    }
 }
 
 int16_t& Searcher::WorkerState::pawn_hist_entry(size_t pawn_idx, int piece_idx, Square to) {
@@ -358,7 +368,7 @@ int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply) const {
     if (w.active_nnue) {
         if (w.active_nnue->is_residual()) {
             int base = w.eval.evaluate(pos);
-            if (std::abs(base) >= nnue::RESIDUAL_LAZY_SKIP_CP) {
+            if (std::abs(base) >= nnue::residual_lazy_skip_cp(*w.active_nnue)) {
                 return clamp_eval(base);
             }
             const uint64_t h = pos.hash();
@@ -369,14 +379,14 @@ int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply) const {
             if ((entry & ~0xFFFFULL) == tag && static_cast<int16_t>(entry & 0xFFFFULL) != RES_CACHE_EMPTY) {
                 raw_res = static_cast<int16_t>(entry & 0xFFFFULL);
             } else {
-                raw_res = w.nnue_stack->evaluate_ply(*w.active_nnue, ply, pos.side_to_move(), bb::popcount(pos.pieces()));
+                raw_res = w.nnue_stack->evaluate_ply(*w.active_nnue, pos, ply);
                 int16_t clamped = static_cast<int16_t>(std::clamp(raw_res, -30000, 30000));
                 slot = tag | static_cast<uint16_t>(clamped);
             }
-            int res = nnue::scale_clamp_residual(raw_res, pos.halfmove_clock());
+            int res = nnue::scale_clamp_residual(raw_res, pos.halfmove_clock(), *w.active_nnue);
             return clamp_eval(base + res);
         }
-        int cp = w.nnue_stack->evaluate_ply(*w.active_nnue, ply, pos.side_to_move(), bb::popcount(pos.pieces()));
+        int cp = w.nnue_stack->evaluate_ply(*w.active_nnue, pos, ply);
         int hmc = pos.halfmove_clock();
         if (hmc > 20) {
             cp = (cp * (200 - std::min(hmc, 100))) / 180;
@@ -387,7 +397,7 @@ int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply) const {
 }
 
 int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply, int alpha, int beta, bool* was_lazy,
-                           int res_alpha, int res_beta, bool allow_residual) const {
+                           int res_alpha, int res_beta) const {
     if (w.active_nnue) {
         if (w.active_nnue->is_residual()) {
             bool lazy_hit = false;
@@ -396,18 +406,15 @@ int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply, int alp
                 if (was_lazy) *was_lazy = true;
                 return clamp_eval(base);
             }
-            if (std::abs(base) >= nnue::RESIDUAL_LAZY_SKIP_CP) {
+            if (std::abs(base) >= nnue::residual_lazy_skip_cp(*w.active_nnue)) {
                 if (was_lazy) *was_lazy = false;
                 return clamp_eval(base);
             }
-            if (!allow_residual) {
-                if (was_lazy) *was_lazy = true;
-                return clamp_eval(base);
-            }
+            const int margin = nnue::residual_lazy_margin_cp(*w.active_nnue);
             const int ra = (res_alpha > -SCORE_MATE_IN_MAX_PLY) ? res_alpha : alpha;
             const int rb = (res_beta < SCORE_MATE_IN_MAX_PLY) ? res_beta : beta;
-            if ((ra > -SCORE_MATE_IN_MAX_PLY && base + nnue::RESIDUAL_LAZY_MARGIN_CP <= ra) ||
-                (rb < SCORE_MATE_IN_MAX_PLY && base - nnue::RESIDUAL_LAZY_MARGIN_CP >= rb)) {
+            if ((ra > -SCORE_MATE_IN_MAX_PLY && base + margin <= ra) ||
+                (rb < SCORE_MATE_IN_MAX_PLY && base - margin >= rb)) {
                 if (was_lazy) *was_lazy = true;
                 return clamp_eval(base);
             }
@@ -420,15 +427,15 @@ int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply, int alp
             if ((entry & ~0xFFFFULL) == tag && static_cast<int16_t>(entry & 0xFFFFULL) != RES_CACHE_EMPTY) {
                 raw_res = static_cast<int16_t>(entry & 0xFFFFULL);
             } else {
-                raw_res = w.nnue_stack->evaluate_ply(*w.active_nnue, ply, pos.side_to_move(), bb::popcount(pos.pieces()));
+                raw_res = w.nnue_stack->evaluate_ply(*w.active_nnue, pos, ply);
                 int16_t clamped = static_cast<int16_t>(std::clamp(raw_res, -30000, 30000));
                 slot = tag | static_cast<uint16_t>(clamped);
             }
-            int res = nnue::scale_clamp_residual(raw_res, pos.halfmove_clock());
+            int res = nnue::scale_clamp_residual(raw_res, pos.halfmove_clock(), *w.active_nnue);
             return clamp_eval(base + res);
         }
         if (was_lazy) *was_lazy = false;
-        int cp = w.nnue_stack->evaluate_ply(*w.active_nnue, ply, pos.side_to_move(), bb::popcount(pos.pieces()));
+        int cp = w.nnue_stack->evaluate_ply(*w.active_nnue, pos, ply);
         int hmc = pos.halfmove_clock();
         if (hmc > 20) {
             cp = (cp * (200 - std::min(hmc, 100))) / 180;
@@ -678,7 +685,7 @@ void Searcher::pick_next_move(MoveList& list, int* scores, int idx) {
     }
 }
 
-int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int ply, StackEntry* ss, int qply) {
+int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int ply, StackEntry* ss) {
     ++w.nodes;
     if ((w.nodes & 511ULL) == 0) check_time(w);
     if (stop_flag_.load(std::memory_order_relaxed)) return 0;
@@ -725,8 +732,7 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
         } else {
             int lazy_a = (alpha > -SCORE_MATE_IN_MAX_PLY) ? (alpha - 1150) : -SCORE_INF;
             int lazy_b = (beta < SCORE_MATE_IN_MAX_PLY) ? (beta + 120) : SCORE_INF;
-            raw_eval = evaluate_raw(w, pos, ply, lazy_a, lazy_b, &eval_lazy, alpha, beta, true);
-            (void)qply;
+            raw_eval = evaluate_raw(w, pos, ply, lazy_a, lazy_b, &eval_lazy, alpha, beta);
         }
         tt_raw_eval = eval_lazy ? SCORE_NONE : raw_eval;
         stand_pat = adjust_eval(w, pos, raw_eval, ss);
@@ -827,7 +833,7 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
         }
         pos.make_move(m);
         tt_.prefetch(pos.hash());
-        int score = -qsearch(w, pos, -beta, -alpha, ply + 1, ss + 1, qply + 1);
+        int score = -qsearch(w, pos, -beta, -alpha, ply + 1, ss + 1);
         pos.unmake_move();
 
         if (stop_flag_.load(std::memory_order_relaxed)) return 0;
@@ -1724,7 +1730,7 @@ void Searcher::run_helper(WorkerState& w, Position pos, int max_depth,
     w.best_score = 0;
     w.nmp_min_ply = 0;
     w.is_main = false;
-    w.active_nnue = search_nnue;
+    w.sync_nnue_weights(search_nnue);
     std::memset(w.killers, 0, sizeof(w.killers));
     if (search_nnue) {
         w.nnue_stack->reset(*search_nnue, pos);
@@ -1936,7 +1942,7 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
     main_worker_.nmp_min_ply = 0;
     main_worker_.is_main = true;
     main_worker_.thread_id = 0;
-    main_worker_.active_nnue = search_nnue;
+    main_worker_.sync_nnue_weights(search_nnue);
     std::memset(main_worker_.killers, 0, sizeof(main_worker_.killers));
     std::memset(main_worker_.root_nodes, 0, sizeof(main_worker_.root_nodes));
     if (search_nnue) {
