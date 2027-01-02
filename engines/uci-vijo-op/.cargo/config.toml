@@ -1,0 +1,7 @@
+# Any x86-64 CPU from about 2013 on (AVX2, no PEXT use in the code).
+# For an older CPU, build with: RUSTFLAGS="-C target-cpu=x86-64" cargo build --release
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v3"]
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
