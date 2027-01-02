@@ -1,10 +1,10 @@
-// Pure C++20 AVX2 Sparse NNUE v2/v3-Residual CPU Trainer + In-Memory Datagen for uci-vijo-neo (v0.16.0)
+// Pure C++20 AVX2 Sparse NNUE v2/v3-Residual CPU Trainer + In-Memory Datagen for uci-vijo-neo (v0.17.0)
 //
 // .vnnue v2/v3 architecture:
-//   Perspective HalfKP-768: (768 -> 256)x2 -> 8 piece-count output buckets, SCReLU (clamp(x, 0, 1)^2)
+//   Perspective HalfKP-768: (768 -> 128|256)x2 -> 8 piece-count output buckets, SCReLU (clamp(x, 0, 1)^2)
 //   QA = 255, QB = 64, EVAL_SCALE = 400
-//   v2 standalone: 401,972 bytes (36-byte header, magic "VNNUE02\0", ver=2)
-//   v3 residual:   401,976 bytes (40-byte header, magic "VNNUE02\0", ver=3, flags=FLAG_RESIDUAL=1)
+//   v2 standalone: 401,972 bytes (256) / 201,012 bytes (128) (36-byte header, magic "VNNUE02\0", ver=2)
+//   v3 residual:   401,976 bytes (256) / 201,016 bytes (128) (40-byte header, magic "VNNUE02\0", ver=3, flags=FLAG_RESIDUAL=1)
 //
 // In-memory hybrid corpus (zero temp disk bloat):
 //   1. Quiet GM [%eval] positions streamed from .pgn.gz / .pgn (game-level 10% held-out GM val split)
@@ -1201,12 +1201,13 @@ void generate_residual_anchor_samples(size_t target_samples,
 }
 
 // =========================================================================
-// Float NNUE v2 Model ((768 -> 256)x2 -> 8 SCReLU) + AVX2 Sparse AdamW
+// Templated Float NNUE v2/v3 Model ((768 -> H)x2 -> 8 SCReLU) + AVX2 Sparse AdamW
 // =========================================================================
-struct alignas(32) FloatNnueV2 {
-    alignas(32) float ft_w[INPUT_SIZE * HIDDEN_V2];
-    alignas(32) float ft_b[HIDDEN_V2];
-    alignas(32) float out_w[BUCKETS_V2][2][HIDDEN_V2];
+template <int H>
+struct alignas(32) FloatNnueT {
+    alignas(32) float ft_w[INPUT_SIZE * H];
+    alignas(32) float ft_b[H];
+    alignas(32) float out_w[BUCKETS_V2][2][H];
     float out_b[BUCKETS_V2] = {};
 
     void init_random(uint64_t seed, bool residual_mode = false) {
@@ -1214,15 +1215,15 @@ struct alignas(32) FloatNnueV2 {
         std::normal_distribution<float> dist_ft(0.0f, residual_mode ? 0.05f : 0.06f);
         std::normal_distribution<float> dist_out(0.0f, residual_mode ? 0.01f : 0.04f);
 
-        for (int i = 0; i < INPUT_SIZE * HIDDEN_V2; ++i) {
+        for (int i = 0; i < INPUT_SIZE * H; ++i) {
             ft_w[i] = std::clamp(dist_ft(rng), -FT_FLOAT_CLAMP, FT_FLOAT_CLAMP);
         }
-        for (int i = 0; i < HIDDEN_V2; ++i) {
+        for (int i = 0; i < H; ++i) {
             ft_b[i] = 0.05f;
         }
         // Share initial output head across buckets so early gradients align cleanly
         for (int p = 0; p < 2; ++p) {
-            for (int i = 0; i < HIDDEN_V2; ++i) {
+            for (int i = 0; i < H; ++i) {
                 float w = std::clamp(dist_out(rng), -OUT_W_FLOAT_CLAMP, OUT_W_FLOAT_CLAMP);
                 for (int b = 0; b < BUCKETS_V2; ++b) {
                     out_w[b][p][i] = w;
@@ -1232,7 +1233,7 @@ struct alignas(32) FloatNnueV2 {
         for (int b = 0; b < BUCKETS_V2; ++b) out_b[b] = 0.0f;
     }
 
-    void quantize_shadow(FloatNnueV2& dst, bool quantize_ft) const {
+    void quantize_shadow(FloatNnueT<H>& dst, bool quantize_ft) const {
         constexpr float qa_f = static_cast<float>(QA);
         constexpr float inv_qa = 1.0f / qa_f;
         constexpr float qb_f = static_cast<float>(QB);
@@ -1246,22 +1247,22 @@ struct alignas(32) FloatNnueV2 {
             const __m256 viqa = _mm256_set1_ps(inv_qa);
             const __m256 vhi = _mm256_set1_ps(FT_FLOAT_CLAMP);
             const __m256 vlo = _mm256_set1_ps(-FT_FLOAT_CLAMP);
-            for (int i = 0; i < INPUT_SIZE * HIDDEN_V2; i += 8) {
+            for (int i = 0; i < INPUT_SIZE * H; i += 8) {
                 __m256 x = _mm256_min_ps(_mm256_max_ps(_mm256_load_ps(ft_w + i), vlo), vhi);
                 __m256 q = _mm256_mul_ps(_mm256_round_ps(_mm256_mul_ps(x, vqa), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC), viqa);
                 _mm256_store_ps(dst.ft_w + i, q);
             }
-            for (int i = 0; i < HIDDEN_V2; i += 8) {
+            for (int i = 0; i < H; i += 8) {
                 __m256 x = _mm256_min_ps(_mm256_max_ps(_mm256_load_ps(ft_b + i), vlo), vhi);
                 __m256 q = _mm256_mul_ps(_mm256_round_ps(_mm256_mul_ps(x, vqa), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC), viqa);
                 _mm256_store_ps(dst.ft_b + i, q);
             }
 #else
-            for (int i = 0; i < INPUT_SIZE * HIDDEN_V2; ++i) {
+            for (int i = 0; i < INPUT_SIZE * H; ++i) {
                 float x = std::clamp(ft_w[i], -FT_FLOAT_CLAMP, FT_FLOAT_CLAMP);
                 dst.ft_w[i] = std::round(x * qa_f) * inv_qa;
             }
-            for (int i = 0; i < HIDDEN_V2; ++i) {
+            for (int i = 0; i < H; ++i) {
                 float x = std::clamp(ft_b[i], -FT_FLOAT_CLAMP, FT_FLOAT_CLAMP);
                 dst.ft_b[i] = std::round(x * qa_f) * inv_qa;
             }
@@ -1273,7 +1274,7 @@ struct alignas(32) FloatNnueV2 {
 
         for (int b = 0; b < BUCKETS_V2; ++b) {
             for (int p = 0; p < 2; ++p) {
-                for (int i = 0; i < HIDDEN_V2; ++i) {
+                for (int i = 0; i < H; ++i) {
                     float x = std::clamp(out_w[b][p][i], -OUT_W_FLOAT_CLAMP, OUT_W_FLOAT_CLAMP);
                     float q = std::clamp(std::round(x * qb_f), -static_cast<float>(OUT_W_INT_MAX), static_cast<float>(OUT_W_INT_MAX));
                     dst.out_w[b][p][i] = q * inv_qb;
@@ -1285,15 +1286,15 @@ struct alignas(32) FloatNnueV2 {
     }
 
     void clamp_weights() {
-        for (int i = 0; i < INPUT_SIZE * HIDDEN_V2; ++i) {
+        for (int i = 0; i < INPUT_SIZE * H; ++i) {
             ft_w[i] = std::clamp(ft_w[i], -FT_FLOAT_CLAMP, FT_FLOAT_CLAMP);
         }
-        for (int i = 0; i < HIDDEN_V2; ++i) {
+        for (int i = 0; i < H; ++i) {
             ft_b[i] = std::clamp(ft_b[i], -FT_FLOAT_CLAMP, FT_FLOAT_CLAMP);
         }
         for (int b = 0; b < BUCKETS_V2; ++b) {
             for (int p = 0; p < 2; ++p) {
-                for (int i = 0; i < HIDDEN_V2; ++i) {
+                for (int i = 0; i < H; ++i) {
                     out_w[b][p][i] = std::clamp(out_w[b][p][i], -OUT_W_FLOAT_CLAMP, OUT_W_FLOAT_CLAMP);
                 }
             }
@@ -1302,10 +1303,11 @@ struct alignas(32) FloatNnueV2 {
     }
 };
 
-struct alignas(32) GradAccumV2 {
-    alignas(32) float d_ft_w[INPUT_SIZE * HIDDEN_V2];
-    alignas(32) float d_ft_b[HIDDEN_V2];
-    alignas(32) float d_out_w[BUCKETS_V2][2][HIDDEN_V2];
+template <int H>
+struct alignas(32) GradAccumT {
+    alignas(32) float d_ft_w[INPUT_SIZE * H];
+    alignas(32) float d_ft_b[H];
+    alignas(32) float d_out_w[BUCKETS_V2][2][H];
     float d_out_b[BUCKETS_V2] = {};
 
     void zero() {
@@ -1316,13 +1318,14 @@ struct alignas(32) GradAccumV2 {
     }
 };
 
-struct alignas(32) AdamStateV2 {
-    alignas(32) float m_ft_w[INPUT_SIZE * HIDDEN_V2];
-    alignas(32) float v_ft_w[INPUT_SIZE * HIDDEN_V2];
-    alignas(32) float m_ft_b[HIDDEN_V2];
-    alignas(32) float v_ft_b[HIDDEN_V2];
-    alignas(32) float m_out_w[BUCKETS_V2][2][HIDDEN_V2];
-    alignas(32) float v_out_w[BUCKETS_V2][2][HIDDEN_V2];
+template <int H>
+struct alignas(32) AdamStateT {
+    alignas(32) float m_ft_w[INPUT_SIZE * H];
+    alignas(32) float v_ft_w[INPUT_SIZE * H];
+    alignas(32) float m_ft_b[H];
+    alignas(32) float v_ft_b[H];
+    alignas(32) float m_out_w[BUCKETS_V2][2][H];
+    alignas(32) float v_out_w[BUCKETS_V2][2][H];
     float m_out_b[BUCKETS_V2] = {};
     float v_out_b[BUCKETS_V2] = {};
 
@@ -1331,9 +1334,10 @@ struct alignas(32) AdamStateV2 {
     }
 };
 
-inline void vec_add_256(float* __restrict dst, const float* __restrict src) {
+template <int H>
+inline void vec_add_t(float* __restrict dst, const float* __restrict src) {
 #if defined(__AVX2__)
-    for (int i = 0; i < HIDDEN_V2; i += 32) {
+    for (int i = 0; i < H; i += 32) {
         __m256 a0 = _mm256_load_ps(dst + i + 0);
         __m256 a1 = _mm256_load_ps(dst + i + 8);
         __m256 a2 = _mm256_load_ps(dst + i + 16);
@@ -1348,20 +1352,21 @@ inline void vec_add_256(float* __restrict dst, const float* __restrict src) {
         _mm256_store_ps(dst + i + 24, a3);
     }
 #else
-    for (int i = 0; i < HIDDEN_V2; ++i) dst[i] += src[i];
+    for (int i = 0; i < H; ++i) dst[i] += src[i];
 #endif
 }
 
-inline float forward_float_v2(const FloatNnueV2& net, const TrainSample& s) {
-    alignas(32) float acc_us[HIDDEN_V2];
-    alignas(32) float acc_them[HIDDEN_V2];
+template <int H>
+inline float forward_float_t(const FloatNnueT<H>& net, const TrainSample& s) {
+    alignas(32) float acc_us[H];
+    alignas(32) float acc_them[H];
     std::memcpy(acc_us, net.ft_b, sizeof(acc_us));
     std::memcpy(acc_them, net.ft_b, sizeof(acc_them));
 
     const int cnt = s.count;
     for (int k = 0; k < cnt; ++k) {
-        vec_add_256(acc_us, net.ft_w + static_cast<size_t>(s.stm_feats[k]) * HIDDEN_V2);
-        vec_add_256(acc_them, net.ft_w + static_cast<size_t>(s.opp_feats[k]) * HIDDEN_V2);
+        vec_add_t<H>(acc_us, net.ft_w + static_cast<size_t>(s.stm_feats[k]) * H);
+        vec_add_t<H>(acc_them, net.ft_w + static_cast<size_t>(s.opp_feats[k]) * H);
     }
 
     const int b = s.bucket;
@@ -1370,7 +1375,7 @@ inline float forward_float_v2(const FloatNnueV2& net, const TrainSample& s) {
     const __m256 vone  = _mm256_set1_ps(1.0f);
     __m256 sum0 = _mm256_setzero_ps();
     __m256 sum1 = _mm256_setzero_ps();
-    for (int i = 0; i < HIDDEN_V2; i += 16) {
+    for (int i = 0; i < H; i += 16) {
         __m256 cu0 = _mm256_min_ps(_mm256_max_ps(_mm256_load_ps(acc_us + i), vzero), vone);
         __m256 ct0 = _mm256_min_ps(_mm256_max_ps(_mm256_load_ps(acc_them + i), vzero), vone);
         __m256 cu1 = _mm256_min_ps(_mm256_max_ps(_mm256_load_ps(acc_us + i + 8), vzero), vone);
@@ -1387,7 +1392,7 @@ inline float forward_float_v2(const FloatNnueV2& net, const TrainSample& s) {
     return net.out_b[b] + lanes[0] + lanes[1] + lanes[2] + lanes[3] + lanes[4] + lanes[5] + lanes[6] + lanes[7];
 #else
     float logit = net.out_b[b];
-    for (int i = 0; i < HIDDEN_V2; ++i) {
+    for (int i = 0; i < H; ++i) {
         float cu = std::clamp(acc_us[i], 0.0f, 1.0f);
         float ct = std::clamp(acc_them[i], 0.0f, 1.0f);
         logit += (cu * cu) * net.out_w[b][0][i] + (ct * ct) * net.out_w[b][1][i];
@@ -1396,22 +1401,23 @@ inline float forward_float_v2(const FloatNnueV2& net, const TrainSample& s) {
 #endif
 }
 
-inline double forward_backward_sample_v2(const FloatNnueV2& net, const TrainSample& s,
-                                         bool use_mse_loss, bool residual_mode, GradAccumV2& g) {
-    alignas(32) float acc_us[HIDDEN_V2];
-    alignas(32) float acc_them[HIDDEN_V2];
+template <int H>
+inline double forward_backward_sample_t(const FloatNnueT<H>& net, const TrainSample& s,
+                                        bool use_mse_loss, bool residual_mode, GradAccumT<H>& g) {
+    alignas(32) float acc_us[H];
+    alignas(32) float acc_them[H];
     std::memcpy(acc_us, net.ft_b, sizeof(acc_us));
     std::memcpy(acc_them, net.ft_b, sizeof(acc_them));
 
     const int cnt = s.count;
     for (int k = 0; k < cnt; ++k) {
-        vec_add_256(acc_us, net.ft_w + static_cast<size_t>(s.stm_feats[k]) * HIDDEN_V2);
-        vec_add_256(acc_them, net.ft_w + static_cast<size_t>(s.opp_feats[k]) * HIDDEN_V2);
+        vec_add_t<H>(acc_us, net.ft_w + static_cast<size_t>(s.stm_feats[k]) * H);
+        vec_add_t<H>(acc_them, net.ft_w + static_cast<size_t>(s.opp_feats[k]) * H);
     }
 
     const int b = s.bucket;
-    alignas(32) float c_us[HIDDEN_V2];
-    alignas(32) float c_them[HIDDEN_V2];
+    alignas(32) float c_us[H];
+    alignas(32) float c_them[H];
     float logit = net.out_b[b];
 
 #if defined(__AVX2__)
@@ -1419,7 +1425,7 @@ inline double forward_backward_sample_v2(const FloatNnueV2& net, const TrainSamp
     const __m256 vone  = _mm256_set1_ps(1.0f);
     __m256 sum0 = _mm256_setzero_ps();
     __m256 sum1 = _mm256_setzero_ps();
-    for (int i = 0; i < HIDDEN_V2; i += 16) {
+    for (int i = 0; i < H; i += 16) {
         __m256 cu0 = _mm256_min_ps(_mm256_max_ps(_mm256_load_ps(acc_us + i), vzero), vone);
         __m256 ct0 = _mm256_min_ps(_mm256_max_ps(_mm256_load_ps(acc_them + i), vzero), vone);
         __m256 cu1 = _mm256_min_ps(_mm256_max_ps(_mm256_load_ps(acc_us + i + 8), vzero), vone);
@@ -1439,7 +1445,7 @@ inline double forward_backward_sample_v2(const FloatNnueV2& net, const TrainSamp
     _mm256_store_ps(lanes, st);
     logit += lanes[0] + lanes[1] + lanes[2] + lanes[3] + lanes[4] + lanes[5] + lanes[6] + lanes[7];
 #else
-    for (int i = 0; i < HIDDEN_V2; ++i) {
+    for (int i = 0; i < H; ++i) {
         c_us[i] = std::clamp(acc_us[i], 0.0f, 1.0f);
         c_them[i] = std::clamp(acc_them[i], 0.0f, 1.0f);
         logit += (c_us[i] * c_us[i]) * net.out_w[b][0][i] + (c_them[i] * c_them[i]) * net.out_w[b][1][i];
@@ -1454,13 +1460,13 @@ inline double forward_backward_sample_v2(const FloatNnueV2& net, const TrainSamp
     float d_logit = use_mse_loss ? (2.0f * diff * p * (1.0f - p)) : diff;
     g.d_out_b[b] += d_logit;
 
-    alignas(32) float d_acc_us[HIDDEN_V2];
-    alignas(32) float d_acc_them[HIDDEN_V2];
+    alignas(32) float d_acc_us[H];
+    alignas(32) float d_acc_them[H];
 
 #if defined(__AVX2__)
     const __m256 vdl   = _mm256_set1_ps(d_logit);
     const __m256 v2dl  = _mm256_set1_ps(2.0f * d_logit);
-    for (int i = 0; i < HIDDEN_V2; i += 16) {
+    for (int i = 0; i < H; i += 16) {
         __m256 cu0 = _mm256_load_ps(c_us + i);
         __m256 ct0 = _mm256_load_ps(c_them + i);
         __m256 cu1 = _mm256_load_ps(c_us + i + 8);
@@ -1490,7 +1496,7 @@ inline double forward_backward_sample_v2(const FloatNnueV2& net, const TrainSamp
         _mm256_store_ps(g.d_ft_b + i + 8, _mm256_add_ps(_mm256_load_ps(g.d_ft_b + i + 8), _mm256_add_ps(dau1, dat1)));
     }
 #else
-    for (int i = 0; i < HIDDEN_V2; ++i) {
+    for (int i = 0; i < H; ++i) {
         g.d_out_w[b][0][i] += d_logit * c_us[i] * c_us[i];
         g.d_out_w[b][1][i] += d_logit * c_them[i] * c_them[i];
         float dau = (c_us[i] < 1.0f) ? (2.0f * d_logit * c_us[i] * net.out_w[b][0][i]) : 0.0f;
@@ -1502,8 +1508,8 @@ inline double forward_backward_sample_v2(const FloatNnueV2& net, const TrainSamp
 #endif
 
     for (int k = 0; k < cnt; ++k) {
-        vec_add_256(g.d_ft_w + static_cast<size_t>(s.stm_feats[k]) * HIDDEN_V2, d_acc_us);
-        vec_add_256(g.d_ft_w + static_cast<size_t>(s.opp_feats[k]) * HIDDEN_V2, d_acc_them);
+        vec_add_t<H>(g.d_ft_w + static_cast<size_t>(s.stm_feats[k]) * H, d_acc_us);
+        vec_add_t<H>(g.d_ft_w + static_cast<size_t>(s.opp_feats[k]) * H, d_acc_them);
     }
 
     return use_mse_loss ? static_cast<double>(diff) * static_cast<double>(diff)
@@ -1593,11 +1599,12 @@ void adamw_update_slice(float* __restrict w,
 #endif
 }
 
-EvalMetrics evaluate_float_split_v2(const FloatNnueV2& net,
-                                    const std::vector<TrainSample>& samples,
-                                    const std::vector<uint32_t>& indices,
-                                    bool residual_mode,
-                                    ParallelPool& pool) {
+template <int H>
+EvalMetrics evaluate_float_split_t(const FloatNnueT<H>& net,
+                                   const std::vector<TrainSample>& samples,
+                                   const std::vector<uint32_t>& indices,
+                                   bool residual_mode,
+                                   ParallelPool& pool) {
     if (indices.empty()) return {};
     const int n_t = pool.size();
     std::vector<EvalMetrics> partial(static_cast<size_t>(n_t));
@@ -1609,7 +1616,7 @@ EvalMetrics evaluate_float_split_v2(const FloatNnueV2& net,
         EvalMetrics m;
         for (size_t k = lo; k < hi; ++k) {
             const TrainSample& s = samples[indices[k]];
-            float logit = forward_float_v2(net, s);
+            float logit = forward_float_t<H>(net, s);
             double pred_cp = static_cast<double>(logit) * static_cast<double>(EVAL_SCALE);
             if (residual_mode) {
                 double base_cp = static_cast<double>(s.classical_stm_cp);
@@ -1654,8 +1661,9 @@ void write_i16_le(uint8_t* p, int16_t v) {
     p[1] = static_cast<uint8_t>((u >> 8) & 0xFFu);
 }
 
-bool export_vnnue_v2_atomic(const FloatNnueV2& net, const std::string& out_path,
-                            bool residual_mode = false, std::string* err_out = nullptr) {
+template <int H>
+bool export_vnnue_atomic_t(const FloatNnueT<H>& net, const std::string& out_path,
+                           bool residual_mode = false, std::string* err_out = nullptr) {
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::path p(out_path);
@@ -1668,12 +1676,12 @@ bool export_vnnue_v2_atomic(const FloatNnueV2& net, const std::string& out_path,
     }
 
     const size_t header_bytes = residual_mode ? nnue::HEADER_BYTES_40 : nnue::HEADER_BYTES_36;
-    const size_t total_bytes  = residual_mode ? nnue::FILE_BYTES_V3_256_8 : nnue::FILE_BYTES_V2_256_8;
+    const size_t total_bytes  = header_bytes + nnue::payload_bytes_v2(H, BUCKETS_V2);
     std::vector<uint8_t> buf(total_bytes, 0);
     std::memcpy(buf.data(), nnue::FORMAT_MAGIC_V2, 8);
     write_u32_le(buf.data() + 8,  residual_mode ? nnue::FORMAT_VERSION_V3 : nnue::FORMAT_VERSION_V2);
     write_u32_le(buf.data() + 12, INPUT_SIZE);
-    write_u32_le(buf.data() + 16, HIDDEN_V2);
+    write_u32_le(buf.data() + 16, static_cast<uint32_t>(H));
     write_u32_le(buf.data() + 20, BUCKETS_V2);
     write_u32_le(buf.data() + 24, QA);
     write_u32_le(buf.data() + 28, QB);
@@ -1684,14 +1692,14 @@ bool export_vnnue_v2_atomic(const FloatNnueV2& net, const std::string& out_path,
 
     uint8_t* ptr = buf.data() + header_bytes;
 
-    for (int i = 0; i < INPUT_SIZE * HIDDEN_V2; ++i) {
+    for (int i = 0; i < INPUT_SIZE * H; ++i) {
         double v = std::clamp(static_cast<double>(net.ft_w[i]), -static_cast<double>(FT_FLOAT_CLAMP), static_cast<double>(FT_FLOAT_CLAMP));
         int q = std::clamp(static_cast<int>(std::llround(v * QA)), -32767, 32767);
         write_i16_le(ptr, static_cast<int16_t>(q));
         ptr += 2;
     }
 
-    for (int i = 0; i < HIDDEN_V2; ++i) {
+    for (int i = 0; i < H; ++i) {
         double v = std::clamp(static_cast<double>(net.ft_b[i]), -static_cast<double>(FT_FLOAT_CLAMP), static_cast<double>(FT_FLOAT_CLAMP));
         int q = std::clamp(static_cast<int>(std::llround(v * QA)), -32767, 32767);
         write_i16_le(ptr, static_cast<int16_t>(q));
@@ -1700,7 +1708,7 @@ bool export_vnnue_v2_atomic(const FloatNnueV2& net, const std::string& out_path,
 
     for (int b = 0; b < BUCKETS_V2; ++b) {
         for (int side = 0; side < 2; ++side) {
-            for (int i = 0; i < HIDDEN_V2; ++i) {
+            for (int i = 0; i < H; ++i) {
                 double v = std::clamp(static_cast<double>(net.out_w[b][side][i]), -static_cast<double>(OUT_W_FLOAT_CLAMP), static_cast<double>(OUT_W_FLOAT_CLAMP));
                 int q = std::clamp(static_cast<int>(std::llround(v * QB)), -OUT_W_INT_MAX, OUT_W_INT_MAX);
                 write_i16_le(ptr, static_cast<int16_t>(q));
@@ -1804,11 +1812,12 @@ struct ParitySummary {
     int max_simd_scalar_diff = 0;
 };
 
-ParitySummary verify_float_vs_quantized_generic(const nnue::NnueWeights& qw,
-                                                const FloatNnueV2* fnet_opt,
-                                                const std::vector<TrainSample>& samples,
-                                                const std::vector<uint32_t>& indices,
-                                                int limit) {
+template <int H>
+ParitySummary verify_float_vs_quantized_t(const nnue::NnueWeights& qw,
+                                          const FloatNnueT<H>* fnet_opt,
+                                          const std::vector<TrainSample>& samples,
+                                          const std::vector<uint32_t>& indices,
+                                          int limit) {
     ParitySummary rep;
     int n = std::min<int>(limit, static_cast<int>(indices.size()));
     double sum_diff = 0.0;
@@ -1817,7 +1826,7 @@ ParitySummary verify_float_vs_quantized_generic(const nnue::NnueWeights& qw,
     for (int k = 0; k < n; ++k) {
         const TrainSample& s = samples[indices[static_cast<size_t>(k)]];
         int float_cp = fnet_opt
-            ? static_cast<int>(std::lround(static_cast<double>(forward_float_v2(*fnet_opt, s)) * static_cast<double>(EVAL_SCALE)))
+            ? static_cast<int>(std::lround(static_cast<double>(forward_float_t<H>(*fnet_opt, s)) * static_cast<double>(EVAL_SCALE)))
             : static_cast<int>(std::lround(forward_dequantized_generic(qw, s)));
 
         refresh_sample_int16(qw, s, acc);
@@ -1982,6 +1991,263 @@ bool load_dataset(const std::string& pgn_gz_path,
     return false;
 }
 
+struct TrainRunConfig {
+    std::string out_path;
+    std::string out_json;
+    int epochs = 14;
+    int batch_size = 2048;
+    int threads = 2;
+    uint64_t seed = 42;
+    float lr = 0.004f;
+    float weight_decay = 0.005f;
+    bool use_mse_loss = true;
+    bool residual_mode = true;
+    bool use_qat = true;
+    int eval_every = 1;
+};
+
+template <int H>
+int run_training_loop_t(const TrainRunConfig& cfg,
+                        const std::vector<TrainSample>& samples,
+                        std::vector<uint32_t>& train_idx,
+                        const std::vector<uint32_t>& val_gm_idx,
+                        const std::vector<uint32_t>& val_sp_idx,
+                        const LoadStats& lstats) {
+    auto net = std::make_unique<FloatNnueT<H>>();
+    auto qnet = std::make_unique<FloatNnueT<H>>();
+    auto best_net = std::make_unique<FloatNnueT<H>>();
+    auto adam = std::make_unique<AdamStateT<H>>();
+    net->init_random(cfg.seed, cfg.residual_mode);
+    adam->zero();
+
+    std::vector<std::unique_ptr<GradAccumT<H>>> tgrads;
+    for (int t = 0; t < cfg.threads; ++t) tgrads.push_back(std::make_unique<GradAccumT<H>>());
+
+    std::vector<const float*> g_ftw_ptrs(static_cast<size_t>(cfg.threads));
+    std::vector<const float*> g_ftb_ptrs(static_cast<size_t>(cfg.threads));
+    std::vector<const float*> g_ow_ptrs(static_cast<size_t>(cfg.threads));
+    for (int t = 0; t < cfg.threads; ++t) {
+        g_ftw_ptrs[static_cast<size_t>(t)] = tgrads[static_cast<size_t>(t)]->d_ft_w;
+        g_ftb_ptrs[static_cast<size_t>(t)] = tgrads[static_cast<size_t>(t)]->d_ft_b;
+        g_ow_ptrs[static_cast<size_t>(t)] = &tgrads[static_cast<size_t>(t)]->d_out_w[0][0][0];
+    }
+
+    ParallelPool pool(cfg.threads);
+
+    auto combined_metric = [&](const EvalMetrics& vgm, const EvalMetrics& vsp) -> double {
+        double mgm = cfg.use_mse_loss ? vgm.mse : vgm.bce;
+        double msp = cfg.use_mse_loss ? vsp.mse : vsp.bce;
+        if (vgm.count > 0 && vsp.count > 0) return 0.5 * mgm + 0.5 * msp;
+        return (vgm.count > 0) ? mgm : msp;
+    };
+
+    double best_val_metric = 1e9;
+    int best_epoch = 0;
+    std::memcpy(best_net.get(), net.get(), sizeof(FloatNnueT<H>));
+
+    std::mt19937_64 shuffle_rng(cfg.seed + 101);
+    const size_t n_train = train_idx.size();
+    const size_t steps_per_epoch = (n_train + static_cast<size_t>(cfg.batch_size) - 1) / static_cast<size_t>(cfg.batch_size);
+    const size_t total_steps = static_cast<size_t>(cfg.epochs) * steps_per_epoch;
+    const size_t warmup_steps = std::min<size_t>(steps_per_epoch / 2, 200);
+    const float lr_min = cfg.lr * 0.02f;
+
+    constexpr float BETA1 = 0.9f;
+    constexpr float BETA2 = 0.999f;
+    constexpr float EPS   = 1e-8f;
+    constexpr size_t FT_TOTAL = static_cast<size_t>(INPUT_SIZE) * H;
+    constexpr size_t OW_TOTAL = static_cast<size_t>(BUCKETS_V2) * 2ULL * H;
+    size_t global_step = 0;
+
+    auto t_train_start = std::chrono::steady_clock::now();
+
+    for (int ep = 1; ep <= cfg.epochs; ++ep) {
+        auto t_ep0 = std::chrono::steady_clock::now();
+        std::shuffle(train_idx.begin(), train_idx.end(), shuffle_rng);
+
+        double train_loss_sum = 0.0;
+        std::vector<double> t_loss(static_cast<size_t>(cfg.threads), 0.0);
+
+        for (size_t b_start = 0; b_start < n_train; b_start += static_cast<size_t>(cfg.batch_size)) {
+            const size_t b_end = std::min(b_start + static_cast<size_t>(cfg.batch_size), n_train);
+            const size_t b_len = b_end - b_start;
+            ++global_step;
+
+            float lr_now = cfg.lr;
+            if (warmup_steps > 0 && global_step <= warmup_steps) {
+                lr_now = cfg.lr * static_cast<float>(global_step) / static_cast<float>(warmup_steps);
+            } else {
+                double prog = static_cast<double>(global_step - warmup_steps) /
+                              static_cast<double>(std::max<size_t>(1, total_steps - warmup_steps));
+                prog = std::clamp(prog, 0.0, 1.0);
+                lr_now = lr_min + 0.5f * (cfg.lr - lr_min) * static_cast<float>(1.0 + std::cos(PI_VAL * prog));
+            }
+
+            const FloatNnueT<H>* fwd_net = net.get();
+            if (cfg.use_qat) {
+                net->quantize_shadow(*qnet, false);
+                fwd_net = qnet.get();
+            }
+
+            pool.run([&](int tid) {
+                auto& g = *tgrads[static_cast<size_t>(tid)];
+                g.zero();
+                size_t lo = b_start + (b_len * static_cast<size_t>(tid)) / static_cast<size_t>(cfg.threads);
+                size_t hi = b_start + (b_len * static_cast<size_t>(tid + 1)) / static_cast<size_t>(cfg.threads);
+                double local_loss = 0.0;
+                for (size_t k = lo; k < hi; ++k) {
+                    local_loss += forward_backward_sample_t<H>(*fwd_net, samples[train_idx[k]], cfg.use_mse_loss, cfg.residual_mode, g);
+                }
+                t_loss[static_cast<size_t>(tid)] = local_loss;
+            });
+
+            for (int t = 0; t < cfg.threads; ++t) train_loss_sum += t_loss[static_cast<size_t>(t)];
+
+            const float inv_bs = 1.0f / static_cast<float>(b_len);
+            const float inv_b1_corr = 1.0f / (1.0f - std::pow(BETA1, static_cast<float>(global_step)));
+            const float inv_b2_corr = 1.0f / (1.0f - std::pow(BETA2, static_cast<float>(global_step)));
+
+            pool.run([&](int tid) {
+                size_t lo = (FT_TOTAL * static_cast<size_t>(tid)) / static_cast<size_t>(cfg.threads);
+                size_t hi = (FT_TOTAL * static_cast<size_t>(tid + 1)) / static_cast<size_t>(cfg.threads);
+                lo &= ~size_t(7);
+                if (tid + 1 < cfg.threads) hi &= ~size_t(7);
+                adamw_update_slice(net->ft_w, adam->m_ft_w, adam->v_ft_w, g_ftw_ptrs,
+                                   lo, hi - lo, inv_bs, lr_now, cfg.weight_decay,
+                                   BETA1, BETA2, inv_b1_corr, inv_b2_corr, EPS, FT_FLOAT_CLAMP);
+            });
+
+            adamw_update_slice(net->ft_b, adam->m_ft_b, adam->v_ft_b, g_ftb_ptrs,
+                               0, H, inv_bs, lr_now, 0.0f,
+                               BETA1, BETA2, inv_b1_corr, inv_b2_corr, EPS, FT_FLOAT_CLAMP);
+            adamw_update_slice(&net->out_w[0][0][0], &adam->m_out_w[0][0][0], &adam->v_out_w[0][0][0], g_ow_ptrs,
+                               0, OW_TOTAL, inv_bs, lr_now, cfg.weight_decay,
+                               BETA1, BETA2, inv_b1_corr, inv_b2_corr, EPS, OUT_W_FLOAT_CLAMP);
+
+            for (int b = 0; b < BUCKETS_V2; ++b) {
+                float g_ob = 0.0f;
+                for (int t = 0; t < cfg.threads; ++t) g_ob += tgrads[static_cast<size_t>(t)]->d_out_b[b];
+                g_ob *= inv_bs;
+                adam->m_out_b[b] = BETA1 * adam->m_out_b[b] + (1.0f - BETA1) * g_ob;
+                adam->v_out_b[b] = BETA2 * adam->v_out_b[b] + (1.0f - BETA2) * g_ob * g_ob;
+                float mhat_ob = adam->m_out_b[b] * inv_b1_corr;
+                float vhat_ob = adam->v_out_b[b] * inv_b2_corr;
+                net->out_b[b] = std::clamp(net->out_b[b] - lr_now * mhat_ob / (std::sqrt(vhat_ob) + EPS),
+                                           -OUT_B_FLOAT_CLAMP, OUT_B_FLOAT_CLAMP);
+            }
+        }
+
+        auto t_ep1 = std::chrono::steady_clock::now();
+        double ep_sec = std::chrono::duration<double>(t_ep1 - t_ep0).count();
+        double pos_per_sec = static_cast<double>(n_train) / std::max(1e-6, ep_sec);
+        double train_loss = train_loss_sum / static_cast<double>(n_train);
+
+        if (ep % cfg.eval_every == 0 || ep == cfg.epochs) {
+            net->quantize_shadow(*qnet, true);
+            EvalMetrics vgm = evaluate_float_split_t<H>(*qnet, samples, val_gm_idx, cfg.residual_mode, pool);
+            EvalMetrics vsp = evaluate_float_split_t<H>(*qnet, samples, val_sp_idx, cfg.residual_mode, pool);
+            double metric = combined_metric(vgm, vsp);
+            bool is_best = metric < best_val_metric;
+            if (is_best) {
+                best_val_metric = metric;
+                best_epoch = ep;
+                std::memcpy(best_net.get(), qnet.get(), sizeof(FloatNnueT<H>));
+            }
+            std::cout << "Epoch " << std::setw(2) << ep << "/" << cfg.epochs
+                      << " | tr=" << std::fixed << std::setprecision(5) << train_loss
+                      << " | gm_mse=" << std::setprecision(6) << vgm.mse
+                      << " gm_rmse=" << std::setprecision(1) << vgm.rmse_cp
+                      << " | sp_mse=" << std::setprecision(6) << vsp.mse
+                      << " sp_rmse=" << std::setprecision(1) << vsp.rmse_cp
+                      << " | " << std::setprecision(0) << pos_per_sec << " pos/s ("
+                      << std::setprecision(1) << ep_sec << "s)"
+                      << (is_best ? " *" : "") << "\n" << std::flush;
+        }
+    }
+
+    double train_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_train_start).count();
+
+    best_net->clamp_weights();
+    std::string export_err;
+    if (!export_vnnue_atomic_t<H>(*best_net, cfg.out_path, cfg.residual_mode, &export_err)) {
+        std::cerr << "Error exporting .vnnue: " << export_err << "\n";
+        return 1;
+    }
+
+    std::string load_err;
+    auto qw = nnue::load_weights(cfg.out_path, &load_err);
+    if (!qw) {
+        std::cerr << "Error reloading exported .vnnue: " << load_err << "\n";
+        return 1;
+    }
+
+    const auto& parity_split = !val_gm_idx.empty() ? val_gm_idx : val_sp_idx;
+    ParitySummary psum = verify_float_vs_quantized_t<H>(*qw, best_net.get(), samples, parity_split, 2000);
+    EvalMetrics q_gm = evaluate_quantized_split(*qw, samples, val_gm_idx, pool);
+    EvalMetrics q_sp = evaluate_quantized_split(*qw, samples, val_sp_idx, pool);
+    nnue::ParityReport inc_rep = nnue::run_parity_check(qw, 10000);
+    const size_t header_bytes = cfg.residual_mode ? nnue::HEADER_BYTES_40 : nnue::HEADER_BYTES_36;
+    const size_t file_bytes = header_bytes + nnue::payload_bytes_v2(H, BUCKETS_V2);
+
+    std::cout << "\n=== FINAL TRAINED NNUE " << (cfg.residual_mode ? "v3-RESIDUAL" : "v2")
+              << " (768->" << H << ")x2->" << BUCKETS_V2
+              << " (" << cfg.out_path << ", " << file_bytes << " B) ===\n"
+              << "Best epoch      : " << best_epoch << "/" << cfg.epochs << " (train_sec="
+              << std::fixed << std::setprecision(1) << train_sec << "s)\n"
+              << std::setprecision(6)
+              << "GM Val NNUE     : bce=" << q_gm.bce << " mse=" << q_gm.mse
+              << " rmse=" << std::setprecision(1) << q_gm.rmse_cp << " std=" << q_gm.std_pred() << "\n"
+              << std::setprecision(6)
+              << "GM Val Classical: bce=" << lstats.classical_gm_val.bce << " mse=" << lstats.classical_gm_val.mse
+              << " rmse=" << std::setprecision(1) << lstats.classical_gm_val.rmse_cp
+              << " std=" << lstats.classical_gm_val.std_pred() << "\n"
+              << std::setprecision(6)
+              << "SP Val NNUE     : bce=" << q_sp.bce << " mse=" << q_sp.mse
+              << " rmse=" << std::setprecision(1) << q_sp.rmse_cp << " std=" << q_sp.std_pred() << "\n"
+              << std::setprecision(6)
+              << "SP Val Classical: bce=" << lstats.classical_sp_val.bce << " mse=" << lstats.classical_sp_val.mse
+              << " rmse=" << std::setprecision(1) << lstats.classical_sp_val.rmse_cp
+              << " std=" << lstats.classical_sp_val.std_pred() << "\n"
+              << "Parity (2000)   : max_diff=" << psum.max_float_int_diff << " cp"
+              << " | mean_diff=" << std::setprecision(4) << psum.mean_float_int_diff << " cp"
+              << " | simd_vs_scalar=" << psum.max_simd_scalar_diff
+              << " | inc_10k=" << (inc_rep.passed ? "PASS" : "FAIL")
+              << " | status=" << ((psum.passed && inc_rep.passed) ? "PASS" : "FAIL") << "\n";
+
+    print_sanity_table(*qw);
+
+    if (!cfg.out_json.empty()) {
+        std::ofstream jf(cfg.out_json);
+        if (jf) {
+            jf << std::fixed << std::setprecision(6)
+               << "{\n"
+               << "  \"out_path\": \"" << cfg.out_path << "\",\n"
+               << "  \"format_version\": " << (cfg.residual_mode ? 3 : 2) << ",\n"
+               << "  \"residual\": " << (cfg.residual_mode ? "true" : "false") << ",\n"
+               << "  \"hidden_size\": " << H << ",\n"
+               << "  \"file_bytes\": " << file_bytes << ",\n"
+               << "  \"arch\": \"(768->" << H << ")x2->8\",\n"
+               << "  \"train_samples\": " << train_idx.size() << ",\n"
+               << "  \"val_gm_samples\": " << val_gm_idx.size() << ",\n"
+               << "  \"val_sp_samples\": " << val_sp_idx.size() << ",\n"
+               << "  \"gm_val_mse\": " << q_gm.mse << ",\n"
+               << "  \"gm_val_rmse_cp\": " << std::setprecision(2) << q_gm.rmse_cp << ",\n"
+               << std::setprecision(6)
+               << "  \"classical_gm_val_mse\": " << lstats.classical_gm_val.mse << ",\n"
+               << "  \"sp_val_mse\": " << q_sp.mse << ",\n"
+               << "  \"sp_val_rmse_cp\": " << std::setprecision(2) << q_sp.rmse_cp << ",\n"
+               << std::setprecision(6)
+               << "  \"classical_sp_val_mse\": " << lstats.classical_sp_val.mse << ",\n"
+               << "  \"parity_max_diff_cp\": " << psum.max_float_int_diff << ",\n"
+               << "  \"parity_simd_vs_scalar\": " << psum.max_simd_scalar_diff << ",\n"
+               << "  \"parity_passed\": " << ((psum.passed && inc_rep.passed) ? "true" : "false") << "\n"
+               << "}\n";
+        }
+    }
+
+    return (psum.passed && inc_rep.passed) ? 0 : 2;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1995,6 +2261,7 @@ int main(int argc, char** argv) {
     std::string verify_net_path;
 
     int epochs = 24;
+    int hidden_size = HIDDEN_V2;
     int batch_size = 2048;
     int threads = 2;
     int min_ply = 6;
@@ -2025,6 +2292,7 @@ int main(int argc, char** argv) {
 
     bool out_set = false;
     bool epochs_set = false;
+    bool hidden_set = false;
     bool lr_set = false;
     bool wd_set = false;
     bool blend_set = false;
@@ -2044,6 +2312,7 @@ int main(int argc, char** argv) {
         else if (arg == "--out-json") out_json = next();
         else if (arg == "--net") verify_net_path = next();
         else if (arg == "--epochs") { epochs = std::stoi(next()); epochs_set = true; }
+        else if (arg == "--hidden") { hidden_size = std::stoi(next()); hidden_set = true; }
         else if (arg == "--batch-size") batch_size = std::max(32, std::stoi(next()));
         else if (arg == "-t" || arg == "--threads") threads = std::clamp(std::stoi(next()), 1, 4);
         else if (arg == "--min-ply") min_ply = std::max(0, std::stoi(next()));
@@ -2078,8 +2347,9 @@ int main(int argc, char** argv) {
         else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: nnue_train_cpu (--pgn-gz <file> | --pgn <file>) [options]\n"
                       << "  --residual                Train v3 Residual NNUE (classical + clamped NNUE residual)\n"
+                      << "  --hidden <128|256>        Hidden size per perspective (default: 256, residual: 128)\n"
                       << "  --out <path>              Output .vnnue path\n"
-                      << "  --epochs <N>              Epochs (default: 24, residual: 12)\n"
+                      << "  --epochs <N>              Epochs (default: 24, residual: 14)\n"
                       << "  --batch-size <N>          Mini-batch size (default: 2048)\n"
                       << "  -t, --threads <N>         Worker threads (default: 2)\n"
                       << "  --anchor-samples <N>      0-cp residual anchor positions (residual default: 180000)\n"
@@ -2095,15 +2365,20 @@ int main(int argc, char** argv) {
     }
 
     if (residual_mode) {
-        if (!out_set) out_path = "/home/marvijo/data/vijo_nets/vijo-neo-v3-res.vnnue";
-        if (!epochs_set) epochs = 12;
-        if (!lr_set) lr = 0.003f;
-        if (!wd_set) weight_decay = 0.005f;
+        if (!out_set) out_path = "/home/marvijo/data/vijo_nets/vijo-neo-v4-res.vnnue";
+        if (!hidden_set) hidden_size = nnue::HIDDEN_SIZE_V3;
+        if (!epochs_set) epochs = 14;
+        if (!lr_set) lr = 0.004f;
+        if (!wd_set) weight_decay = 0.004f;
         if (!blend_set) eval_blend = 0.90;
         if (!loss_set) use_mse_loss = true;
         if (!sp_set) selfplay_samples = 0;
         if (!eg_set) endgame_samples = 0;
         if (!anchor_set) anchor_samples = 180000;
+    }
+    if (hidden_size != 128 && hidden_size != 256) {
+        std::cerr << "Error: --hidden must be 128 or 256\n";
+        return 1;
     }
 
     if (verify_parity > 0) {
@@ -2149,7 +2424,7 @@ int main(int argc, char** argv) {
 
         std::vector<uint32_t> idxs(psamples.size());
         std::iota(idxs.begin(), idxs.end(), 0u);
-        ParitySummary psum = verify_float_vs_quantized_generic(*qw, nullptr, psamples, idxs, verify_parity);
+        ParitySummary psum = verify_float_vs_quantized_t<HIDDEN_V2>(*qw, nullptr, psamples, idxs, verify_parity);
         nnue::ParityReport inc_rep = nnue::run_parity_check(qw, 10000);
 
         std::cout << "PARITY_CHECK net=" << net_file
@@ -2184,7 +2459,7 @@ int main(int argc, char** argv) {
     std::cout << "[nnue_train_cpu] Starting NNUE " << (residual_mode ? "v3-RESIDUAL" : "v2")
               << " training (simd=" << nnue::simd_backend_name()
               << ", threads=" << threads
-              << ", arch=(768->" << HIDDEN_V2 << ")x2->" << BUCKETS_V2 << " SCReLU"
+              << ", arch=(768->" << hidden_size << ")x2->" << BUCKETS_V2 << " SCReLU"
               << ", loss=" << (use_mse_loss ? "mse" : "bce")
               << ", blend=" << eval_blend
               << ", lr=" << lr << ", wd=" << weight_decay << ")...\n" << std::flush;
@@ -2258,234 +2533,22 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    auto net = std::make_unique<FloatNnueV2>();
-    auto qnet = std::make_unique<FloatNnueV2>();
-    auto best_net = std::make_unique<FloatNnueV2>();
-    auto adam = std::make_unique<AdamStateV2>();
-    net->init_random(seed, residual_mode);
-    adam->zero();
+    TrainRunConfig cfg;
+    cfg.out_path = out_path;
+    cfg.out_json = out_json;
+    cfg.epochs = epochs;
+    cfg.batch_size = batch_size;
+    cfg.threads = threads;
+    cfg.seed = seed;
+    cfg.lr = lr;
+    cfg.weight_decay = weight_decay;
+    cfg.use_mse_loss = use_mse_loss;
+    cfg.residual_mode = residual_mode;
+    cfg.use_qat = use_qat;
+    cfg.eval_every = eval_every;
 
-    std::vector<std::unique_ptr<GradAccumV2>> tgrads;
-    for (int t = 0; t < threads; ++t) tgrads.push_back(std::make_unique<GradAccumV2>());
-
-    std::vector<const float*> g_ftw_ptrs(static_cast<size_t>(threads));
-    std::vector<const float*> g_ftb_ptrs(static_cast<size_t>(threads));
-    std::vector<const float*> g_ow_ptrs(static_cast<size_t>(threads));
-    for (int t = 0; t < threads; ++t) {
-        g_ftw_ptrs[static_cast<size_t>(t)] = tgrads[static_cast<size_t>(t)]->d_ft_w;
-        g_ftb_ptrs[static_cast<size_t>(t)] = tgrads[static_cast<size_t>(t)]->d_ft_b;
-        g_ow_ptrs[static_cast<size_t>(t)] = &tgrads[static_cast<size_t>(t)]->d_out_w[0][0][0];
+    if (hidden_size == 128) {
+        return run_training_loop_t<128>(cfg, samples, train_idx, val_gm_idx, val_sp_idx, lstats);
     }
-
-    ParallelPool pool(threads);
-
-    auto combined_metric = [&](const EvalMetrics& vgm, const EvalMetrics& vsp) -> double {
-        double mgm = use_mse_loss ? vgm.mse : vgm.bce;
-        double msp = use_mse_loss ? vsp.mse : vsp.bce;
-        if (vgm.count > 0 && vsp.count > 0) return 0.5 * mgm + 0.5 * msp;
-        return (vgm.count > 0) ? mgm : msp;
-    };
-
-    double best_val_metric = 1e9;
-    int best_epoch = 0;
-    std::memcpy(best_net.get(), net.get(), sizeof(FloatNnueV2));
-
-    std::mt19937_64 shuffle_rng(seed + 101);
-    const size_t n_train = train_idx.size();
-    const size_t steps_per_epoch = (n_train + static_cast<size_t>(batch_size) - 1) / static_cast<size_t>(batch_size);
-    const size_t total_steps = static_cast<size_t>(epochs) * steps_per_epoch;
-    const size_t warmup_steps = std::min<size_t>(steps_per_epoch / 2, 200);
-    const float lr_min = lr * 0.02f;
-
-    constexpr float BETA1 = 0.9f;
-    constexpr float BETA2 = 0.999f;
-    constexpr float EPS   = 1e-8f;
-    constexpr size_t FT_TOTAL = static_cast<size_t>(INPUT_SIZE) * HIDDEN_V2;
-    constexpr size_t OW_TOTAL = static_cast<size_t>(BUCKETS_V2) * 2ULL * HIDDEN_V2;
-    size_t global_step = 0;
-
-    auto t_train_start = std::chrono::steady_clock::now();
-
-    for (int ep = 1; ep <= epochs; ++ep) {
-        auto t_ep0 = std::chrono::steady_clock::now();
-        std::shuffle(train_idx.begin(), train_idx.end(), shuffle_rng);
-
-        double train_loss_sum = 0.0;
-        std::vector<double> t_loss(static_cast<size_t>(threads), 0.0);
-
-        for (size_t b_start = 0; b_start < n_train; b_start += static_cast<size_t>(batch_size)) {
-            const size_t b_end = std::min(b_start + static_cast<size_t>(batch_size), n_train);
-            const size_t b_len = b_end - b_start;
-            ++global_step;
-
-            float lr_now = lr;
-            if (warmup_steps > 0 && global_step <= warmup_steps) {
-                lr_now = lr * static_cast<float>(global_step) / static_cast<float>(warmup_steps);
-            } else {
-                double prog = static_cast<double>(global_step - warmup_steps) /
-                              static_cast<double>(std::max<size_t>(1, total_steps - warmup_steps));
-                prog = std::clamp(prog, 0.0, 1.0);
-                lr_now = lr_min + 0.5f * (lr - lr_min) * static_cast<float>(1.0 + std::cos(PI_VAL * prog));
-            }
-
-            const FloatNnueV2* fwd_net = net.get();
-            if (use_qat) {
-                net->quantize_shadow(*qnet, false);
-                fwd_net = qnet.get();
-            }
-
-            pool.run([&](int tid) {
-                auto& g = *tgrads[static_cast<size_t>(tid)];
-                g.zero();
-                size_t lo = b_start + (b_len * static_cast<size_t>(tid)) / static_cast<size_t>(threads);
-                size_t hi = b_start + (b_len * static_cast<size_t>(tid + 1)) / static_cast<size_t>(threads);
-                double local_loss = 0.0;
-                for (size_t k = lo; k < hi; ++k) {
-                    local_loss += forward_backward_sample_v2(*fwd_net, samples[train_idx[k]], use_mse_loss, residual_mode, g);
-                }
-                t_loss[static_cast<size_t>(tid)] = local_loss;
-            });
-
-            for (int t = 0; t < threads; ++t) train_loss_sum += t_loss[static_cast<size_t>(t)];
-
-            const float inv_bs = 1.0f / static_cast<float>(b_len);
-            const float inv_b1_corr = 1.0f / (1.0f - std::pow(BETA1, static_cast<float>(global_step)));
-            const float inv_b2_corr = 1.0f / (1.0f - std::pow(BETA2, static_cast<float>(global_step)));
-
-            pool.run([&](int tid) {
-                size_t lo = (FT_TOTAL * static_cast<size_t>(tid)) / static_cast<size_t>(threads);
-                size_t hi = (FT_TOTAL * static_cast<size_t>(tid + 1)) / static_cast<size_t>(threads);
-                lo &= ~size_t(7);
-                if (tid + 1 < threads) hi &= ~size_t(7);
-                adamw_update_slice(net->ft_w, adam->m_ft_w, adam->v_ft_w, g_ftw_ptrs,
-                                   lo, hi - lo, inv_bs, lr_now, weight_decay,
-                                   BETA1, BETA2, inv_b1_corr, inv_b2_corr, EPS, FT_FLOAT_CLAMP);
-            });
-
-            adamw_update_slice(net->ft_b, adam->m_ft_b, adam->v_ft_b, g_ftb_ptrs,
-                               0, HIDDEN_V2, inv_bs, lr_now, 0.0f,
-                               BETA1, BETA2, inv_b1_corr, inv_b2_corr, EPS, FT_FLOAT_CLAMP);
-            adamw_update_slice(&net->out_w[0][0][0], &adam->m_out_w[0][0][0], &adam->v_out_w[0][0][0], g_ow_ptrs,
-                               0, OW_TOTAL, inv_bs, lr_now, weight_decay,
-                               BETA1, BETA2, inv_b1_corr, inv_b2_corr, EPS, OUT_W_FLOAT_CLAMP);
-
-            for (int b = 0; b < BUCKETS_V2; ++b) {
-                float g_ob = 0.0f;
-                for (int t = 0; t < threads; ++t) g_ob += tgrads[static_cast<size_t>(t)]->d_out_b[b];
-                g_ob *= inv_bs;
-                adam->m_out_b[b] = BETA1 * adam->m_out_b[b] + (1.0f - BETA1) * g_ob;
-                adam->v_out_b[b] = BETA2 * adam->v_out_b[b] + (1.0f - BETA2) * g_ob * g_ob;
-                float mhat_ob = adam->m_out_b[b] * inv_b1_corr;
-                float vhat_ob = adam->v_out_b[b] * inv_b2_corr;
-                net->out_b[b] = std::clamp(net->out_b[b] - lr_now * mhat_ob / (std::sqrt(vhat_ob) + EPS),
-                                           -OUT_B_FLOAT_CLAMP, OUT_B_FLOAT_CLAMP);
-            }
-        }
-
-        auto t_ep1 = std::chrono::steady_clock::now();
-        double ep_sec = std::chrono::duration<double>(t_ep1 - t_ep0).count();
-        double pos_per_sec = static_cast<double>(n_train) / std::max(1e-6, ep_sec);
-        double train_loss = train_loss_sum / static_cast<double>(n_train);
-
-        if (ep % eval_every == 0 || ep == epochs) {
-            net->quantize_shadow(*qnet, true);
-            EvalMetrics vgm = evaluate_float_split_v2(*qnet, samples, val_gm_idx, residual_mode, pool);
-            EvalMetrics vsp = evaluate_float_split_v2(*qnet, samples, val_sp_idx, residual_mode, pool);
-            double metric = combined_metric(vgm, vsp);
-            bool is_best = metric < best_val_metric;
-            if (is_best) {
-                best_val_metric = metric;
-                best_epoch = ep;
-                std::memcpy(best_net.get(), qnet.get(), sizeof(FloatNnueV2));
-            }
-            std::cout << "Epoch " << std::setw(2) << ep << "/" << epochs
-                      << " | tr=" << std::fixed << std::setprecision(5) << train_loss
-                      << " | gm_mse=" << std::setprecision(6) << vgm.mse
-                      << " gm_rmse=" << std::setprecision(1) << vgm.rmse_cp
-                      << " | sp_mse=" << std::setprecision(6) << vsp.mse
-                      << " sp_rmse=" << std::setprecision(1) << vsp.rmse_cp
-                      << " | " << std::setprecision(0) << pos_per_sec << " pos/s ("
-                      << std::setprecision(1) << ep_sec << "s)"
-                      << (is_best ? " *" : "") << "\n" << std::flush;
-        }
-    }
-
-    double train_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_train_start).count();
-
-    best_net->clamp_weights();
-    std::string export_err;
-    if (!export_vnnue_v2_atomic(*best_net, out_path, residual_mode, &export_err)) {
-        std::cerr << "Error exporting .vnnue: " << export_err << "\n";
-        return 1;
-    }
-
-    std::string load_err;
-    auto qw = nnue::load_weights(out_path, &load_err);
-    if (!qw) {
-        std::cerr << "Error reloading exported .vnnue: " << load_err << "\n";
-        return 1;
-    }
-
-    const auto& parity_split = !val_gm_idx.empty() ? val_gm_idx : val_sp_idx;
-    ParitySummary psum = verify_float_vs_quantized_generic(*qw, best_net.get(), samples, parity_split, 2000);
-    EvalMetrics q_gm = evaluate_quantized_split(*qw, samples, val_gm_idx, pool);
-    EvalMetrics q_sp = evaluate_quantized_split(*qw, samples, val_sp_idx, pool);
-    nnue::ParityReport inc_rep = nnue::run_parity_check(qw, 10000);
-    const size_t file_bytes = residual_mode ? nnue::FILE_BYTES_V3_256_8 : nnue::FILE_BYTES_V2_256_8;
-
-    std::cout << "\n=== FINAL TRAINED NNUE " << (residual_mode ? "v3-RESIDUAL" : "v2")
-              << " (" << out_path << ", " << file_bytes << " B) ===\n"
-              << "Best epoch      : " << best_epoch << "/" << epochs << " (train_sec="
-              << std::fixed << std::setprecision(1) << train_sec << "s)\n"
-              << std::setprecision(6)
-              << "GM Val NNUE     : bce=" << q_gm.bce << " mse=" << q_gm.mse
-              << " rmse=" << std::setprecision(1) << q_gm.rmse_cp << " std=" << q_gm.std_pred() << "\n"
-              << std::setprecision(6)
-              << "GM Val Classical: bce=" << lstats.classical_gm_val.bce << " mse=" << lstats.classical_gm_val.mse
-              << " rmse=" << std::setprecision(1) << lstats.classical_gm_val.rmse_cp
-              << " std=" << lstats.classical_gm_val.std_pred() << "\n"
-              << std::setprecision(6)
-              << "SP Val NNUE     : bce=" << q_sp.bce << " mse=" << q_sp.mse
-              << " rmse=" << std::setprecision(1) << q_sp.rmse_cp << " std=" << q_sp.std_pred() << "\n"
-              << std::setprecision(6)
-              << "SP Val Classical: bce=" << lstats.classical_sp_val.bce << " mse=" << lstats.classical_sp_val.mse
-              << " rmse=" << std::setprecision(1) << lstats.classical_sp_val.rmse_cp
-              << " std=" << lstats.classical_sp_val.std_pred() << "\n"
-              << "Parity (2000)   : max_diff=" << psum.max_float_int_diff << " cp"
-              << " | mean_diff=" << std::setprecision(4) << psum.mean_float_int_diff << " cp"
-              << " | simd_vs_scalar=" << psum.max_simd_scalar_diff
-              << " | inc_10k=" << (inc_rep.passed ? "PASS" : "FAIL")
-              << " | status=" << ((psum.passed && inc_rep.passed) ? "PASS" : "FAIL") << "\n";
-
-    print_sanity_table(*qw);
-
-    if (!out_json.empty()) {
-        std::ofstream jf(out_json);
-        if (jf) {
-            jf << std::fixed << std::setprecision(6)
-               << "{\n"
-               << "  \"out_path\": \"" << out_path << "\",\n"
-               << "  \"format_version\": " << (residual_mode ? 3 : 2) << ",\n"
-               << "  \"residual\": " << (residual_mode ? "true" : "false") << ",\n"
-               << "  \"file_bytes\": " << file_bytes << ",\n"
-               << "  \"arch\": \"(768->256)x2->8\",\n"
-               << "  \"train_samples\": " << train_idx.size() << ",\n"
-               << "  \"val_gm_samples\": " << val_gm_idx.size() << ",\n"
-               << "  \"val_sp_samples\": " << val_sp_idx.size() << ",\n"
-               << "  \"gm_val_mse\": " << q_gm.mse << ",\n"
-               << "  \"gm_val_rmse_cp\": " << std::setprecision(2) << q_gm.rmse_cp << ",\n"
-               << std::setprecision(6)
-               << "  \"classical_gm_val_mse\": " << lstats.classical_gm_val.mse << ",\n"
-               << "  \"sp_val_mse\": " << q_sp.mse << ",\n"
-               << "  \"sp_val_rmse_cp\": " << std::setprecision(2) << q_sp.rmse_cp << ",\n"
-               << std::setprecision(6)
-               << "  \"classical_sp_val_mse\": " << lstats.classical_sp_val.mse << ",\n"
-               << "  \"parity_max_diff_cp\": " << psum.max_float_int_diff << ",\n"
-               << "  \"parity_simd_vs_scalar\": " << psum.max_simd_scalar_diff << ",\n"
-               << "  \"parity_passed\": " << ((psum.passed && inc_rep.passed) ? "true" : "false") << "\n"
-               << "}\n";
-        }
-    }
-
-    return (psum.passed && inc_rep.passed) ? 0 : 2;
+    return run_training_loop_t<256>(cfg, samples, train_idx, val_gm_idx, val_sp_idx, lstats);
 }

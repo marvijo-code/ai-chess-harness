@@ -87,7 +87,7 @@ std::string executable_dir(const std::string& argv0) {
 }
 
 // =========================================================================
-// Templated Vectorized Accumulator Kernels (H = 256 or 512, bit-identical)
+// Templated Vectorized Accumulator Kernels (H = 128, 256, or 512, bit-identical)
 // =========================================================================
 
 template <int H>
@@ -304,9 +304,7 @@ void acc_add_add_sub_sub_t(const int16_t* src, int16_t* dst,
 }
 
 template <int H>
-int evaluate_simd_t(const NnueWeights& weights, const NnueAccumulator& acc, Color stm, int bucket) {
-    const int16_t* acc_us = acc.values[stm];
-    const int16_t* acc_them = acc.values[~stm];
+int evaluate_simd_flat_t(const NnueWeights& weights, const int16_t* acc_us, const int16_t* acc_them, int bucket) {
     const int16_t* w_us = weights.out_weights[bucket][0];
     const int16_t* w_them = weights.out_weights[bucket][1];
 
@@ -316,33 +314,41 @@ int evaluate_simd_t(const NnueWeights& weights, const NnueAccumulator& acc, Colo
     __m256i sum_us_v = _mm256_setzero_si256();
     __m256i sum_them_v = _mm256_setzero_si256();
 
-    for (int i = 0; i < H; i += 16) {
-        __m256i au = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc_us + i));
-        __m256i at = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc_them + i));
-        __m256i wu = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_us + i));
-        __m256i wt = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_them + i));
+    for (int i = 0; i < H; i += 32) {
+        __m256i au0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc_us + i));
+        __m256i at0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc_them + i));
+        __m256i wu0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_us + i));
+        __m256i wt0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_them + i));
 
-        __m256i vu = _mm256_min_epi16(_mm256_max_epi16(au, zero), qa);
-        __m256i vt = _mm256_min_epi16(_mm256_max_epi16(at, zero), qa);
+        __m256i au1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc_us + i + 16));
+        __m256i at1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc_them + i + 16));
+        __m256i wu1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_us + i + 16));
+        __m256i wt1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_them + i + 16));
 
-        __m256i p_us = _mm256_madd_epi16(vu, _mm256_mullo_epi16(vu, wu));
-        __m256i p_them = _mm256_madd_epi16(vt, _mm256_mullo_epi16(vt, wt));
+        __m256i vu0 = _mm256_min_epi16(_mm256_max_epi16(au0, zero), qa);
+        __m256i vt0 = _mm256_min_epi16(_mm256_max_epi16(at0, zero), qa);
+        __m256i vu1 = _mm256_min_epi16(_mm256_max_epi16(au1, zero), qa);
+        __m256i vt1 = _mm256_min_epi16(_mm256_max_epi16(at1, zero), qa);
 
-        sum_us_v = _mm256_add_epi32(sum_us_v, p_us);
-        sum_them_v = _mm256_add_epi32(sum_them_v, p_them);
+        __m256i p_us0 = _mm256_madd_epi16(vu0, _mm256_mullo_epi16(vu0, wu0));
+        __m256i p_them0 = _mm256_madd_epi16(vt0, _mm256_mullo_epi16(vt0, wt0));
+        __m256i p_us1 = _mm256_madd_epi16(vu1, _mm256_mullo_epi16(vu1, wu1));
+        __m256i p_them1 = _mm256_madd_epi16(vt1, _mm256_mullo_epi16(vt1, wt1));
+
+        sum_us_v = _mm256_add_epi32(sum_us_v, _mm256_add_epi32(p_us0, p_us1));
+        sum_them_v = _mm256_add_epi32(sum_them_v, _mm256_add_epi32(p_them0, p_them1));
     }
 
-    alignas(32) int32_t lanes_us[8];
-    alignas(32) int32_t lanes_them[8];
-    _mm256_store_si256(reinterpret_cast<__m256i*>(lanes_us), sum_us_v);
-    _mm256_store_si256(reinterpret_cast<__m256i*>(lanes_them), sum_them_v);
+    // Safe 128-bit fold (max |lane| <= 1.06e9 < INT32_MAX even for H=512), then exact int64 horizontal sum
+    __m128i us_128 = _mm_add_epi32(_mm256_castsi256_si128(sum_us_v), _mm256_extracti128_si256(sum_us_v, 1));
+    __m128i th_128 = _mm_add_epi32(_mm256_castsi256_si128(sum_them_v), _mm256_extracti128_si256(sum_them_v, 1));
+    alignas(16) int32_t lu[4];
+    alignas(16) int32_t lt[4];
+    _mm_store_si128(reinterpret_cast<__m128i*>(lu), us_128);
+    _mm_store_si128(reinterpret_cast<__m128i*>(lt), th_128);
 
-    int64_t sum_us = 0;
-    int64_t sum_them = 0;
-    for (int k = 0; k < 8; ++k) {
-        sum_us += lanes_us[k];
-        sum_them += lanes_them[k];
-    }
+    int64_t sum_us = static_cast<int64_t>(lu[0]) + lu[1] + lu[2] + lu[3];
+    int64_t sum_them = static_cast<int64_t>(lt[0]) + lt[1] + lt[2] + lt[3];
 #elif defined(__SSE2__) || defined(_M_X64)
     const __m128i zero = _mm_setzero_si128();
     const __m128i qa = _mm_set1_epi16(static_cast<int16_t>(QA));
@@ -370,12 +376,8 @@ int evaluate_simd_t(const NnueWeights& weights, const NnueAccumulator& acc, Colo
     _mm_store_si128(reinterpret_cast<__m128i*>(lanes_us), sum_us_v);
     _mm_store_si128(reinterpret_cast<__m128i*>(lanes_them), sum_them_v);
 
-    int64_t sum_us = 0;
-    int64_t sum_them = 0;
-    for (int k = 0; k < 4; ++k) {
-        sum_us += lanes_us[k];
-        sum_them += lanes_them[k];
-    }
+    int64_t sum_us = static_cast<int64_t>(lanes_us[0]) + lanes_us[1] + lanes_us[2] + lanes_us[3];
+    int64_t sum_them = static_cast<int64_t>(lanes_them[0]) + lanes_them[1] + lanes_them[2] + lanes_them[3];
 #else
     int64_t sum_us = 0;
     int64_t sum_them = 0;
@@ -389,6 +391,101 @@ int evaluate_simd_t(const NnueWeights& weights, const NnueAccumulator& acc, Colo
 
     int64_t total = sum_us + sum_them + static_cast<int64_t>(weights.out_biases[bucket]) * QA;
     return static_cast<int>((total * weights.eval_scale) / (static_cast<int64_t>(QA) * QA * QB));
+}
+
+template <int H>
+void apply_delta_flat_t(const NnueWeights& weights,
+                        const int16_t* src_w, const int16_t* src_b,
+                        int16_t* dst_w, int16_t* dst_b,
+                        const NnueDelta& delta) {
+    if (delta.num_add == 1 && delta.num_sub == 1) {
+        acc_add_sub_t<H>(src_w, dst_w,
+                         weights.ft_row(delta.add_feat[WHITE][0]),
+                         weights.ft_row(delta.sub_feat[WHITE][0]));
+        acc_add_sub_t<H>(src_b, dst_b,
+                         weights.ft_row(delta.add_feat[BLACK][0]),
+                         weights.ft_row(delta.sub_feat[BLACK][0]));
+    } else if (delta.num_add == 1 && delta.num_sub == 2) {
+        acc_add_sub_sub_t<H>(src_w, dst_w,
+                             weights.ft_row(delta.add_feat[WHITE][0]),
+                             weights.ft_row(delta.sub_feat[WHITE][0]),
+                             weights.ft_row(delta.sub_feat[WHITE][1]));
+        acc_add_sub_sub_t<H>(src_b, dst_b,
+                             weights.ft_row(delta.add_feat[BLACK][0]),
+                             weights.ft_row(delta.sub_feat[BLACK][0]),
+                             weights.ft_row(delta.sub_feat[BLACK][1]));
+    } else if (delta.num_add == 2 && delta.num_sub == 2) {
+        acc_add_add_sub_sub_t<H>(src_w, dst_w,
+                                 weights.ft_row(delta.add_feat[WHITE][0]),
+                                 weights.ft_row(delta.add_feat[WHITE][1]),
+                                 weights.ft_row(delta.sub_feat[WHITE][0]),
+                                 weights.ft_row(delta.sub_feat[WHITE][1]));
+        acc_add_add_sub_sub_t<H>(src_b, dst_b,
+                                 weights.ft_row(delta.add_feat[BLACK][0]),
+                                 weights.ft_row(delta.add_feat[BLACK][1]),
+                                 weights.ft_row(delta.sub_feat[BLACK][0]),
+                                 weights.ft_row(delta.sub_feat[BLACK][1]));
+    } else {
+        std::memcpy(dst_w, src_w, static_cast<size_t>(H) * sizeof(int16_t));
+        std::memcpy(dst_b, src_b, static_cast<size_t>(H) * sizeof(int16_t));
+    }
+}
+
+void refresh_flat(const NnueWeights& weights, const Position& pos, int16_t* dst_w, int16_t* dst_b) {
+    const int H = weights.hidden_size;
+    std::memcpy(dst_w, weights.ft_biases, static_cast<size_t>(H) * sizeof(int16_t));
+    std::memcpy(dst_b, weights.ft_biases, static_cast<size_t>(H) * sizeof(int16_t));
+
+    Bitboard occ = pos.pieces();
+    if (H == 128) {
+        while (occ) {
+            Square sq = bb::pop_lsb(occ);
+            Piece p = pos.piece_on(sq);
+            acc_add_inplace_t<128>(dst_w, weights.ft_row(feature_index(WHITE, p, sq)));
+            acc_add_inplace_t<128>(dst_b, weights.ft_row(feature_index(BLACK, p, sq)));
+        }
+    } else if (H == 256) {
+        while (occ) {
+            Square sq = bb::pop_lsb(occ);
+            Piece p = pos.piece_on(sq);
+            acc_add_inplace_t<256>(dst_w, weights.ft_row(feature_index(WHITE, p, sq)));
+            acc_add_inplace_t<256>(dst_b, weights.ft_row(feature_index(BLACK, p, sq)));
+        }
+    } else {
+        while (occ) {
+            Square sq = bb::pop_lsb(occ);
+            Piece p = pos.piece_on(sq);
+            acc_add_inplace_t<512>(dst_w, weights.ft_row(feature_index(WHITE, p, sq)));
+            acc_add_inplace_t<512>(dst_b, weights.ft_row(feature_index(BLACK, p, sq)));
+        }
+    }
+}
+
+inline void apply_delta_flat(const NnueWeights& weights,
+                             const int16_t* src_w, const int16_t* src_b,
+                             int16_t* dst_w, int16_t* dst_b,
+                             const NnueDelta& delta) {
+    if (weights.hidden_size == 128) {
+        apply_delta_flat_t<128>(weights, src_w, src_b, dst_w, dst_b, delta);
+    } else if (weights.hidden_size == 256) {
+        apply_delta_flat_t<256>(weights, src_w, src_b, dst_w, dst_b, delta);
+    } else {
+        apply_delta_flat_t<512>(weights, src_w, src_b, dst_w, dst_b, delta);
+    }
+}
+
+inline int evaluate_flat(const NnueWeights& weights, const int16_t* acc_w, const int16_t* acc_b,
+                         Color stm, int piece_count) {
+    const int bucket = output_bucket(piece_count, weights.out_buckets);
+    const int16_t* acc_us = (stm == WHITE) ? acc_w : acc_b;
+    const int16_t* acc_them = (stm == WHITE) ? acc_b : acc_w;
+    if (weights.hidden_size == 128) {
+        return evaluate_simd_flat_t<128>(weights, acc_us, acc_them, bucket);
+    }
+    if (weights.hidden_size == 256) {
+        return evaluate_simd_flat_t<256>(weights, acc_us, acc_them, bucket);
+    }
+    return evaluate_simd_flat_t<512>(weights, acc_us, acc_them, bucket);
 }
 
 } // namespace
@@ -409,7 +506,7 @@ std::string find_default_eval_file(const std::string& argv0) {
     std::vector<fs::path> candidates;
 
     std::string exe_dir = executable_dir(argv0);
-    static const char* NAMES[3] = {"vijo-neo-v3-res.vnnue", "vijo-neo-v2.vnnue", "vijo-neo-v1.vnnue"};
+    static const char* NAMES[4] = {"vijo-neo-v4-res.vnnue", "vijo-neo-v3-res.vnnue", "vijo-neo-v2.vnnue", "vijo-neo-v1.vnnue"};
     for (const char* name : NAMES) {
         if (!exe_dir.empty()) {
             fs::path ed(exe_dir);
@@ -470,7 +567,9 @@ std::shared_ptr<const NnueWeights> load_weights(const std::string& path, std::st
             return fail("unsupported .vnnue v2/v3 version: " + std::to_string(version));
         }
         if (input_size != static_cast<uint32_t>(INPUT_SIZE)) return fail("invalid input_size");
-        if (hidden_size != 256u && hidden_size != 512u) return fail("invalid v2 hidden_size (expected 256 or 512)");
+        if (hidden_size != 128u && hidden_size != 256u && hidden_size != 512u) {
+            return fail("invalid v2/v3 hidden_size (expected 128, 256, or 512)");
+        }
         if (out_buckets < 1u || out_buckets > static_cast<uint32_t>(MAX_OUT_BUCKETS)) return fail("invalid out_buckets");
         if (qa != static_cast<uint32_t>(QA)) return fail("invalid QA");
         if (qb != static_cast<uint32_t>(QB)) return fail("invalid QB");
@@ -597,95 +696,13 @@ std::shared_ptr<const NnueWeights> load_weights(const std::string& path, std::st
 }
 
 void refresh(const NnueWeights& weights, const Position& pos, NnueAccumulator& acc) {
-    const int H = weights.hidden_size;
-    std::memcpy(acc.values[WHITE], weights.ft_biases, static_cast<size_t>(H) * sizeof(int16_t));
-    std::memcpy(acc.values[BLACK], weights.ft_biases, static_cast<size_t>(H) * sizeof(int16_t));
-
-    Bitboard occ = pos.pieces();
-    if (H == 256) {
-        while (occ) {
-            Square sq = bb::pop_lsb(occ);
-            Piece p = pos.piece_on(sq);
-            acc_add_inplace_t<256>(acc.values[WHITE], weights.ft_row(feature_index(WHITE, p, sq)));
-            acc_add_inplace_t<256>(acc.values[BLACK], weights.ft_row(feature_index(BLACK, p, sq)));
-        }
-    } else {
-        while (occ) {
-            Square sq = bb::pop_lsb(occ);
-            Piece p = pos.piece_on(sq);
-            acc_add_inplace_t<512>(acc.values[WHITE], weights.ft_row(feature_index(WHITE, p, sq)));
-            acc_add_inplace_t<512>(acc.values[BLACK], weights.ft_row(feature_index(BLACK, p, sq)));
-        }
-    }
+    refresh_flat(weights, pos, acc.values[WHITE], acc.values[BLACK]);
 }
 
 void apply_delta(const NnueWeights& weights, const NnueAccumulator& src,
                  NnueAccumulator& dst, const NnueDelta& delta) {
-    if (weights.hidden_size == 256) {
-        if (delta.num_add == 1 && delta.num_sub == 1) {
-            acc_add_sub_t<256>(src.values[WHITE], dst.values[WHITE],
-                               weights.ft_row(delta.add_feat[WHITE][0]),
-                               weights.ft_row(delta.sub_feat[WHITE][0]));
-            acc_add_sub_t<256>(src.values[BLACK], dst.values[BLACK],
-                               weights.ft_row(delta.add_feat[BLACK][0]),
-                               weights.ft_row(delta.sub_feat[BLACK][0]));
-        } else if (delta.num_add == 1 && delta.num_sub == 2) {
-            acc_add_sub_sub_t<256>(src.values[WHITE], dst.values[WHITE],
-                                   weights.ft_row(delta.add_feat[WHITE][0]),
-                                   weights.ft_row(delta.sub_feat[WHITE][0]),
-                                   weights.ft_row(delta.sub_feat[WHITE][1]));
-            acc_add_sub_sub_t<256>(src.values[BLACK], dst.values[BLACK],
-                                   weights.ft_row(delta.add_feat[BLACK][0]),
-                                   weights.ft_row(delta.sub_feat[BLACK][0]),
-                                   weights.ft_row(delta.sub_feat[BLACK][1]));
-        } else if (delta.num_add == 2 && delta.num_sub == 2) {
-            acc_add_add_sub_sub_t<256>(src.values[WHITE], dst.values[WHITE],
-                                       weights.ft_row(delta.add_feat[WHITE][0]),
-                                       weights.ft_row(delta.add_feat[WHITE][1]),
-                                       weights.ft_row(delta.sub_feat[WHITE][0]),
-                                       weights.ft_row(delta.sub_feat[WHITE][1]));
-            acc_add_add_sub_sub_t<256>(src.values[BLACK], dst.values[BLACK],
-                                       weights.ft_row(delta.add_feat[BLACK][0]),
-                                       weights.ft_row(delta.add_feat[BLACK][1]),
-                                       weights.ft_row(delta.sub_feat[BLACK][0]),
-                                       weights.ft_row(delta.sub_feat[BLACK][1]));
-        } else {
-            std::memcpy(dst.values[WHITE], src.values[WHITE], 256 * sizeof(int16_t));
-            std::memcpy(dst.values[BLACK], src.values[BLACK], 256 * sizeof(int16_t));
-        }
-        return;
-    }
-
-    if (delta.num_add == 1 && delta.num_sub == 1) {
-        acc_add_sub_t<512>(src.values[WHITE], dst.values[WHITE],
-                           weights.ft_row(delta.add_feat[WHITE][0]),
-                           weights.ft_row(delta.sub_feat[WHITE][0]));
-        acc_add_sub_t<512>(src.values[BLACK], dst.values[BLACK],
-                           weights.ft_row(delta.add_feat[BLACK][0]),
-                           weights.ft_row(delta.sub_feat[BLACK][0]));
-    } else if (delta.num_add == 1 && delta.num_sub == 2) {
-        acc_add_sub_sub_t<512>(src.values[WHITE], dst.values[WHITE],
-                               weights.ft_row(delta.add_feat[WHITE][0]),
-                               weights.ft_row(delta.sub_feat[WHITE][0]),
-                               weights.ft_row(delta.sub_feat[WHITE][1]));
-        acc_add_sub_sub_t<512>(src.values[BLACK], dst.values[BLACK],
-                               weights.ft_row(delta.add_feat[BLACK][0]),
-                               weights.ft_row(delta.sub_feat[BLACK][0]),
-                               weights.ft_row(delta.sub_feat[BLACK][1]));
-    } else if (delta.num_add == 2 && delta.num_sub == 2) {
-        acc_add_add_sub_sub_t<512>(src.values[WHITE], dst.values[WHITE],
-                                   weights.ft_row(delta.add_feat[WHITE][0]),
-                                   weights.ft_row(delta.add_feat[WHITE][1]),
-                                   weights.ft_row(delta.sub_feat[WHITE][0]),
-                                   weights.ft_row(delta.sub_feat[WHITE][1]));
-        acc_add_add_sub_sub_t<512>(src.values[BLACK], dst.values[BLACK],
-                                   weights.ft_row(delta.add_feat[BLACK][0]),
-                                   weights.ft_row(delta.add_feat[BLACK][1]),
-                                   weights.ft_row(delta.sub_feat[BLACK][0]),
-                                   weights.ft_row(delta.sub_feat[BLACK][1]));
-    } else {
-        std::memcpy(&dst, &src, sizeof(NnueAccumulator));
-    }
+    apply_delta_flat(weights, src.values[WHITE], src.values[BLACK],
+                     dst.values[WHITE], dst.values[BLACK], delta);
 }
 
 void apply_move(const NnueWeights& weights, const Position& pos_before, Move m,
@@ -695,28 +712,66 @@ void apply_move(const NnueWeights& weights, const Position& pos_before, Move m,
 }
 
 void NnueAccStack::reset(const NnueWeights& weights, const Position& root_pos) {
-    refresh(weights, root_pos, entries_[0].acc);
-    entries_[0].delta.num_add = 0;
-    entries_[0].delta.num_sub = 0;
-    entries_[0].computed = true;
-    for (int i = 1; i < STACK_SIZE; ++i) {
-        entries_[i].computed = false;
-    }
+    stride_ = weights.hidden_size;
+    slot_[0] = 0;
+    recs_[0] = {};
+    has_delta_[0] = 0;
+    computed_[0] = 1;
+    refresh_flat(weights, root_pos, slot_ptr(0, WHITE), slot_ptr(0, BLACK));
+    std::memset(computed_ + 1, 0, static_cast<size_t>(STACK_SIZE - 1));
 }
 
-const NnueAccumulator& NnueAccStack::ensure_computed(const NnueWeights& weights, int ply) {
-    if (entries_[ply].computed) {
-        return entries_[ply].acc;
+void NnueAccStack::ensure_computed_ptrs(const NnueWeights& weights, int ply,
+                                        const int16_t*& out_w, const int16_t*& out_b) {
+    if (!computed_[ply]) {
+        int base = ply - 1;
+        while (base > 0 && !computed_[base]) {
+            --base;
+        }
+        for (int p = base + 1; p <= ply; ++p) {
+            int prev_slot = slot_[p - 1];
+            if (has_delta_[p]) {
+                const NnueDelta& d = deltas_[p];
+                if (d.num_add == 0 && d.num_sub == 0) {
+                    slot_[p] = static_cast<uint8_t>(prev_slot);
+                } else {
+                    slot_[p] = static_cast<uint8_t>(p);
+                    apply_delta_flat(weights,
+                                     slot_ptr(prev_slot, WHITE), slot_ptr(prev_slot, BLACK),
+                                     slot_ptr(p, WHITE), slot_ptr(p, BLACK), d);
+                }
+            } else if (recs_[p].move == MOVE_NONE) {
+                // Zero-copy null move aliasing!
+                slot_[p] = static_cast<uint8_t>(prev_slot);
+            } else {
+                slot_[p] = static_cast<uint8_t>(p);
+                NnueDelta d = decode_move_rec(recs_[p]);
+                apply_delta_flat(weights,
+                                 slot_ptr(prev_slot, WHITE), slot_ptr(prev_slot, BLACK),
+                                 slot_ptr(p, WHITE), slot_ptr(p, BLACK), d);
+            }
+            computed_[p] = 1;
+        }
     }
-    int base = ply - 1;
-    while (base > 0 && !entries_[base].computed) {
-        --base;
-    }
-    for (int p = base + 1; p <= ply; ++p) {
-        apply_delta(weights, entries_[p - 1].acc, entries_[p].acc, entries_[p].delta);
-        entries_[p].computed = true;
-    }
-    return entries_[ply].acc;
+    int s = slot_[ply];
+    out_w = slot_ptr(s, WHITE);
+    out_b = slot_ptr(s, BLACK);
+}
+
+int NnueAccStack::evaluate_ply(const NnueWeights& weights, int ply, Color stm, int piece_count) {
+    const int16_t* acc_w = nullptr;
+    const int16_t* acc_b = nullptr;
+    ensure_computed_ptrs(weights, ply, acc_w, acc_b);
+    return evaluate_flat(weights, acc_w, acc_b, stm, piece_count);
+}
+
+void NnueAccStack::materialize_to(const NnueWeights& weights, int ply, NnueAccumulator& out) {
+    const int16_t* acc_w = nullptr;
+    const int16_t* acc_b = nullptr;
+    ensure_computed_ptrs(weights, ply, acc_w, acc_b);
+    const size_t bytes = static_cast<size_t>(weights.hidden_size) * sizeof(int16_t);
+    std::memcpy(out.values[WHITE], acc_w, bytes);
+    std::memcpy(out.values[BLACK], acc_b, bytes);
 }
 
 int evaluate_scalar(const NnueWeights& weights, const NnueAccumulator& acc, Color stm, int piece_count) {
@@ -741,11 +796,7 @@ int evaluate_scalar(const NnueWeights& weights, const NnueAccumulator& acc, Colo
 }
 
 int evaluate(const NnueWeights& weights, const NnueAccumulator& acc, Color stm, int piece_count) {
-    const int bucket = output_bucket(piece_count, weights.out_buckets);
-    if (weights.hidden_size == 256) {
-        return evaluate_simd_t<256>(weights, acc, stm, bucket);
-    }
-    return evaluate_simd_t<512>(weights, acc, stm, bucket);
+    return evaluate_flat(weights, acc.values[WHITE], acc.values[BLACK], stm, piece_count);
 }
 
 bool write_synthetic_vnnue(const std::string& path, bool include_reserved_field, uint64_t seed) {
@@ -803,20 +854,21 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
     std::shared_ptr<const NnueWeights> weights = weights_opt;
     if (!weights) {
         auto synthetic = std::make_shared<NnueWeights>();
-        synthetic->hidden_size = HIDDEN_SIZE_V2;
+        synthetic->hidden_size = HIDDEN_SIZE_V3;
         synthetic->out_buckets = OUT_BUCKETS_V2;
         synthetic->eval_scale = EVAL_SCALE;
-        synthetic->format_version = FORMAT_VERSION_V2;
+        synthetic->format_version = FORMAT_VERSION_V3;
+        synthetic->flags = FLAG_RESIDUAL;
         uint64_t rng = 0x56494A4F3032ULL;
-        for (size_t i = 0; i < static_cast<size_t>(INPUT_SIZE) * HIDDEN_SIZE_V2; ++i) {
+        for (size_t i = 0; i < static_cast<size_t>(INPUT_SIZE) * HIDDEN_SIZE_V3; ++i) {
             synthetic->ft_weights[i] = static_cast<int16_t>(static_cast<int>(splitmix64(rng) % 193ULL) - 96);
         }
-        for (int i = 0; i < HIDDEN_SIZE_V2; ++i) {
+        for (int i = 0; i < HIDDEN_SIZE_V3; ++i) {
             synthetic->ft_biases[i] = static_cast<int16_t>(static_cast<int>(splitmix64(rng) % 129ULL) - 32);
         }
         for (int b = 0; b < OUT_BUCKETS_V2; ++b) {
             for (int p = 0; p < 2; ++p) {
-                for (int i = 0; i < HIDDEN_SIZE_V2; ++i) {
+                for (int i = 0; i < HIDDEN_SIZE_V3; ++i) {
                     synthetic->out_weights[b][p][i] = static_cast<int16_t>(static_cast<int>(splitmix64(rng) % 255ULL) - 127);
                 }
             }
@@ -852,7 +904,8 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
         int ply = 0;
         int max_walk = std::min(80, MAX_PLY - 4);
         while (ply < max_walk && rep.plies_checked < target_plies) {
-            const NnueAccumulator& inc_acc = stack->ensure_computed(*weights, ply);
+            NnueAccumulator inc_acc{};
+            stack->materialize_to(*weights, ply, inc_acc);
             refresh(*weights, pos, ref_acc);
 
             for (int c = 0; c < COLOR_NB; ++c) {
@@ -863,7 +916,7 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
             }
 
             const int pc = bb::popcount(pos.pieces());
-            int cp_simd = evaluate(*weights, inc_acc, pos.side_to_move(), pc);
+            int cp_simd = stack->evaluate_ply(*weights, ply, pos.side_to_move(), pc);
             int cp_scalar = evaluate_scalar(*weights, ref_acc, pos.side_to_move(), pc);
             int cp_diff = std::abs(cp_simd - cp_scalar);
             if (cp_diff > rep.max_cp_diff) rep.max_cp_diff = cp_diff;
@@ -873,7 +926,8 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
             if (!pos.in_check() && ply + 1 < max_walk && (rep.plies_checked % 17 == 0)) {
                 stack->push_null(ply + 1);
                 pos.make_null_move();
-                const NnueAccumulator& null_acc = stack->ensure_computed(*weights, ply + 1);
+                NnueAccumulator null_acc{};
+                stack->materialize_to(*weights, ply + 1, null_acc);
                 refresh(*weights, pos, ref_acc);
                 for (int c = 0; c < COLOR_NB; ++c) {
                     for (int i = 0; i < H; ++i) {
@@ -882,7 +936,7 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
                     }
                 }
                 const int npc = bb::popcount(pos.pieces());
-                int null_simd = evaluate(*weights, null_acc, pos.side_to_move(), npc);
+                int null_simd = stack->evaluate_ply(*weights, ply + 1, pos.side_to_move(), npc);
                 int null_scalar = evaluate_scalar(*weights, ref_acc, pos.side_to_move(), npc);
                 int ndiff = std::abs(null_simd - null_scalar);
                 if (ndiff > rep.max_cp_diff) rep.max_cp_diff = ndiff;
@@ -907,7 +961,7 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
                 }
             }
 
-            stack->push_delta(ply + 1, make_delta(pos, chosen));
+            stack->push_move(ply + 1, chosen, pos.piece_on(move_from(chosen)), pos.piece_on(move_to(chosen)));
             pos.make_move(chosen);
             ++ply;
 
@@ -916,7 +970,7 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
                 movegen::generate_legal(pos, list2);
                 if (list2.count > 0) {
                     Move chosen2 = list2.moves[splitmix64(rng) % static_cast<uint64_t>(list2.count)];
-                    stack->push_delta(ply + 1, make_delta(pos, chosen2));
+                    stack->push_move(ply + 1, chosen2, pos.piece_on(move_from(chosen2)), pos.piece_on(move_to(chosen2)));
                     pos.make_move(chosen2);
                     ++ply;
                 }
