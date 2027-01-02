@@ -107,6 +107,7 @@ def play_game(match: ladder.Match, publisher: ladder.Publisher, spec: dict, numb
         ply = match.moved(game, board, move, comment, elapsed, info)
         thought = ladder.thinking_text(mover, board, move, info, comment)
         board.push(move)
+        match.think(game, board)        # the next side is on the move while this ply is on show
         publisher.changed({"tournament_id": match.id, "game": game["id"], "ply": ply, "from": 0, "text": thought})
         if stop_event.wait(max(0.0, ply_ms / 1000 - (time.monotonic() - shown_at))):
             raise ladder.Stopped
