@@ -116,7 +116,6 @@ PuctSearcher::PuctSearcher(std::atomic<bool>& stop_flag)
       guard_searcher_(guard_tt_, guard_stop_) {
     guard_tt_.resize(16);
     guard_searcher_.set_threads(1);
-    guard_searcher_.set_use_nnue(false);
     nodes_.reserve(4096);
     edges_.reserve(16384);
 }
@@ -219,6 +218,55 @@ bool PuctSearcher::auto_load_explainer_model(const std::string& argv0) {
         }
     }
     return false;
+}
+
+bool PuctSearcher::set_eval_file(const std::string& path, std::string* error_out) {
+    bool ok = guard_searcher_.set_eval_file(path, error_out);
+    guard_tt_.clear();
+    guard_searcher_.clear();
+    if (ok) {
+        eval_file_path_ = path;
+    } else {
+        eval_file_path_.clear();
+    }
+    return ok;
+}
+
+bool PuctSearcher::auto_load_eval_file(const std::string& argv0) {
+    if (!eval_file_path_.empty()) return guard_searcher_.nnue_weights() != nullptr;
+    std::vector<std::filesystem::path> candidates;
+    if (!argv0.empty()) {
+        std::error_code ec;
+        auto exe_dir = std::filesystem::weakly_canonical(argv0, ec).parent_path();
+        if (!exe_dir.empty()) {
+            candidates.push_back(exe_dir / "nets" / "vijo-neo-v1.vnnue");
+            candidates.push_back(exe_dir / "vijo-neo-v1.vnnue");
+            candidates.push_back(exe_dir / ".." / "nets" / "vijo-neo-v1.vnnue");
+            candidates.push_back(exe_dir / ".." / ".." / "nets" / "vijo-neo-v1.vnnue");
+            candidates.push_back(exe_dir / ".." / ".." / "weights" / "vijo-neo-v1.vnnue");
+        }
+    }
+    candidates.push_back("nets/vijo-neo-v1.vnnue");
+    candidates.push_back("vijo-neo-v1.vnnue");
+    candidates.push_back("engines/uci-vijo-neo/nets/vijo-neo-v1.vnnue");
+    candidates.push_back("weights/vijo-neo-v1.vnnue");
+    for (const auto& cand : candidates) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(cand, ec) && !ec) {
+            auto canon = std::filesystem::weakly_canonical(cand, ec);
+            std::string resolved = ec ? cand.string() : canon.string();
+            if (set_eval_file(resolved, nullptr)) return true;
+        }
+    }
+    return false;
+}
+
+void PuctSearcher::set_use_nnue(bool enable) {
+    if (enable != guard_searcher_.use_nnue()) {
+        guard_searcher_.set_use_nnue(enable);
+        guard_tt_.clear();
+        guard_searcher_.clear();
+    }
 }
 
 void PuctSearcher::emit_move_explanation(const Position& pos, const PuctResult& res) {
@@ -595,6 +643,7 @@ PuctResult PuctSearcher::search_hybrid(
                       << " wdl=" << res.wdl_permille[0] << "/" << res.wdl_permille[1] << "/" << res.wdl_permille[2]
                       << " mlh=" << std::fixed << std::setprecision(1) << res.mlh
                       << " tf_ms=" << res.tf_eval_ms << " tf_pick=0"
+                      << " nnue=" << (nnue_active() ? "1" : "0")
                       << " model=" << res.model_label << " simd=" << simd_backend_name() << "\n";
             if (cfg.explain_moves) emit_move_explanation(pos, res);
             std::cout << "bestmove " << move_to_uci(only) << std::endl;
@@ -625,7 +674,9 @@ PuctResult PuctSearcher::search_hybrid(
                           << " rss_mb=" << std::fixed << std::setprecision(1) << get_rss_mb()
                           << " top_policy=" << format_top_policy(res.top_policy)
                           << " wdl=1000/0/0 mlh=1.0 tf_ms=" << res.tf_eval_ms
-                          << " tf_pick=0 guard=mate1 model=" << res.model_label
+                          << " tf_pick=0 guard=mate1"
+                          << " nnue=" << (nnue_active() ? "1" : "0")
+                          << " model=" << res.model_label
                           << " simd=" << simd_backend_name() << "\n";
                 if (cfg.explain_moves) emit_move_explanation(pos, res);
                 std::cout << "bestmove " << move_to_uci(m1) << std::endl;
@@ -907,6 +958,7 @@ PuctResult PuctSearcher::search_hybrid(
                   << " mlh=" << std::fixed << std::setprecision(1) << res.mlh
                   << " tf_ms=" << res.tf_eval_ms
                   << " tf_pick=" << (res.tf_hybrid_pick ? "1" : "0")
+                  << " nnue=" << (nnue_active() ? "1" : "0")
                   << " model=" << res.model_label
                   << " simd=" << simd_backend_name()
                   << "\n";
@@ -981,6 +1033,7 @@ PuctResult PuctSearcher::search(
                 std::cout << "info string vijo_neo version=0.3.0-tf mode=transformer_puct nodes=1 rss_mb="
                           << std::fixed << std::setprecision(1) << get_rss_mb()
                           << " top_policy=" << move_to_uci(m1) << ":1.00 wdl=1000/0/0 mlh=1.0"
+                          << " nnue=" << (nnue_active() ? "1" : "0")
                           << " model=" << res.model_label << " guard=mate1 simd=" << simd_backend_name() << "\n";
                 if (cfg.explain_moves) {
                     emit_move_explanation(pos, res);
@@ -1023,6 +1076,7 @@ PuctResult PuctSearcher::search(
                           << std::fixed << std::setprecision(1) << get_rss_mb()
                           << " top_policy=" << move_to_uci(res.best_move) << ":1.00 wdl=1000/0/0 mlh="
                           << std::fixed << std::setprecision(1) << res.mlh
+                          << " nnue=" << (nnue_active() ? "1" : "0")
                           << " model=" << res.model_label << " guard=forced_mate simd=" << simd_backend_name() << "\n";
                 if (cfg.explain_moves) {
                     emit_move_explanation(pos, res);
@@ -1286,6 +1340,7 @@ PuctResult PuctSearcher::search(
                   << " top_policy=" << format_top_policy(res.top_policy)
                   << " wdl=" << res.wdl_permille[0] << "/" << res.wdl_permille[1] << "/" << res.wdl_permille[2]
                   << " mlh=" << std::fixed << std::setprecision(1) << res.mlh
+                  << " nnue=" << (nnue_active() ? "1" : "0")
                   << " model=" << res.model_label
                   << " guard_depth=" << cfg.tactical_guard_depth
                   << " guard_override=" << (res.tactical_override ? "1" : "0")

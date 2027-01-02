@@ -79,6 +79,13 @@ public:
     bool explainer_loaded() const { return slm_runtime_ != nullptr; }
     const std::string& explainer_model_path() const { return explainer_model_path_; }
 
+    bool set_eval_file(const std::string& path, std::string* error_out = nullptr);
+    bool auto_load_eval_file(const std::string& argv0 = "");
+    void set_use_nnue(bool enable);
+    bool use_nnue() const { return guard_searcher_.use_nnue(); }
+    bool nnue_active() const { return guard_searcher_.nnue_active(); }
+    const std::string& eval_file_path() const { return eval_file_path_; }
+
     PuctResult search(
         Position pos,
         const SearchLimits& limits,
@@ -136,6 +143,7 @@ private:
     EvalScratch scratch_;
     std::shared_ptr<const TransformerWeights> weights_;
     std::string model_path_;
+    std::string eval_file_path_;
     std::unique_ptr<vijo_slm::SlmRuntime> slm_runtime_;
     std::string explainer_model_path_;
 

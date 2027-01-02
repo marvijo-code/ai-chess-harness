@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Google Colab Pro+ L4 GPU launcher for uci-vijo-neo NNUE v1 datagen and training.
 
-Packages engines/uci-vijo-neo/{src,nnue_train} plus optional local datagen shards
-and optional prior .vnnue / .pt checkpoint into a self-contained tar bundle, then
-dispatches it to Colab Pro+ GPU (L4 default, T4 fallback) via render_colab_pro.py.
+Packages engines/uci-vijo-neo/{src,nnue_train} plus optional local datagen shards,
+GM/master .pgn/.pgn.gz/.pgn.zst [%eval ...] archives, and optional prior .vnnue / .pt
+checkpoint into a self-contained tar bundle, then dispatches it to Colab Pro+ GPU
+(L4 default, T4 fallback) via render_colab_pro.py.
 
 On Colab Pro+:
   1. Verifies real CUDA GPU availability (refuses CPU fallback).
-  2. Optionally compiles vijo_datagen natively and runs multi-threaded C++20 self-play
+  2. Converts bundled PGN archives with [%eval ...] into a 32-byte .bin shard via
+     pgn_to_vnnue_shard.py if provided.
+  3. Optionally compiles vijo_datagen natively and runs multi-threaded C++20 self-play
      data generation (supporting --eval-file for Wave 3 iterative RL).
-  3. Trains the (768 -> 512)x2 -> 1 SCReLU NNUE on CUDA GPU via train_nnue_v1.py.
-  4. Runs verify_parity.py to prove exact 0 cp Python <-> C++ integer parity and
+  4. Trains the (768 -> 512)x2 -> 1 SCReLU NNUE on CUDA GPU via train_nnue_v1.py.
+  5. Runs verify_parity.py to prove exact 0 cp Python <-> C++ integer parity and
      exact 789,538-byte .vnnue v1 layout before returning artifacts.
 
 On the host:
@@ -155,6 +158,7 @@ def main() -> int:
     engine_dir = WORK / "engines" / "uci-vijo-neo"
     nnue_dir = engine_dir / "nnue_train"
     shards_dir = WORK / "shards"
+    pgn_dir = WORK / "pgns"
     shards_dir.mkdir(parents=True, exist_ok=True)
 
     summary: dict = {
@@ -164,10 +168,59 @@ def main() -> int:
         "gpu_name": gpu_name,
         "torch_version": str(torch.__version__),
         "cpu_count": cpu_count,
+        "pgn_dataset": None,
         "datagen": None,
         "training": None,
         "parity": None,
     }
+
+    # Convert bundled GM/master [%eval ...] PGNs into a 32-byte NNUE shard if present
+    pgn_files = sorted(
+        p for p in pgn_dir.glob("*")
+        if p.is_file() and (
+            p.suffix.lower() == ".pgn"
+            or p.name.lower().endswith(".pgn.gz")
+            or p.name.lower().endswith(".pgn.zst")
+        )
+    ) if pgn_dir.is_dir() else []
+    if pgn_files:
+        try:
+            import chess  # noqa: F401
+        except ImportError:
+            run_step([sys.executable, "-m", "pip", "install", "-q", "python-chess", "zstandard"])
+        pgn_shard = shards_dir / "pgn_gm_eval.bin"
+        pgn_cmd = [
+            sys.executable,
+            str(nnue_dir / "pgn_to_vnnue_shard.py"),
+            "--pgn",
+            *[str(p) for p in pgn_files],
+            "--out",
+            str(pgn_shard),
+            "--min-ply",
+            str(int(cfg.get("pgn_min_ply", 8))),
+            "--max-abs-cp",
+            str(int(cfg.get("pgn_max_abs_cp", 1500))),
+            "--max-samples",
+            str(int(cfg.get("pgn_max_samples", 1_000_000))),
+            "--max-per-game",
+            str(int(cfg.get("pgn_max_per_game", 40))),
+            "--min-mover-elo",
+            str(int(cfg.get("pgn_min_mover_elo", 2400))),
+            "--max-blunder-cp",
+            str(int(cfg.get("pgn_max_blunder_cp", 150))),
+            "--seed",
+            str(int(cfg.get("seed", 42))),
+            "--skip-checks" if bool(cfg.get("pgn_skip_checks", True)) else "--no-skip-checks",
+            "--skip-captures" if bool(cfg.get("pgn_skip_captures", True)) else "--no-skip-captures",
+        ]
+        rc, raw = run_step(pgn_cmd, cwd=nnue_dir)
+        if rc != 0 or not pgn_shard.is_file() or pgn_shard.stat().st_size < 32:
+            summary["ok"] = False
+            summary["error"] = f"pgn_convert_failed_rc_{rc}"
+            summary["pgn_dataset"] = {"ok": False, "output_tail": raw[-800:]}
+            (OUT / "colab_nnue_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+            return 1
+        summary["pgn_dataset"] = parse_json_tail(raw)
 
     datagen_games = int(cfg.get("datagen_games", 0))
     if datagen_games > 0:
@@ -322,11 +375,12 @@ def pack_colab_bundle(
     tar_path: Path,
     engine_dir: Path = ENGINE_DIR,
     shards: list[Path] | None = None,
+    pgns: list[Path] | None = None,
     eval_file: Path | None = None,
     resume_checkpoint: Path | None = None,
     job_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Pack uci-vijo-neo C++ sources, nnue_train scripts, and optional shards into tar_path."""
+    """Pack uci-vijo-neo C++ sources, nnue_train scripts, and optional shards/PGNs into tar_path."""
     tar_path.parent.mkdir(parents=True, exist_ok=True)
     src_dir = engine_dir / "src"
     nnue_dir = engine_dir / "nnue_train"
@@ -363,7 +417,14 @@ def pack_colab_bundle(
                     tf.add(p, arcname=arc)
                     included.append(arc)
 
-            for fname in ("Makefile", "datagen.cpp", "format.py", "train_nnue_v1.py", "verify_parity.py"):
+            for fname in (
+                "Makefile",
+                "datagen.cpp",
+                "format.py",
+                "pgn_to_vnnue_shard.py",
+                "train_nnue_v1.py",
+                "verify_parity.py",
+            ):
                 p = nnue_dir / fname
                 if p.is_file():
                     arc = f"engines/uci-vijo-neo/nnue_train/{fname}"
@@ -374,6 +435,12 @@ def pack_colab_bundle(
                 if shard.is_file() and shard.stat().st_size >= 32:
                     arc = f"shards/local_{idx:03d}_{shard.name}"
                     tf.add(shard, arcname=arc)
+                    included.append(arc)
+
+            for idx, pgn in enumerate(pgns or []):
+                if pgn.is_file() and pgn.stat().st_size > 0:
+                    arc = f"pgns/gm_{idx:03d}_{pgn.name}"
+                    tf.add(pgn, arcname=arc)
                     included.append(arc)
 
             if eval_file is not None and eval_file.is_file():
@@ -484,10 +551,11 @@ def evaluate_and_promote(
 def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
     """Bundle and dispatch uci-vijo-neo NNUE v1 training to Colab Pro+ GPU."""
     shard_paths = [Path(s) for s in (args.shards or [])]
-    if args.datagen_games <= 0 and not shard_paths:
+    pgn_paths = [Path(p) for p in (args.pgns or [])]
+    if args.pack_only is None and args.datagen_games <= 0 and not shard_paths and not pgn_paths:
         return {
             "ok": False,
-            "error": "Must provide either --datagen-games > 0 or at least one --shards .bin file",
+            "error": "Must provide --datagen-games > 0, at least one --shards .bin file, or at least one --pgns archive",
         }
 
     existing_manifest = args.out_dir / f"{args.net_name}.manifest.json"
@@ -505,6 +573,14 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
         "datagen_nodes": int(args.datagen_nodes),
         "datagen_hash_mb": int(args.datagen_hash_mb),
         "datagen_seed": int(args.datagen_seed),
+        "pgn_max_samples": int(args.pgn_max_samples),
+        "pgn_min_ply": int(args.pgn_min_ply),
+        "pgn_max_abs_cp": int(args.pgn_max_abs_cp),
+        "pgn_max_per_game": int(args.pgn_max_per_game),
+        "pgn_min_mover_elo": int(args.pgn_min_mover_elo),
+        "pgn_max_blunder_cp": int(args.pgn_max_blunder_cp),
+        "pgn_skip_checks": bool(args.pgn_skip_checks),
+        "pgn_skip_captures": bool(args.pgn_skip_captures),
         "epochs": int(args.epochs),
         "batch_size": int(args.batch_size),
         "lr": float(args.lr),
@@ -522,6 +598,7 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             tar_path=args.pack_only,
             engine_dir=args.engine_dir,
             shards=shard_paths,
+            pgns=pgn_paths,
             eval_file=args.eval_file,
             resume_checkpoint=args.resume_checkpoint,
             job_config=job_config,
@@ -546,6 +623,7 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             tar_path=tar_path,
             engine_dir=args.engine_dir,
             shards=shard_paths,
+            pgns=pgn_paths,
             eval_file=args.eval_file,
             resume_checkpoint=args.resume_checkpoint,
             job_config=job_config,
@@ -607,6 +685,7 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             "bundle_bytes": bundle_info["bytes"],
             "gpu_name": summary.get("gpu_name", ""),
             "elapsed_seconds": summary.get("elapsed_seconds"),
+            "pgn_dataset": summary.get("pgn_dataset"),
             "datagen": summary.get("datagen"),
             "promotion": promo,
         }
@@ -620,8 +699,34 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Destination dir for promoted .vnnue + manifest")
     p.add_argument("--net-name", type=str, default="vijo-neo-v1.vnnue", help="Output .vnnue filename")
     p.add_argument("--shards", nargs="*", default=[], help="Optional pre-generated local .bin datagen shards to bundle")
+    p.add_argument(
+        "--pgns",
+        nargs="*",
+        default=[],
+        help="Optional GM/master .pgn, .pgn.gz, or .pgn.zst files with [%eval ...] to convert on Colab",
+    )
     p.add_argument("--eval-file", type=Path, default=None, help="Optional .vnnue eval file for Wave 3 iterative self-play")
     p.add_argument("--resume-checkpoint", type=Path, default=None, help="Optional PyTorch .pt checkpoint to resume")
+
+    # PGN [%eval ...] conversion controls
+    p.add_argument("--pgn-max-samples", type=int, default=1_000_000, help="Max samples extracted from bundled PGNs")
+    p.add_argument("--pgn-min-ply", type=int, default=8, help="Min game ply for PGN samples (default: 8)")
+    p.add_argument("--pgn-max-abs-cp", type=int, default=1500, help="Max |eval| cp for PGN samples (default: 1500)")
+    p.add_argument("--pgn-max-per-game", type=int, default=40, help="Max subsampled positions per PGN game (default: 40)")
+    p.add_argument("--pgn-min-mover-elo", type=int, default=2400, help="Min mover Elo for PGN samples (default: 2400)")
+    p.add_argument("--pgn-max-blunder-cp", type=int, default=150, help="Max blunder drop cp in PGN filter (default: 150)")
+    p.add_argument(
+        "--pgn-skip-checks",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Skip in-check PGN positions (default: True)",
+    )
+    p.add_argument(
+        "--pgn-skip-captures",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Skip capture/promotion PGN positions (default: True)",
+    )
 
     # Colab datagen controls
     p.add_argument("--datagen-games", type=int, default=2000, help="Self-play games to generate on Colab VM (0 to skip)")
