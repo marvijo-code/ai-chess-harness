@@ -3,6 +3,7 @@
 #include "position.hpp"
 #include "types.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -10,15 +11,23 @@
 
 namespace vijo::nnue {
 
-// Frozen .vnnue v1 architecture constants: Perspective HalfKP-768 (768 -> 512)x2 -> 1 SCReLU
-constexpr int INPUT_SIZE  = 768;
-constexpr int HIDDEN_SIZE = 512;
-constexpr int QA          = 255;
-constexpr int QB          = 64;
-constexpr int EVAL_SCALE  = 400;
+// Supported .vnnue architectures:
+//   v1 ("VNNUE01\0"): Perspective HalfKP-768 (768 -> 512)x2 -> 1 SCReLU (789,538 / 789,542 B)
+//   v2 ("VNNUE02\0"): Perspective HalfKP-768 (768 -> 256|512)x2 -> B SCReLU (B in 1..8 piece-count buckets)
+constexpr int INPUT_SIZE      = 768;
+constexpr int MAX_HIDDEN_SIZE = 512;
+constexpr int HIDDEN_SIZE     = 512; // v1 default hidden size
+constexpr int HIDDEN_SIZE_V2  = 256; // v2 fast L2-resident hidden size
+constexpr int MAX_OUT_BUCKETS = 8;
+constexpr int OUT_BUCKETS_V2  = 8;
+constexpr int QA              = 255;
+constexpr int QB              = 64;
+constexpr int EVAL_SCALE      = 400;
 
-constexpr uint32_t FORMAT_VERSION = 1;
-constexpr char FORMAT_MAGIC[8] = {'V', 'N', 'N', 'U', 'E', '0', '1', '\0'};
+constexpr uint32_t FORMAT_VERSION    = 1;
+constexpr uint32_t FORMAT_VERSION_V2 = 2;
+constexpr char FORMAT_MAGIC[8]    = {'V', 'N', 'N', 'U', 'E', '0', '1', '\0'};
+constexpr char FORMAT_MAGIC_V2[8] = {'V', 'N', 'N', 'U', 'E', '0', '2', '\0'};
 
 constexpr size_t PAYLOAD_BYTES =
     static_cast<size_t>(INPUT_SIZE) * HIDDEN_SIZE * sizeof(int16_t) + // 786,432
@@ -26,12 +35,28 @@ constexpr size_t PAYLOAD_BYTES =
     static_cast<size_t>(2) * HIDDEN_SIZE * sizeof(int16_t) +          //   2,048
     sizeof(int16_t);                                                  //       2
 
-// Accept both 32-byte header (magic + 6 uint32 = 789,538 B) and
-// 36-byte header (magic + 6 uint32 + uint32 reserved = 789,542 B).
+// v1 accepts both 32-byte header (789,538 B) and 36-byte header (789,542 B).
 constexpr size_t HEADER_BYTES_32  = 32;
 constexpr size_t HEADER_BYTES_36  = 36;
 constexpr size_t FILE_BYTES_V1_32 = HEADER_BYTES_32 + PAYLOAD_BYTES; // 789,538
 constexpr size_t FILE_BYTES_V1_36 = HEADER_BYTES_36 + PAYLOAD_BYTES; // 789,542
+
+constexpr size_t payload_bytes_v2(int hidden_size, int out_buckets) {
+    return (static_cast<size_t>(INPUT_SIZE) * static_cast<size_t>(hidden_size) +
+            static_cast<size_t>(hidden_size) +
+            static_cast<size_t>(out_buckets) * 2ULL * static_cast<size_t>(hidden_size) +
+            static_cast<size_t>(out_buckets)) * sizeof(int16_t);
+}
+
+constexpr size_t FILE_BYTES_V2_256_8 = HEADER_BYTES_36 + payload_bytes_v2(HIDDEN_SIZE_V2, OUT_BUCKETS_V2); // 401,972
+
+// Piece-count output bucket index in [0..num_buckets-1]
+inline int output_bucket(int piece_count, int num_buckets) {
+    if (num_buckets <= 1) return 0;
+    int div = (32 + num_buckets - 1) / num_buckets; // 4 for 8 buckets
+    int b = (std::max(piece_count, 2) - 2) / div;
+    return std::clamp(b, 0, num_buckets - 1);
+}
 
 // Perspective feature index in [0..767]:
 //   rel_color = (piece_color == persp) ? 0 : 1
@@ -46,20 +71,23 @@ inline int feature_index(Color persp, Piece p, Square sq) {
 }
 
 struct alignas(32) NnueWeights {
-    alignas(32) int16_t ft_weights[INPUT_SIZE * HIDDEN_SIZE];
-    alignas(32) int16_t ft_biases[HIDDEN_SIZE];
-    alignas(32) int16_t out_weights[2][HIDDEN_SIZE];
-    int16_t out_bias = 0;
+    alignas(32) int16_t ft_weights[INPUT_SIZE * MAX_HIDDEN_SIZE];
+    alignas(32) int16_t ft_biases[MAX_HIDDEN_SIZE];
+    alignas(32) int16_t out_weights[MAX_OUT_BUCKETS][2][MAX_HIDDEN_SIZE];
+    int16_t out_biases[MAX_OUT_BUCKETS] = {};
+    int32_t hidden_size = HIDDEN_SIZE;
+    int32_t out_buckets = 1;
     int32_t eval_scale = EVAL_SCALE;
+    uint32_t format_version = FORMAT_VERSION;
     std::string path;
 
     const int16_t* ft_row(int feat) const {
-        return ft_weights + static_cast<size_t>(feat) * HIDDEN_SIZE;
+        return ft_weights + static_cast<size_t>(feat) * static_cast<size_t>(hidden_size);
     }
 };
 
 struct alignas(32) NnueAccumulator {
-    alignas(32) int16_t values[COLOR_NB][HIDDEN_SIZE];
+    alignas(32) int16_t values[COLOR_NB][MAX_HIDDEN_SIZE];
 };
 
 struct NnueDelta {
@@ -160,10 +188,10 @@ private:
     Entry entries_[STACK_SIZE];
 };
 
-// Load a .vnnue v1 weight file into an immutable shared_ptr (returns nullptr on error).
+// Load a .vnnue v1 or v2 weight file into an immutable shared_ptr (returns nullptr on error).
 std::shared_ptr<const NnueWeights> load_weights(const std::string& path, std::string* error_out = nullptr);
 
-// Probe default weights path relative to the executable and working directory.
+// Probe default weights path relative to the executable and working directory (v2 preferred, v1 fallback).
 std::string find_default_eval_file(const std::string& argv0 = "");
 
 // Full accumulator refresh from position.
@@ -176,10 +204,10 @@ void apply_delta(const NnueWeights& weights, const NnueAccumulator& src, NnueAcc
 void apply_move(const NnueWeights& weights, const Position& pos_before, Move m, const NnueAccumulator& src, NnueAccumulator& dst);
 
 // Fast SIMD forward pass (AVX2 -> SSE2 -> scalar fallback, bit-identical to scalar).
-int evaluate(const NnueWeights& weights, const NnueAccumulator& acc, Color stm);
+int evaluate(const NnueWeights& weights, const NnueAccumulator& acc, Color stm, int piece_count = 32);
 
 // Exact scalar reference forward pass (used for parity verification and fallback).
-int evaluate_scalar(const NnueWeights& weights, const NnueAccumulator& acc, Color stm);
+int evaluate_scalar(const NnueWeights& weights, const NnueAccumulator& acc, Color stm, int piece_count = 32);
 
 // Active SIMD backend label ("AVX2", "SSE2", or "SCALAR").
 const char* simd_backend_name();

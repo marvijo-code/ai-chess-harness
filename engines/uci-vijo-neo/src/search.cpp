@@ -355,7 +355,7 @@ void Searcher::set_use_nnue(bool enable) {
 int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply) const {
     if (w.active_nnue) {
         const nnue::NnueAccumulator& acc = w.nnue_stack->ensure_computed(*w.active_nnue, ply);
-        int cp = nnue::evaluate(*w.active_nnue, acc, pos.side_to_move());
+        int cp = nnue::evaluate(*w.active_nnue, acc, pos.side_to_move(), bb::popcount(pos.pieces()));
         int hmc = pos.halfmove_clock();
         if (hmc > 20) {
             cp = (cp * (200 - std::min(hmc, 100))) / 180;
@@ -369,7 +369,7 @@ int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply, int alp
     if (w.active_nnue) {
         if (was_lazy) *was_lazy = false;
         const nnue::NnueAccumulator& acc = w.nnue_stack->ensure_computed(*w.active_nnue, ply);
-        int cp = nnue::evaluate(*w.active_nnue, acc, pos.side_to_move());
+        int cp = nnue::evaluate(*w.active_nnue, acc, pos.side_to_move(), bb::popcount(pos.pieces()));
         int hmc = pos.halfmove_clock();
         if (hmc > 20) {
             cp = (cp * (200 - std::min(hmc, 100))) / 180;
