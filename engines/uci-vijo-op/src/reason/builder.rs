@@ -51,7 +51,7 @@ impl Mind {
 
     /// A few plies of the moves that the cards propose, then the local check.
     /// Never all moves: a card that already answers a move ends it here.
-    fn probe(&mut self, b: &Board, mut alpha: i32, beta: i32, reach: i32, ply: usize, trail: &mut Trail) -> i32 {
+    pub(super) fn probe(&mut self, b: &Board, mut alpha: i32, beta: i32, reach: i32, ply: usize, trail: &mut Trail) -> i32 {
         trail.len = 0;
         if reach <= 0 || ply >= MAX_PLY - 20 {
             return self.check(b, alpha, beta, super::tune(4, 2.0) as i32, ply, trail);
@@ -72,13 +72,18 @@ impl Mind {
         }
         let known = hit.map_or(Move::NONE, |h| h.mv);
         let calm = first_look(b);
+        // Far enough ahead that no small thing wrong here can matter.
+        let sure = super::tune(16, 90.0) as i32;
+        if sure > 0 && !b.in_check() && beta - alpha == 1 && reach <= 7 && !is_mate(beta) && calm - sure * reach >= beta {
+            return (calm + beta) / 2;
+        }
         let (mut pass, mut threat) = (None, None);
         let mut best = -MATE + ply as i32;
         if !b.in_check() && self.parts.threat {
             let idle = self.look(b, Move::NONE);
             let mut tail = Trail::EMPTY;
             let bar = alpha.max(-MATE_BOUND).min(calm - 400);
-            let v = -self.probe(&idle, -beta, -bar, reach - 2, ply + 1, &mut tail);
+            let v = -self.probe(&idle, -beta, -bar, reach - super::tune(17, 3.0) as i32 - reach / 4, ply + 1, &mut tail);
             if self.stopped {
                 return 0;
             }
@@ -95,7 +100,7 @@ impl Mind {
             }
         }
         let shown = if self.parts.repair { threat } else { None };
-        let mut moves = self.candidates(b, calm, pass, shown.as_ref());
+        let mut moves = self.candidates(b, calm, pass, shown.as_ref(), reach);
         if moves.is_empty() {
             return if b.in_check() { -MATE + ply as i32 } else { 0 };
         }
@@ -112,20 +117,36 @@ impl Mind {
             let child = self.look(b, c.mv);
             let mut tail = Trail::EMPTY;
             let mut score = -INF;
-            if i > 0 && beta - alpha > 1 {
-                score = -self.probe(&child, -alpha - 1, -alpha, reach - 1, ply + 1, &mut tail);
+            let less = if reach >= 3 && i >= 3 && !child.in_check() { 1 + (i >= 8) as i32 } else { 0 };
+            if i > 0 && (beta - alpha > 1 || less > 0) {
+                score = -self.probe(&child, -alpha - 1, -alpha, reach - 1 - less, ply + 1, &mut tail);
+                if score > alpha && less > 0 {
+                    score = -self.probe(&child, -alpha - 1, -alpha, reach - 1, ply + 1, &mut tail);
+                }
             }
-            if i == 0 || beta - alpha == 1 || score > alpha && score < beta {
+            if i == 0 || beta - alpha == 1 && less == 0 || score > alpha && score < beta {
                 score = -self.probe(&child, -beta, -alpha, reach - 1, ply + 1, &mut tail);
             }
             if self.stopped {
                 return 0;
+            }
+            if self.parts.reuse && score <= alpha && reach >= 2 && !is_mate(score) {
+                let piece = b.piece_on(c.mv.from());
+                if let Some(card) = Card::build(&child, c.mv, piece, score, tail.as_slice(), reach - 1 - less) {
+                    self.store.keep(card);
+                }
             }
             if score > best {
                 best = score;
                 trail.set(c.mv, &tail);
                 alpha = alpha.max(score);
                 if score >= beta {
+                    if !c.mv.is_noisy() {
+                        self.store.praise(b, c.mv, reach);
+                        for t in &moves[..i] {
+                            self.store.blame(b, t.mv, reach);
+                        }
+                    }
                     break;
                 }
             }

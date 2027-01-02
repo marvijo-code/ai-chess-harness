@@ -47,7 +47,7 @@ fn exchange(b: &Board, m: Move) -> i32 {
 
 impl Mind {
     /// `calm` is the first impression, `pass` what remains if we do nothing.
-    pub(super) fn candidates(&mut self, b: &Board, calm: i32, pass: Option<i32>, threat: Option<&Card>) -> Vec<Cand> {
+    pub(super) fn candidates(&mut self, b: &Board, calm: i32, pass: Option<i32>, threat: Option<&Card>, reach: i32) -> Vec<Cand> {
         let us = b.us();
         let attacked = b.threats(us ^ 1);
         let floor = pass.unwrap_or(calm).min(calm);
@@ -90,7 +90,8 @@ impl Mind {
                 value += 40;
             }
             if self.parts.reuse {
-                if let Some(c) = self.store.answer(b, m, &after) {
+                value += self.store.credit(b, m) * super::tune(18, 40.0) as i32 / 1024;
+                if let Some(c) = self.store.answer(b, m, &after).filter(|c| c.depth as i32 + super::tune(19, 3.0) as i32 >= reach) {
                     let known = c.score + after.material(us) - c.material;
                     if known + 60 < value {
                         value = known;

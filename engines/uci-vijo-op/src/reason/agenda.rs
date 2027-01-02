@@ -26,6 +26,8 @@ pub struct Spot {
     pub value: i32,
     /// Questions asked below this position.
     pub effort: u32,
+    /// What the first question said. Holds until enough moves were asked.
+    pub first: i32,
     pub opened: bool,
     /// Game over or a certain draw.
     pub closed: bool,
@@ -52,6 +54,7 @@ impl Mind {
             board,
             value: 0,
             effort: 1,
+            first: 0,
             opened: false,
             closed: false,
             floor: -INF,
@@ -71,6 +74,7 @@ impl Mind {
                 s.value = 0;
             }
         }
+        s.first = s.value;
         tree.spots.push(s);
         (tree.spots.len() - 1) as u32
     }
@@ -95,7 +99,14 @@ impl Mind {
             }
         }
         let shown = if self.parts.repair { threat.as_ref() } else { None };
-        let moves = self.candidates(&board, calm, pass, shown);
+        let mut moves = self.candidates(&board, calm, pass, shown, 0);
+        if super::tune(12, 1.0) > 0.0 {
+            let (first, trail) = (tree.spots[at as usize].first, tree.spots[at as usize].trail);
+            if let Some(c) = trail.as_slice().first().and_then(|&m| moves.iter_mut().find(|c| c.mv == m)) {
+                c.value = first;
+                c.weight = c.weight.max(super::tune(13, 0.5));
+            }
+        }
         let s = &mut tree.spots[at as usize];
         s.opened = true;
         s.floor = floor;
@@ -181,6 +192,8 @@ impl Mind {
         s.moves[i].value = value;
         s.effort += 1;
         let asked = s.moves.iter().filter(|c| c.child != NONE).map(|c| c.value).max().unwrap_or(-INF);
+        let count = s.moves.iter().filter(|c| c.child != NONE).count();
+        let asked = if (count as f32) < super::tune(14, 3.0) && !is_mate(asked) { asked.max(s.first) } else { asked };
         s.value = if super::tune(5, 1.0) > 0.0 && s.floor > -MATE_BOUND && !is_mate(asked) { asked.max(s.floor) } else { asked };
     }
 
@@ -204,6 +217,14 @@ impl Mind {
             return out;
         }
         out.best = legal[0];
+        if super::tune(15, 0.0) > 0.0 {
+            let r = self.rounds(root, 60, |_, _| true);
+            out.best = r.moves[0].mv;
+            out.score = r.moves[0].value;
+            out.depth = r.reach;
+            out.nodes = self.nodes;
+            return out;
+        }
         let mut tree = Tree { spots: Vec::with_capacity(1 << 12) };
         self.add(&mut tree, *root, 0);
         tree.spots[0].closed = false;
