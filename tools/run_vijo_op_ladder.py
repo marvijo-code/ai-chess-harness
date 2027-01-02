@@ -148,7 +148,8 @@ class Engine:
     def start(self) -> None:
         self.close()
         # Own session: Ctrl-C in the terminal must reach the runner, not kill an engine in the middle of a game.
-        self.proc = subprocess.Popen([str(self.path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        command = [sys.executable, str(self.path)] if self.path.suffix == ".py" else [str(self.path)]
+        self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
                                      bufsize=1, start_new_session=True)
         self.lines: queue.Queue[str | None] = queue.Queue()
