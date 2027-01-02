@@ -95,7 +95,7 @@ void UciEngine::handle_setoption(const std::string& line) {
         if (value == "<empty>") value.clear();
         std::string err;
         bool ok = searcher_.set_eval_file(value, &err);
-        tt_.clear();
+        tt_.clear(searcher_.threads());
         searcher_.clear();
         if (!value.empty() && !ok) {
             std::cout << "info string nnue load failed (" << err << "), falling back to HCE" << std::endl;
@@ -105,7 +105,7 @@ void UciEngine::handle_setoption(const std::string& line) {
         bool enable = (lval == "true" || lval == "1" || lval == "on" || lval == "yes");
         if (enable != searcher_.use_nnue()) {
             searcher_.set_use_nnue(enable);
-            tt_.clear();
+            tt_.clear(searcher_.threads());
             searcher_.clear();
         }
     }
@@ -286,7 +286,7 @@ void UciEngine::loop() {
             handle_setoption(trimmed);
         } else if (cmd == "ucinewgame") {
             stop_search();
-            tt_.clear();
+            tt_.clear(searcher_.threads());
             searcher_.clear();
         } else if (cmd == "position") {
             handle_position(trimmed);

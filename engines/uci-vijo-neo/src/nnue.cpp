@@ -365,46 +365,42 @@ int evaluate_simd_flat_t(const NnueWeights& weights, const int16_t* acc_us, cons
     const int16_t* w_them = weights.out_weights[bucket][1];
 
 #if defined(__AVX2__)
+    static_assert(QA == 255, "AVX2 packus SCReLU path requires QA == 255");
+    static_assert((H % 32) == 0 && H <= 512, "H must be a multiple of 32 and <= 512 for overflow-safe fold");
     const __m256i zero = _mm256_setzero_si256();
-    const __m256i qa = _mm256_set1_epi16(static_cast<int16_t>(QA));
-    __m256i sum_us_v = _mm256_setzero_si256();
-    __m256i sum_them_v = _mm256_setzero_si256();
+    __m256i sum0 = _mm256_setzero_si256();
+    __m256i sum1 = _mm256_setzero_si256();
 
     for (int i = 0; i < H; i += 32) {
-        __m256i au0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc_us + i));
-        __m256i at0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc_them + i));
+        __m256i pu = _mm256_packus_epi16(
+            _mm256_load_si256(reinterpret_cast<const __m256i*>(acc_us + i)),
+            _mm256_load_si256(reinterpret_cast<const __m256i*>(acc_us + i + 16)));
+        __m256i vu0 = _mm256_unpacklo_epi8(pu, zero);
+        __m256i vu1 = _mm256_unpackhi_epi8(pu, zero);
         __m256i wu0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_us + i));
-        __m256i wt0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_them + i));
-
-        __m256i au1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc_us + i + 16));
-        __m256i at1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc_them + i + 16));
         __m256i wu1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_us + i + 16));
+        sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(vu0, _mm256_mullo_epi16(vu0, wu0)));
+        sum1 = _mm256_add_epi32(sum1, _mm256_madd_epi16(vu1, _mm256_mullo_epi16(vu1, wu1)));
+
+        __m256i pt = _mm256_packus_epi16(
+            _mm256_load_si256(reinterpret_cast<const __m256i*>(acc_them + i)),
+            _mm256_load_si256(reinterpret_cast<const __m256i*>(acc_them + i + 16)));
+        __m256i vt0 = _mm256_unpacklo_epi8(pt, zero);
+        __m256i vt1 = _mm256_unpackhi_epi8(pt, zero);
+        __m256i wt0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_them + i));
         __m256i wt1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_them + i + 16));
-
-        __m256i vu0 = _mm256_min_epi16(_mm256_max_epi16(au0, zero), qa);
-        __m256i vt0 = _mm256_min_epi16(_mm256_max_epi16(at0, zero), qa);
-        __m256i vu1 = _mm256_min_epi16(_mm256_max_epi16(au1, zero), qa);
-        __m256i vt1 = _mm256_min_epi16(_mm256_max_epi16(at1, zero), qa);
-
-        __m256i p_us0 = _mm256_madd_epi16(vu0, _mm256_mullo_epi16(vu0, wu0));
-        __m256i p_them0 = _mm256_madd_epi16(vt0, _mm256_mullo_epi16(vt0, wt0));
-        __m256i p_us1 = _mm256_madd_epi16(vu1, _mm256_mullo_epi16(vu1, wu1));
-        __m256i p_them1 = _mm256_madd_epi16(vt1, _mm256_mullo_epi16(vt1, wt1));
-
-        sum_us_v = _mm256_add_epi32(sum_us_v, _mm256_add_epi32(p_us0, p_us1));
-        sum_them_v = _mm256_add_epi32(sum_them_v, _mm256_add_epi32(p_them0, p_them1));
+        sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(vt0, _mm256_mullo_epi16(vt0, wt0)));
+        sum1 = _mm256_add_epi32(sum1, _mm256_madd_epi16(vt1, _mm256_mullo_epi16(vt1, wt1)));
     }
 
-    // Safe 128-bit fold (max |lane| <= 1.06e9 < INT32_MAX even for H=512), then exact int64 horizontal sum
-    __m128i us_128 = _mm_add_epi32(_mm256_castsi256_si128(sum_us_v), _mm256_extracti128_si256(sum_us_v, 1));
-    __m128i th_128 = _mm_add_epi32(_mm256_castsi256_si128(sum_them_v), _mm256_extracti128_si256(sum_them_v, 1));
-    alignas(16) int32_t lu[4];
-    alignas(16) int32_t lt[4];
-    _mm_store_si128(reinterpret_cast<__m128i*>(lu), us_128);
-    _mm_store_si128(reinterpret_cast<__m128i*>(lt), th_128);
+    // Safe single 128-bit fold (max |lane| <= 2.114e9 < INT32_MAX even for H=512), then exact int64 horizontal sum
+    __m256i sum_v = _mm256_add_epi32(sum0, sum1);
+    __m128i s128 = _mm_add_epi32(_mm256_castsi256_si128(sum_v), _mm256_extracti128_si256(sum_v, 1));
+    alignas(16) int32_t lanes[4];
+    _mm_store_si128(reinterpret_cast<__m128i*>(lanes), s128);
 
-    int64_t sum_us = static_cast<int64_t>(lu[0]) + lu[1] + lu[2] + lu[3];
-    int64_t sum_them = static_cast<int64_t>(lt[0]) + lt[1] + lt[2] + lt[3];
+    int64_t total = static_cast<int64_t>(lanes[0]) + lanes[1] + lanes[2] + lanes[3]
+                  + static_cast<int64_t>(weights.out_biases[bucket]) * QA;
 #elif defined(__SSE2__) || defined(_M_X64)
     const __m128i zero = _mm_setzero_si128();
     const __m128i qa = _mm_set1_epi16(static_cast<int16_t>(QA));
@@ -434,6 +430,7 @@ int evaluate_simd_flat_t(const NnueWeights& weights, const int16_t* acc_us, cons
 
     int64_t sum_us = static_cast<int64_t>(lanes_us[0]) + lanes_us[1] + lanes_us[2] + lanes_us[3];
     int64_t sum_them = static_cast<int64_t>(lanes_them[0]) + lanes_them[1] + lanes_them[2] + lanes_them[3];
+    int64_t total = sum_us + sum_them + static_cast<int64_t>(weights.out_biases[bucket]) * QA;
 #else
     int64_t sum_us = 0;
     int64_t sum_them = 0;
@@ -443,9 +440,9 @@ int evaluate_simd_flat_t(const NnueWeights& weights, const int16_t* acc_us, cons
         sum_us += static_cast<int64_t>(vu * vu) * static_cast<int64_t>(w_us[i]);
         sum_them += static_cast<int64_t>(vt * vt) * static_cast<int64_t>(w_them[i]);
     }
+    int64_t total = sum_us + sum_them + static_cast<int64_t>(weights.out_biases[bucket]) * QA;
 #endif
 
-    int64_t total = sum_us + sum_them + static_cast<int64_t>(weights.out_biases[bucket]) * QA;
     return static_cast<int>((total * weights.eval_scale) / (static_cast<int64_t>(QA) * QA * QB));
 }
 
