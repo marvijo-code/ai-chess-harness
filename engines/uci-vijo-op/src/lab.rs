@@ -641,7 +641,7 @@ fn tune(a: &[String]) {
                     let gain = (first + second) / 2.0 - 1.0; // -1 to 1 for the upward nudge
                     let mut st = state.lock().unwrap();
                     st.0 += 1;
-                    let rate = 0.35 * (1.0 + pairs as f64 * 0.1).powf(0.602) / (share + pairs as f64 * 0.1).powf(0.602);
+                    let rate = 0.035 * (1.0 + pairs as f64 * 0.1).powf(0.602) / (share + pairs as f64 * 0.1).powf(0.602);
                     for (i, k) in LIST.iter().enumerate() {
                         st.1[i] = (st.1[i] + rate * gain * signs[i] * k.2 as f64 / reach).max(least(i));
                     }
