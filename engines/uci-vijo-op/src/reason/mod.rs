@@ -129,7 +129,9 @@ impl Mind {
             let late = self.limits.hard.is_some_and(|h| self.start.elapsed() >= h);
             self.stopped |= late || self.shared.stop.load(Relaxed);
         }
-        if m == Move::NONE { b.make_null() } else { b.make(m) }
+        let child = if m == Move::NONE { b.make_null() } else { b.make(m) };
+        self.shared.table.prefetch(child.key);
+        child
     }
 
     /// Repetition, 50 moves, or too little material. `keys` ends with the parent's key.

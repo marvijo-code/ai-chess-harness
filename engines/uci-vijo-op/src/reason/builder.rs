@@ -41,6 +41,13 @@ pub fn first_look(b: &Board) -> i32 {
     fade(b, classic::evaluate(b)).clamp(-MATE_BOUND + 1, MATE_BOUND - 1)
 }
 
+/// The piece is not lost for less where it lands.
+#[inline(always)]
+fn safe(b: &Board, m: Move) -> bool {
+    m.is_capture() && VALUE[b.captured_kind(m)] >= VALUE[piece_kind(b.piece_on(m.from()))] && piece_kind(b.piece_on(m.from())) != KING
+        || see_ge(b, m, 0)
+}
+
 impl Mind {
     /// A few plies of the moves that the cards propose, then the local check.
     /// Never all moves: a card that already answers a move ends it here.
@@ -188,7 +195,8 @@ impl Mind {
         let cornered = b.in_check();
         let key = b.key ^ if reach > 0 { 0x9E37_79B9_7F4A_7C15 } else { 0 };
         let memory = super::tune(21, 1.0) > 0.0;
-        if let (true, Some(h)) = (memory, self.shared.table.probe(key, ply)) {
+        let hit = self.shared.table.probe(key, ply);
+        if let (true, Some(h)) = (memory, hit) {
             if h.bound == EXACT || h.bound == LOWER && h.score >= beta || h.bound == UPPER && h.score <= alpha {
                 if h.mv != Move::NONE {
                     trail.set(h.mv, &Trail::EMPTY);
@@ -197,14 +205,17 @@ impl Mind {
             }
         }
         let before = alpha;
-        let stand = first_look(b);
+        let stand = match hit {
+            Some(h) if h.eval != NO_SCORE => h.eval,
+            _ => first_look(b),
+        };
         let mut best = -MATE + ply as i32;
-        let mut moves = [(0i32, Move::NONE); 256];
+        let mut moves = [(0i32, Move::NONE); 100];
         let mut n = 0;
         if cornered && reach > FLOOR {
             for &m in legal_moves(b).as_slice() {
                 let gain = VALUE[b.captured_kind(m)];
-                moves[n] = (if see_ge(b, m, 0) { 2000 + gain } else { gain }, m);
+                moves[n] = (if safe(b, m) { 2000 + gain } else { gain }, m);
                 n += 1;
             }
             if n == 0 {
@@ -223,11 +234,14 @@ impl Mind {
                 if m.is_promotion() && m.promo_kind() != QUEEN
                     || !noisy && !After::of(b, m).gives_check(b.us())
                     || noisy && !m.is_promotion() && stand + 150 + VALUE[b.captured_kind(m)] <= alpha
-                    || !see_ge(b, m, 0)
+                    || !safe(b, m)
                 {
                     continue;
                 }
                 let kind = piece_kind(b.piece_on(m.from())) as i32;
+                if n == moves.len() {
+                    break;
+                }
                 moves[n] = (16 * VALUE[b.captured_kind(m)] + 8000 * m.is_promotion() as i32 - kind, m);
                 n += 1;
             }
@@ -258,7 +272,7 @@ impl Mind {
         if memory {
             let bound = if best >= beta { LOWER } else if best > before { EXACT } else { UPPER };
             let mv = trail.as_slice().first().copied().unwrap_or(Move::NONE);
-            self.shared.table.store(key, ply, Hit { mv, score: best, eval: NO_SCORE, depth: 0, bound, pv: false });
+            self.shared.table.store(key, ply, Hit { mv, score: best, eval: stand, depth: 0, bound, pv: false });
         }
         best
     }

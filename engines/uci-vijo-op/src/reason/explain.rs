@@ -61,31 +61,40 @@ struct Proof {
     gain: i32,
 }
 
-/// Replays a line. Stops at mate, or as soon as material is won and the other side has answered.
+/// Replays a line. Proof is mate, or material that is won and still won at the end
+/// of the line, with nothing left for the other side to take back.
 fn replay(start: &Board, line: &[Move]) -> Option<Proof> {
     let side = start.us();
     let base = points(start, side);
     let mut b = *start;
     let mut words = Vec::new();
-    for (i, &m) in line.iter().take(7).enumerate() {
+    let mut won: Option<Proof> = None;
+    for (i, &m) in line.iter().enumerate() {
         if !legal_moves(&b).as_slice().contains(&m) {
             return None;
         }
         words.push(san(&b, m));
         b = b.make(m);
-        let stuck = legal_moves(&b).as_slice().is_empty();
         if i % 2 == 0 {
-            if stuck && b.in_check() {
+            if b.in_check() && legal_moves(&b).as_slice().is_empty() {
                 return Some(Proof { text: words.join(" "), mate: true, gain: 0 });
             }
             continue;
         }
         let gain = points(&b, side) - base;
-        if gain >= 1 {
-            return Some(Proof { text: words.join(" "), mate: false, gain });
+        match &won {
+            Some(p) if gain >= p.gain => {}
+            _ if gain >= 1 => won = Some(Proof { text: words.join(" "), mate: false, gain }),
+            _ => won = None,
         }
     }
-    None
+    // `side` is to move after an even number of moves. Could the other side take something back?
+    if line.len() % 2 == 1 || b.in_check() {
+        return won.filter(|_| points(&b, side) > base);
+    }
+    let idle = b.make_null();
+    let back = legal_moves(&idle).as_slice().iter().any(|&m| m.is_noisy() && see_ge(&idle, m, 100));
+    won.filter(|_| !back)
 }
 
 fn plural(n: i32) -> String {
@@ -156,7 +165,7 @@ pub fn sentence(d: &Desk) -> String {
         return text;
     }
     // The most tempting move that fails, and why.
-    for (c, trail) in d.moves.iter().zip(&d.trails).skip(1).filter(|(c, _)| c.asked).take(8) {
+    for (c, trail) in d.moves.iter().zip(&d.trails).skip(1).filter(|(c, _)| c.asked && c.value <= chosen.value - 50).take(8) {
         let after = b.make(c.mv);
         if let Some(p) = replay(&after, trail.as_slice()) {
             let why = if p.mate { format!("{} is mate", p.text) } else { format!("{} costs {}", p.text, plural(p.gain)) };
