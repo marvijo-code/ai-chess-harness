@@ -1,8 +1,8 @@
-// Native C++20 Texel Tuner for uci-vijo-neo v0.6.0 (1:1 parity with src/eval.cpp)
+// Native C++20 Texel Tuner for uci-vijo-neo v0.11.0 Eval v3 (1:1 parity with src/eval.cpp)
 //
 // Usage:
-//   texel_tune --epd /tmp/texel_gm_v060.epd --out-inc /tmp/texel_v060_weights.inc --out-json /tmp/texel_v060_summary.json --epochs 150 --threads 2
-//   texel_tune --epd /tmp/texel_gm_v060.epd --verify-parity 2000
+//   texel_tune --epd /tmp/texel_gm_v0110.epd --out-inc /tmp/texel_v0110_weights.inc --out-json /tmp/texel_v0110_summary.json --epochs 200 --threads 2
+//   texel_tune --epd /tmp/texel_gm_v0110.epd --verify-parity 2000
 
 #include "../src/bitboard.hpp"
 #include "../src/eval.hpp"
@@ -43,6 +43,33 @@ constexpr Bitboard WHITE_SPACE_MASK = CENTER_FILES_BB & (0x00000000FFFFFF00ULL);
 constexpr Bitboard BLACK_SPACE_MASK = CENTER_FILES_BB & (0x00FFFFFF00000000ULL);
 constexpr Bitboard QUEENSIDE_BB = 0x0F0F0F0F0F0F0F0FULL;
 constexpr Bitboard KINGSIDE_BB = 0xF0F0F0F0F0F0F0F0ULL;
+constexpr Bitboard WHITE_HALF_BB = 0x00000000FFFFFFFFULL;
+constexpr Bitboard BLACK_HALF_BB = 0xFFFFFFFF00000000ULL;
+constexpr Bitboard KING_FLANK_FILES[8] = {
+    0x0707070707070707ULL,
+    0x0707070707070707ULL,
+    0x0E0E0E0E0E0E0E0EULL,
+    0x1C1C1C1C1C1C1C1CULL,
+    0x3838383838383838ULL,
+    0x7070707070707070ULL,
+    0xE0E0E0E0E0E0E0E0ULL,
+    0xE0E0E0E0E0E0E0E0ULL
+};
+
+constexpr std::array<std::array<uint8_t, 64>, 64> make_cheb_dist() {
+    std::array<std::array<uint8_t, 64>, 64> d{};
+    for (int a = 0; a < 64; ++a) {
+        for (int b = 0; b < 64; ++b) {
+            int df = (a & 7) - (b & 7);
+            if (df < 0) df = -df;
+            int dr = (a >> 3) - (b >> 3);
+            if (dr < 0) dr = -dr;
+            d[a][b] = static_cast<uint8_t>(df > dr ? df : dr);
+        }
+    }
+    return d;
+}
+constexpr auto CHEB_DIST = make_cheb_dist();
 
 constexpr int CENTER_MANHATTAN[64] = {
     6, 5, 4, 3, 3, 4, 5, 6,
@@ -91,6 +118,9 @@ enum TaperedOffset : int {
     P_PASSED_KING_DIST_ENEMY,
     P_PASSED_KING_DIST_OWN,
     P_PASSED_OUTSIDE,
+    P_PASSED_CLEAR_PATH,
+    P_PASSED_SAFE_PATH,
+    P_PASSED_BLOCKED_OWN,
 
     // Mobility
     P_KNIGHT_MOB,                 // 9
@@ -121,18 +151,36 @@ enum TaperedOffset : int {
     P_SPACE_BONUS,
     P_TEMPO_BONUS,
 
-    // Threats
-    P_THREAT_PAWN_MINOR,
+    // Eval v3 fast zero-magic-lookup positional, imbalance & king-coord terms
+    P_BISHOP_PAIR_OPEN,
+    P_KNIGHT_OUTPOST_UNSUP,
+    P_BISHOP_OUTPOST_UNSUP,
+    P_KNIGHT_REACH_OUTPOST,
+    P_CASTLING_RIGHT_K,
+    P_CASTLING_RIGHT_Q,
+    P_KING_PAWNLESS_FLANK,
+
+    // Threats (Eval v3 piece-specific threat matrix + knight-on-queen)
+    P_THREAT_PAWN_KNIGHT,
+    P_THREAT_PAWN_BISHOP,
     P_THREAT_PAWN_ROOK,
     P_THREAT_PAWN_QUEEN,
     P_THREAT_PAWN_PUSH,
+    P_THREAT_MINOR_PAWN,
+    P_THREAT_MINOR_KNIGHT,
+    P_THREAT_MINOR_BISHOP,
     P_THREAT_MINOR_ROOK,
     P_THREAT_MINOR_QUEEN,
+    P_THREAT_ROOK_PAWN,
+    P_THREAT_ROOK_MINOR,
     P_THREAT_ROOK_QUEEN,
     P_THREAT_HANGING_PC,
+    P_THREAT_HANGING_MULTI,
     P_THREAT_HANGING_PAWN,
     P_THREAT_WEAK_MINOR,
     P_THREAT_KING_ATTACK,
+    P_THREAT_RESTRICTED,
+    P_THREAT_KNIGHT_ON_QUEEN,
 
     // King pawn shield & storm (MG only)
     P_SHIELD_MISS_CTR,
@@ -168,17 +216,28 @@ enum KsParam : int {
     KS_WEAK_SQ,
     KS_DEFENDER,
     KS_NO_QUEEN,
+    KS_UNSAFE_CHK,
+    KS_FLANK_ATT,
+    KS_BASE,
     NUM_KS
 };
 
-constexpr int TOTAL_PARAMS = NUM_TAPERED * 2 + NUM_KS;
+enum InitParam : int {
+    INIT_BOTH_FLANKS = 0,
+    INIT_PAWN_BONUS,
+    INIT_PAWN_EG,
+    NUM_INIT
+};
+
+constexpr int TOTAL_PARAMS = NUM_TAPERED * 2 + NUM_KS + NUM_INIT;
 
 inline int mg_idx(int p) { return p * 2; }
 inline int eg_idx(int p) { return p * 2 + 1; }
 inline int ks_idx(int k) { return NUM_TAPERED * 2 + k; }
+inline int init_idx(int i) { return NUM_TAPERED * 2 + NUM_KS + i; }
 
-// v0.5.0 initial weights (exact copy of v0.5.0 eval.cpp + chess priors for v0.6.0 new features)
-void init_v050_weights(std::vector<double>& w, std::vector<uint8_t>& frozen, bool include_v060_priors = true) {
+// v0.10.0 initial weights (exact copy of v0.10.0 eval.cpp; new v0.11.0 Eval v3 terms start at 0)
+void init_v0100_weights(std::vector<double>& w, std::vector<uint8_t>& frozen) {
     w.assign(TOTAL_PARAMS, 0.0);
     frozen.assign(TOTAL_PARAMS, 0);
 
@@ -189,132 +248,132 @@ void init_v050_weights(std::vector<double>& w, std::vector<uint8_t>& frozen, boo
         if (freeze_eg) frozen[eg_idx(p)] = 1;
     };
 
-    // Material (v0.5.0)
-    set_p(P_MAT_BASE + 0, 100, 143);
-    set_p(P_MAT_BASE + 1, 356, 369);
-    set_p(P_MAT_BASE + 2, 363, 406);
-    set_p(P_MAT_BASE + 3, 502, 634);
-    set_p(P_MAT_BASE + 4, 1135, 1087);
+    // Material (v0.10.0 / v0.6.0 exact)
+    set_p(P_MAT_BASE + 0, 100, 144);
+    set_p(P_MAT_BASE + 1, 358, 371);
+    set_p(P_MAT_BASE + 2, 362, 407);
+    set_p(P_MAT_BASE + 3, 503, 637);
+    set_p(P_MAT_BASE + 4, 1138, 1091);
 
     static constexpr int MG_PAWN[64] = {
            0,    0,    0,    0,    0,    0,    0,    0,
-         119,   94,   59,   98,  105,  129,   41,  -38,
-         -14,   37,    2,    8,   58,   70,   39,   -9,
-         -23,  -16,  -28,   -3,   21,   35,   19,   19,
-           6,  -16,  -11,    1,   -7,    0,  -32,   -8,
-         -13,  -38,  -23,   -8,  -17,    4,    5,  -16,
-          -1,   -7,   13,   42,   32,   34,   34,  -13,
+         119,   93,   59,   98,  106,  129,   41,  -39,
+         -14,   38,    1,    8,   57,   71,   39,   -9,
+         -24,  -15,  -28,   -4,   21,   35,   19,   19,
+           6,  -17,   -9,   -1,   -8,    1,  -32,   -9,
+         -12,  -38,  -22,   -8,  -15,    3,    3,  -15,
+           0,   -6,   11,   44,   33,   34,   33,  -13,
            0,    0,    0,    0,    0,    0,    0,    0
     };
     static constexpr int EG_PAWN[64] = {
            0,    0,    0,    0,    0,    0,    0,    0,
-         151,  167,  163,  118,  170,  119,  157,  186,
-         122,   86,   77,   52,  113,   49,   92,   71,
-          71,   28,   29,  -17,  -11,  -20,  -11,    7,
-          17,   -1,    0,    7,   20,   -7,    5,    6,
-          36,    1,   -6,  -16,   16,    8,   -6,   12,
-          36,  -21,  -12,   32,    9,   -7,  -25,   23,
+         150,  167,  163,  117,  171,  119,  157,  186,
+         122,   85,   78,   52,  115,   50,   92,   70,
+          71,   28,   30,  -16,  -12,  -20,  -12,    6,
+          16,    0,    0,    7,   22,   -6,    5,    6,
+          38,    1,   -5,  -17,   18,    8,   -7,   12,
+          35,  -22,  -13,   33,    9,   -7,  -25,   25,
            0,    0,    0,    0,    0,    0,    0,    0
     };
     static constexpr int MG_KNIGHT[64] = {
         -170,  -89,  -30,  -59,   69,  -85,  -10, -110,
          -70,  -43,   40,   34,   18,   53,   13,  -16,
-         -43,   64,    2,   45,   86,  162,   70,   57,
-           7,   49,    9,   36,   29,   79,   24,   12,
-          23,  -10,   -4,   17,   21,   20,   56,   22,
-         -10,    5,    2,   -8,   21,    2,   32,  -61,
-         -56,  -46,   14,   -3,    0,  -22,  -29,  -36,
-        -102,   11,  -49,  -56,   -1,    4,    8,  -33
+         -43,   64,    1,   45,   86,  162,   70,   57,
+           7,   49,    9,   35,   29,   79,   24,   11,
+          24,  -11,   -5,   17,   19,   20,   57,   23,
+         -10,    7,    1,   -9,   21,    2,   31,  -62,
+         -57,  -46,   15,   -1,    1,  -22,  -29,  -35,
+        -102,   12,  -49,  -57,   -1,    5,   10,  -33
     };
     static constexpr int EG_KNIGHT[64] = {
-         -65,  -35,    7,  -32,  -18,  -10,  -52, -103,
-         -11,   16,  -32,   13,   -9,  -27,  -33,  -46,
-         -26,   -9,   11,   30,  -12,   18,  -32,  -31,
+         -65,  -35,    8,  -32,  -18,  -10,  -52, -103,
+         -11,   17,  -32,   13,   -9,  -27,  -33,  -46,
+         -26,   -9,   11,   31,  -12,   19,  -32,  -31,
           -2,    4,    9,   34,   18,    3,   31,  -22,
-         -35,  -20,   36,    1,   19,   -3,   12,   27,
-         -16,   -7,  -15,   -8,   11,  -16,   -4,  -35,
-         -40,  -15,  -16,  -24,  -23,  -15,  -13,  -53,
+         -35,  -21,   36,    0,   18,   -4,   12,   28,
+         -16,   -7,  -15,   -9,   11,  -16,   -3,  -35,
+         -40,  -15,  -16,  -24,  -24,  -15,  -13,  -53,
          -30,  -45,   -5,    1,  -33,  -38,  -60,  -62
     };
     static constexpr int MG_BISHOP[64] = {
          -34,    7,  -86,  -42,  -28,  -45,   22,    3,
-           2,  -20,  -23,  -20,   19,   56,    3,  -30,
-           9,   78,   41,    5,   28,   43,   60,   -5,
-          -2,   -2,   21,   24,   67,   41,   23,   11,
-          31,   31,   -2,   23,   14,   -6,   11,   45,
-         -20,   18,   17,   -5,  -17,   -8,   20,  -47,
-           1,   -1,   -4,  -24,  -22,   39,   19,   17,
-          34,   12,  -25,  -30,    5,   -3,  -41,   30
+           2,  -21,  -23,  -20,   19,   56,    3,  -30,
+           9,   79,   41,    4,   28,   43,   60,   -6,
+          -2,   -3,   21,   23,   66,   41,   24,   11,
+          32,   31,   -2,   23,   13,   -7,   11,   45,
+         -21,   18,   17,   -5,  -18,   -9,   20,  -48,
+           1,   -1,   -4,  -22,  -20,   38,   18,   17,
+          35,   13,  -25,  -30,    6,   -4,  -41,   31
     };
     static constexpr int EG_BISHOP[64] = {
-          -9,   -4,    9,  -24,   -9,   -6,   -1,  -21,
+          -9,   -4,    9,  -25,   -9,   -6,   -1,  -21,
           -6,    6,   17,   -5,   -7,   11,  -13,   -3,
-          -7,    8,  -18,  -26,  -45,    0,  -13,   12,
-          14,  -21,   12,   45,    3,    9,    7,   -8,
-         -47,    1,    7,   21,   12,   34,  -26,  -32,
-          -3,   48,   -2,   42,   40,  -27,  -44,  -38,
-         -34,  -32,    3,   10,    8,   17,  -28,  -29,
-          -8,    0,    6,   -7,   11,   17,    5,    8
+          -7,    8,  -19,  -26,  -46,    0,  -13,   12,
+          15,  -22,   12,   46,    2,   10,    7,   -8,
+         -48,    1,    7,   21,   12,   35,  -26,  -32,
+          -3,   49,   -2,   42,   41,  -27,  -45,  -39,
+         -34,  -32,    3,   11,    8,   17,  -29,  -29,
+          -8,    1,    6,   -7,   11,   18,    5,    9
     };
     static constexpr int MG_ROOK[64] = {
           11,   40,   26,   56,   71,    8,   31,   41,
-          21,   14,   30,   57,   86,   90,    8,   64,
-          23,   13,   18,   70,   30,   52,   71,   15,
-         -25,  -24,    4,    3,   28,   59,   -5,   -1,
-         -45,  -30,  -30,    2,   -2,  -14,   20,   -3,
-         -17,  -35,  -43,  -43,   34,  -21,   -6,  -25,
-         -19,  -27,   -2,  -39,   14,   36,  -15,  -30,
-         -25,  -42,  -32,    1,  -11,  -12,   21,  -21
+          22,   13,   29,   57,   86,   91,    8,   64,
+          24,   13,   18,   70,   31,   52,   71,   15,
+         -25,  -24,    4,    3,   27,   59,   -5,    0,
+         -45,  -30,  -31,    1,   -2,  -14,   20,   -3,
+         -17,  -36,  -44,  -43,   34,  -21,   -6,  -25,
+         -18,  -27,   -1,  -39,   14,   37,  -15,  -29,
+         -24,  -40,  -32,   -2,  -11,  -12,   22,  -21
     };
     static constexpr int EG_ROOK[64] = {
-         -14,   11,    1,   18,   26,    6,    7,   -6,
-         -12,   -7,   21,   23,  -24,    9,    7,   21,
-          43,   48,   19,    2,   -1,  -31,  -13,  -22,
-           8,   25,   15,   15,    7,   12,    9,    9,
-          29,  -30,   -3,  -14,   -5,   -3,    6,    3,
-           0,   -5,  -12,   15,  -11,    0,   16,  -12,
-           8,  -20,   23,    8,  -35,  -13,   -3,   21,
-          21,   17,   17,  -33,  -23,  -10,    4,   -9
+         -15,   11,    1,   18,   27,    6,    7,   -6,
+         -12,   -8,   21,   23,  -24,    9,    7,   21,
+          44,   49,   20,    1,   -1,  -32,  -14,  -22,
+           8,   26,   15,   15,    7,   12,   10,    9,
+          30,  -31,   -4,  -15,   -5,   -3,    6,    3,
+           0,   -6,  -12,   15,  -12,    0,   17,  -12,
+           8,  -20,   24,    8,  -35,  -13,   -2,   22,
+          22,   18,   16,  -33,  -24,  -11,    4,   -8
     };
     static constexpr int MG_QUEEN[64] = {
          -22,   -1,   19,   20,   52,   51,   50,   37,
-           2,  -13,   -7,  -14,  -25,   82,   36,   68,
-          18,   -9,   26,  -32,   31,   45,   56,   54,
-         -23,  -37,  -22,  -29,  -26,    1,   10,   65,
-          -2,    5,  -34,  -15,  -37,    1,   24,   40,
-          -8,   -1,   24,   -2,    7,   12,   43,  -24,
-         -11,   21,  -10,    0,    3,    9,    2,  -23,
-         -38,  -39,   -1,    1,  -30,  -57,  -24,  -41
+           3,  -12,   -7,  -15,  -25,   82,   36,   68,
+          19,   -9,   26,  -32,   31,   45,   56,   54,
+         -23,  -38,  -22,  -29,  -27,    1,   10,   65,
+          -1,    5,  -34,  -14,  -38,    1,   24,   41,
+          -8,    0,   25,   -3,    7,   13,   43,  -25,
+         -10,   21,   -9,   -2,    3,    9,    2,  -23,
+         -39,  -40,   -1,    2,  -30,  -57,  -24,  -41
     };
     static constexpr int EG_QUEEN[64] = {
           -2,   19,   22,   37,   17,   29,   12,   30,
-         -10,   23,   34,   34,   56,   55,   33,    3,
+         -10,   23,   34,   34,   56,   56,   33,    3,
           -3,    7,   27,   53,   38,   22,   18,   13,
-          13,   19,   40,   50,   74,   50,   70,   32,
-          -4,   38,   10,   63,   41,    7,   37,   29,
-          -3,   -8,   15,  -18,    1,   -2,   17,  -18,
-         -11,  -23,  -15,   -2,   -5,  -34,  -38,  -41,
-         -46,  -27,  -27,  -30,   -5,  -46,  -14,  -40
+          13,   19,   41,   50,   74,   50,   70,   32,
+          -4,   38,   10,   64,   41,    6,   37,   29,
+          -3,   -7,   15,  -18,    1,   -2,   17,  -18,
+         -11,  -23,  -14,   -2,   -5,  -34,  -38,  -41,
+         -46,  -27,  -27,  -29,   -5,  -46,  -14,  -40
     };
     static constexpr int MG_KING[64] = {
          -66,   23,   16,  -17,  -58,  -34,    2,   13,
           25,    2,  -18,  -10,   -8,   -1,  -34,  -28,
          -10,   24,    6,  -16,  -24,    7,   23,  -20,
          -20,  -17,   -7,  -32,  -26,  -18,  -24,  -43,
-         -60,  -19,  -29,  -41,  -28,  -51,  -23,  -59,
-         -27,   -8,  -41,  -39,  -63,  -30,  -16,  -32,
-          10,   27,  -19,  -36,   -5,  -35,    3,  -11,
-         -36,   54,   72,  -60,    6,   -6,   -2,   -7
+         -60,  -19,  -29,  -41,  -27,  -51,  -23,  -59,
+         -27,   -8,  -41,  -39,  -64,  -30,  -16,  -32,
+          10,   28,  -19,  -35,   -4,  -35,    2,  -12,
+         -36,   55,   70,  -60,    6,   -6,   -2,   -7
     };
     static constexpr int EG_KING[64] = {
          -85,  -33,  -18,  -23,  -14,   16,    5,  -18,
            0,   38,   29,   10,   18,   51,   34,   15,
-          13,   25,   43,   36,   16,   50,   52,   21,
-         -32,   35,   60,   35,   71,   46,   18,   -1,
-         -32,  -13,   37,   32,   30,   35,   21,  -29,
-         -52,   -5,   19,   18,   30,   -3,   13,  -33,
-         -19,  -16,   18,    8,    5,    1,  -29,  -21,
-         -61,  -56,  -21,   -7,  -46,   -7,  -35, -115
+          13,   25,   44,   37,   16,   50,   52,   21,
+         -33,   35,   60,   36,   72,   47,   18,   -1,
+         -32,  -13,   38,   32,   31,   35,   21,  -30,
+         -53,   -5,   20,   18,   29,   -2,   13,  -34,
+         -19,  -16,   18,    7,    4,    0,  -30,  -21,
+         -61,  -56,  -21,   -7,  -46,   -7,  -37, -116
     };
 
     for (int i = 0; i < 64; ++i) {
@@ -327,23 +386,23 @@ void init_v050_weights(std::vector<double>& w, std::vector<uint8_t>& frozen, boo
         set_p(P_PST_KING + i, MG_KING[i], EG_KING[i]);
     }
 
-    // Pawn structure (v0.5.0 + new v0.6.0 terms)
+    // Pawn structure (v0.10.0 exact)
     set_p(P_DOUBLED_PAWN, -17, -11);
-    set_p(P_DOUBLED_ISOLATED_PAWN, include_v060_priors ? -6 : 0, include_v060_priors ? -14 : 0);
-    set_p(P_ISOLATED_PAWN, -8, -6);
-    set_p(P_ISOLATED_SEMIOPEN, -11, -17);
+    set_p(P_DOUBLED_ISOLATED_PAWN, -5, -17);
+    set_p(P_ISOLATED_PAWN, -7, -5);
+    set_p(P_ISOLATED_SEMIOPEN, -11, -18);
     set_p(P_BACKWARD_PAWN, -14, -9);
-    set_p(P_BACKWARD_SEMIOPEN, -9, 19);
-    set_p(P_WEAK_UNOPPOSED_PAWN, include_v060_priors ? -6 : 0, include_v060_priors ? -8 : 0);
+    set_p(P_BACKWARD_SEMIOPEN, -7, 22);
+    set_p(P_WEAK_UNOPPOSED_PAWN, -5, -6);
 
-    static constexpr int CONN_MG[8] = {0, 4, 16, 12, 16, 54, 66, 0};
-    static constexpr int CONN_EG[8] = {0, 3, 21, -3, 20, 26, 46, 0};
-    static constexpr int PHAL_MG[8] = {0, -1, 17, 15, 33, 34, 52, 0};
-    static constexpr int PHAL_EG[8] = {0, 8, -5, 9, 23, 15, 52, 0};
-    static constexpr int CAND_MG[8] = {0, -10, 12, -10, -14, -10, 0, 0};
-    static constexpr int CAND_EG[8] = {0, -14, -12, 1, 27, 25, 0, 0};
-    static constexpr int PASS_MG[8] = {0, -27, -35, -3, 39, 107, 151, 0};
-    static constexpr int PASS_EG[8] = {0, 33, 16, 64, 95, 127, 181, 0};
+    static constexpr int CONN_MG[8] = {0, 4, 16, 10, 16, 55, 66, 0};
+    static constexpr int CONN_EG[8] = {0, 3, 21, -5, 20, 26, 46, 0};
+    static constexpr int PHAL_MG[8] = {0, -1, 17, 13, 33, 34, 52, 0};
+    static constexpr int PHAL_EG[8] = {0, 6, -6, 11, 23, 15, 52, 0};
+    static constexpr int CAND_MG[8] = {0, -12, 13, -11, -14, -11, 0, 0};
+    static constexpr int CAND_EG[8] = {0, -15, -13, 2, 26, 25, 0, 0};
+    static constexpr int PASS_MG[8] = {0, -29, -35, -3, 41, 107, 150, 0};
+    static constexpr int PASS_EG[8] = {0, 32, 16, 63, 97, 127, 180, 0};
 
     for (int r = 0; r < 8; ++r) {
         bool edge = (r == 0 || r == 7);
@@ -354,105 +413,136 @@ void init_v050_weights(std::vector<double>& w, std::vector<uint8_t>& frozen, boo
         set_p(P_PASSED_RANK + r, PASS_MG[r], PASS_EG[r], edge, edge);
     }
 
-    set_p(P_PASSED_PROTECTED, 8, 0);
-    set_p(P_PASSED_CONNECTED, -1, -2);
-    set_p(P_PASSED_NOT_BLOCKED, -16, -10);
-    set_p(P_PASSED_SAFE_ADVANCE, -9, 3);
-    set_p(P_PASSED_FREE_PATH, 11, 8);
-    set_p(P_PASSED_SUPPORTED_STOP, 15, 7);
-    set_p(P_PASSED_BLOCKADED, -13, -22);
-    set_p(P_PASSED_ROOK_BEHIND_OWN, -27, 42);
-    set_p(P_PASSED_ROOK_BEHIND_ENEMY, -20, -49);
+    set_p(P_PASSED_PROTECTED, 8, 1);
+    set_p(P_PASSED_CONNECTED, -2, -3);
+    set_p(P_PASSED_NOT_BLOCKED, -16, -11);
+    set_p(P_PASSED_SAFE_ADVANCE, -8, 3);
+    set_p(P_PASSED_FREE_PATH, 11, 7);
+    set_p(P_PASSED_SUPPORTED_STOP, 11, 8);
+    set_p(P_PASSED_BLOCKADED, -14, -22);
+    set_p(P_PASSED_ROOK_BEHIND_OWN, -28, 43);
+    set_p(P_PASSED_ROOK_BEHIND_ENEMY, -21, -51);
     set_p(P_PASSED_KING_DIST_ENEMY, 0, 3, true, false);
     set_p(P_PASSED_KING_DIST_OWN, 0, -3, true, false);
-    set_p(P_PASSED_OUTSIDE, include_v060_priors ? 4 : 0, include_v060_priors ? 18 : 0);
+    set_p(P_PASSED_OUTSIDE, 0, 15);
+    set_p(P_PASSED_CLEAR_PATH, 0, 0);
+    set_p(P_PASSED_SAFE_PATH, 0, 0);
+    set_p(P_PASSED_BLOCKED_OWN, 0, 0);
 
-    static constexpr int KM_MG[9] = {-47, -3, -2, -5, 11, 15, 25, 33, 46};
-    static constexpr int KM_EG[9] = {-32, -32, -4, 29, 16, 40, 40, 25, 38};
+    static constexpr int KM_MG[9] = {-47, -2, -2, -4, 11, 14, 26, 33, 45};
+    static constexpr int KM_EG[9] = {-32, -32, -4, 29, 16, 41, 40, 26, 38};
     for (int i = 0; i < 9; ++i) set_p(P_KNIGHT_MOB + i, KM_MG[i], KM_EG[i]);
 
-    static constexpr int BM_MG[14] = {-35, -16, 0, -2, 14, 13, 25, 19, 24, 18, 37, 57, 39, 42};
-    static constexpr int BM_EG[14] = {-35, -23, 3, 19, 15, 46, 31, 52, 50, 49, 25, 28, 37, -2};
+    static constexpr int BM_MG[14] = {-35, -15, 1, 0, 14, 14, 23, 17, 24, 17, 38, 57, 39, 42};
+    static constexpr int BM_EG[14] = {-35, -23, 4, 19, 15, 46, 31, 53, 51, 48, 25, 27, 37, -3};
     for (int i = 0; i < 14; ++i) set_p(P_BISHOP_MOB + i, BM_MG[i], BM_EG[i]);
 
-    static constexpr int RM_MG[15] = {-23, -14, 6, 11, 1, 16, 3, 19, 21, 48, 28, 17, 29, 40, 37};
-    static constexpr int RM_EG[15] = {-30, -7, -9, -11, 9, 20, 34, 27, 38, 32, 50, 59, 71, 65, 62};
+    static constexpr int RM_MG[15] = {-23, -13, 7, 11, 2, 16, 3, 19, 21, 48, 27, 16, 28, 41, 37};
+    static constexpr int RM_EG[15] = {-30, -7, -8, -11, 10, 20, 35, 28, 37, 32, 51, 58, 70, 66, 62};
     for (int i = 0; i < 15; ++i) set_p(P_ROOK_MOB + i, RM_MG[i], RM_EG[i]);
 
     static constexpr int QM_MG[28] = {
-        -16, -1, -5, 8, 10, 3, 3, -4, -2, -3, 9, 16, 20, 16,
-         17, 36, 35, 38, 42, 40, 48, 48, 30, 25, 39, 30, 33, 34
+        -16, -1, -4, 9, 10, 2, 3, -3, -2, -2, 9, 16, 20, 16,
+         17, 37, 34, 38, 42, 40, 48, 48, 30, 25, 39, 30, 33, 34
     };
     static constexpr int QM_EG[28] = {
-        -20, -13, -5, -16, -19, -9, 1, 11, 35, 25, 0, 31, 42, 45,
-         61, 38, 59, 59, 60, 60, 53, 64, 54, 45, 54, 46, 49, 49
+        -20, -13, -5, -16, -19, -9, 1, 11, 35, 25, 1, 31, 43, 45,
+         61, 38, 60, 60, 60, 60, 53, 65, 54, 45, 54, 46, 49, 49
     };
     for (int i = 0; i < 28; ++i) set_p(P_QUEEN_MOB + i, QM_MG[i], QM_EG[i]);
 
-    set_p(P_BISHOP_PAIR, 37, 84);
+    set_p(P_BISHOP_PAIR, 36, 83);
     set_p(P_BISHOP_OUTPOST, 59, 18);
-    set_p(P_BISHOP_LONG_DIAG, 12, 23);
-    set_p(P_BISHOP_TRAPPED, include_v060_priors ? -120 : 0, include_v060_priors ? -120 : 0);
-    set_p(P_ROOK_OPEN_FILE, 31, 10);
-    set_p(P_ROOK_SEMIOPEN_FILE, 6, -8);
-    set_p(P_ROOK_ON_SEVENTH, -5, 25);
-    set_p(P_ROOK_CONNECTED, -11, 3);
-    set_p(P_ROOK_TRAPPED, 10, -9);
-    set_p(P_ROOK_ON_QUEEN_FILE, include_v060_priors ? 12 : 0, include_v060_priors ? 4 : 0);
-    set_p(P_ROOK_ON_KING_FILE_OPEN, include_v060_priors ? 14 : 0, 0, false, true);
-    set_p(P_ROOK_DOUBLED_FILE, include_v060_priors ? 10 : 0, include_v060_priors ? 4 : 0);
-    set_p(P_KNIGHT_OUTPOST, -5, 2);
+    set_p(P_BISHOP_LONG_DIAG, 10, 23);
+    set_p(P_BISHOP_TRAPPED, -120, -120);
+    set_p(P_ROOK_OPEN_FILE, 29, 10);
+    set_p(P_ROOK_SEMIOPEN_FILE, 5, -9);
+    set_p(P_ROOK_ON_SEVENTH, -6, 24);
+    set_p(P_ROOK_CONNECTED, -11, 1);
+    set_p(P_ROOK_TRAPPED, 11, -9);
+    set_p(P_ROOK_ON_QUEEN_FILE, 15, 4);
+    set_p(P_ROOK_ON_KING_FILE_OPEN, 15, 0, false, true);
+    set_p(P_ROOK_DOUBLED_FILE, 15, 2);
+    set_p(P_KNIGHT_OUTPOST, -7, 2);
     set_p(P_KNIGHT_OUTPOST_CTR, 37, 7);
-    set_p(P_MINOR_BEHIND_PAWN, 18, 4);
-    set_p(P_KNIGHT_PAWN_ADJ, 2, 2);
+    set_p(P_MINOR_BEHIND_PAWN, 17, 2);
+    set_p(P_KNIGHT_PAWN_ADJ, 1, 0);
     set_p(P_ROOK_PAWN_ADJ, -6, -12);
-    set_p(P_BAD_BISHOP_SAME_PAWN, 3, -18);
-    set_p(P_BAD_BISHOP_BLOCKED_CTR, -5, -9);
+    set_p(P_BAD_BISHOP_SAME_PAWN, 4, -18);
+    set_p(P_BAD_BISHOP_BLOCKED_CTR, -6, -9);
     set_p(P_SPACE_BONUS, 7, 0, false, true);
-    set_p(P_TEMPO_BONUS, 25, 20);
+    set_p(P_TEMPO_BONUS, 24, 22);
 
-    set_p(P_THREAT_PAWN_MINOR, 46, 25);
+    // Eval v3 fast zero-magic-lookup positional, imbalance & king-coord terms (start at 0)
+    set_p(P_BISHOP_PAIR_OPEN, 0, 0);
+    set_p(P_KNIGHT_OUTPOST_UNSUP, 0, 0, false, true);
+    set_p(P_BISHOP_OUTPOST_UNSUP, 0, 0, false, true);
+    set_p(P_KNIGHT_REACH_OUTPOST, 0, 0);
+    set_p(P_CASTLING_RIGHT_K, 0, 0, false, true);
+    set_p(P_CASTLING_RIGHT_Q, 0, 0, false, true);
+    set_p(P_KING_PAWNLESS_FLANK, 0, 0);
+
+    // Threats (v0.10.0 values for existing, 0 for new)
+    set_p(P_THREAT_PAWN_KNIGHT, 48, 26);
+    set_p(P_THREAT_PAWN_BISHOP, 48, 26);
     set_p(P_THREAT_PAWN_ROOK, 62, 46);
     set_p(P_THREAT_PAWN_QUEEN, 51, 27);
     set_p(P_THREAT_PAWN_PUSH, 16, 45);
-    set_p(P_THREAT_MINOR_ROOK, 32, 48);
+    set_p(P_THREAT_MINOR_PAWN, 0, 0);
+    set_p(P_THREAT_MINOR_KNIGHT, 0, 0);
+    set_p(P_THREAT_MINOR_BISHOP, 0, 0);
+    set_p(P_THREAT_MINOR_ROOK, 33, 49);
     set_p(P_THREAT_MINOR_QUEEN, 52, 15);
-    set_p(P_THREAT_ROOK_QUEEN, 32, 5);
-    set_p(P_THREAT_HANGING_PC, 25, 11);
-    set_p(P_THREAT_HANGING_PAWN, 15, 46);
-    set_p(P_THREAT_WEAK_MINOR, 31, 39);
-    set_p(P_THREAT_KING_ATTACK, 26, 62);
+    set_p(P_THREAT_ROOK_PAWN, 0, 0);
+    set_p(P_THREAT_ROOK_MINOR, 0, 0);
+    set_p(P_THREAT_ROOK_QUEEN, 33, 5);
+    set_p(P_THREAT_HANGING_PC, 24, 11);
+    set_p(P_THREAT_HANGING_MULTI, 0, 0);
+    set_p(P_THREAT_HANGING_PAWN, 13, 46);
+    set_p(P_THREAT_WEAK_MINOR, 32, 40);
+    set_p(P_THREAT_KING_ATTACK, 26, 63);
+    set_p(P_THREAT_RESTRICTED, 0, 0, false, true);
+    set_p(P_THREAT_KNIGHT_ON_QUEEN, 0, 0, false, true);
 
-    set_p(P_SHIELD_MISS_CTR, -5, 0, false, true);
-    set_p(P_SHIELD_MISS_SIDE, 3, 0, false, true);
-    set_p(P_SHIELD_OPEN_FILE, -21, 0, false, true);
-    set_p(P_SHIELD_DIST_1, 28, 0, false, true);
-    set_p(P_SHIELD_DIST_2, 22, 0, false, true);
-    set_p(P_SHIELD_DIST_3, 20, 0, false, true);
-    set_p(P_SHIELD_DIST_FAR, 14, 0, false, true);
-    set_p(P_STORM_RANK_2, -22, 0, false, true);
-    set_p(P_STORM_RANK_3, -14, 0, false, true);
-    set_p(P_STORM_RANK_4, -6, 0, false, true);
-    set_p(P_STORM_BLOCKED_2, include_v060_priors ? -8 : -22, 0, false, true);
-    set_p(P_STORM_BLOCKED_3, include_v060_priors ? -4 : -14, 0, false, true);
-    set_p(P_STORM_BLOCKED_4, include_v060_priors ? -1 : -6, 0, false, true);
+    // King shield & storm (v0.10.0 exact)
+    set_p(P_SHIELD_MISS_CTR, -3, 0, false, true);
+    set_p(P_SHIELD_MISS_SIDE, 4, 0, false, true);
+    set_p(P_SHIELD_OPEN_FILE, -19, 0, false, true);
+    set_p(P_SHIELD_DIST_1, 27, 0, false, true);
+    set_p(P_SHIELD_DIST_2, 20, 0, false, true);
+    set_p(P_SHIELD_DIST_3, 18, 0, false, true);
+    set_p(P_SHIELD_DIST_FAR, 15, 0, false, true);
+    set_p(P_STORM_RANK_2, -21, 0, false, true);
+    set_p(P_STORM_RANK_3, -16, 0, false, true);
+    set_p(P_STORM_RANK_4, -9, 0, false, true);
+    set_p(P_STORM_BLOCKED_2, -11, 0, false, true);
+    set_p(P_STORM_BLOCKED_3, -3, 0, false, true);
+    set_p(P_STORM_BLOCKED_4, 0, 0, false, true);
 
-    // Non-linear king safety attacker weights (v0.5.0 + new v0.6.0 terms)
-    w[ks_idx(KS_KNIGHT)]         = 11.0;
+    // Non-linear king safety attacker weights (v0.10.0 exact + 0 for new v0.11.0 terms)
+    w[ks_idx(KS_KNIGHT)]         = 10.0;
     w[ks_idx(KS_BISHOP)]         = 7.0;
     w[ks_idx(KS_ROOK)]           = 5.0;
-    w[ks_idx(KS_QUEEN)]          = 9.0;
-    w[ks_idx(KS_OPEN_NEAR)]      = 6.0;
-    w[ks_idx(KS_SEMI_NEAR)]      = 9.0;
+    w[ks_idx(KS_QUEEN)]          = 7.0;
+    w[ks_idx(KS_OPEN_NEAR)]      = 5.0;
+    w[ks_idx(KS_SEMI_NEAR)]      = 8.0;
     w[ks_idx(KS_N_CHK)]          = 25.0;
-    w[ks_idx(KS_B_CHK)]          = 17.0;
-    w[ks_idx(KS_R_CHK)]          = 22.0;
-    w[ks_idx(KS_Q_CHK)]          = 22.0;
-    w[ks_idx(KS_Q_CONTACT)]      = include_v060_priors ? 14.0 : 0.0;
-    w[ks_idx(KS_R_CONTACT)]      = include_v060_priors ? 8.0 : 0.0;
-    w[ks_idx(KS_WEAK_SQ)]        = 7.0;
+    w[ks_idx(KS_B_CHK)]          = 16.0;
+    w[ks_idx(KS_R_CHK)]          = 20.0;
+    w[ks_idx(KS_Q_CHK)]          = 23.0;
+    w[ks_idx(KS_Q_CONTACT)]      = 1.0;
+    w[ks_idx(KS_R_CONTACT)]      = 6.0;
+    w[ks_idx(KS_WEAK_SQ)]        = 6.0;
     w[ks_idx(KS_DEFENDER)]       = -5.0;
-    w[ks_idx(KS_NO_QUEEN)]       = include_v060_priors ? -10.0 : 0.0;
+    w[ks_idx(KS_NO_QUEEN)]       = -7.0;
+    w[ks_idx(KS_UNSAFE_CHK)]     = 0.0;
+    w[ks_idx(KS_FLANK_ATT)]      = 0.0;
+    w[ks_idx(KS_BASE)]           = 0.0;
+
+    // Endgame initiative / complexity (v0.10.0 had both_flanks=12)
+    w[init_idx(INIT_BOTH_FLANKS)] = 12.0;
+    w[init_idx(INIT_PAWN_BONUS)]  = 0.0;
+    w[init_idx(INIT_PAWN_EG)]     = 0.0;
 }
 
 struct SparseFeat {
@@ -477,6 +567,7 @@ struct Sample {
     uint8_t mg_phase = 0;
     uint8_t eg_phase = 24;
     uint8_t has_both_flanks = 0;
+    uint8_t total_pawns = 0;
     uint8_t is_val = 0;
 
     float fixed_eg = 0.0f;
@@ -486,6 +577,7 @@ struct Sample {
     float mopup_b = 0.0f;
     uint8_t mopup_w_need480 = 0;
     uint8_t mopup_b_need480 = 0;
+    int16_t hmc_num = 180; // numerator out of 180 (180 = no dampening)
     float hmc_scale = 1.0f;
 
     KsSideInfo ks[COLOR_NB];
@@ -660,6 +752,8 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
         bb::KING_RING[BLACK][pos.king_sq(BLACK)]
     };
 
+    int total_pawns = bb::popcount(all_pawns);
+
     for (int ci = 0; ci < COLOR_NB; ++ci) {
         Color c = static_cast<Color>(ci);
         Color them = ~c;
@@ -673,6 +767,28 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
         int own_pawn_cnt = bb::popcount(own_pawns);
         int pawn_delta = own_pawn_cnt - 5;
 
+        // Castling rights and king pawnless flank
+        uint8_t own_castle = pos.castling_rights() & (c == WHITE ? (WK_CASTLE | WQ_CASTLE) : (BK_CASTLE | BQ_CASTLE));
+        if (own_castle & (c == WHITE ? WK_CASTLE : BK_CASTLE)) add(P_CASTLING_RIGHT_K, sign, 1);
+        if (own_castle & (c == WHITE ? WQ_CASTLE : BQ_CASTLE)) add(P_CASTLING_RIGHT_Q, sign, 1);
+        if (!(all_pawns & KING_FLANK_FILES[file_of(own_ksq)])) add(P_KING_PAWNLESS_FLANK, sign, 1);
+
+        // Enemy pawn attack span (squares any enemy pawn can ever attack) for reachable outposts
+        Bitboard e_span = pawn_att[them];
+        if (c == WHITE) {
+            e_span |= (e_span >> 8);
+            e_span |= (e_span >> 16);
+            e_span |= (e_span >> 32);
+        } else {
+            e_span |= (e_span << 8);
+            e_span |= (e_span << 16);
+            e_span |= (e_span << 32);
+        }
+        Bitboard outpost_ranks = (c == WHITE)
+            ? (bb::RANK_BB[3] | bb::RANK_BB[4] | bb::RANK_BB[5])
+            : (bb::RANK_BB[4] | bb::RANK_BB[3] | bb::RANK_BB[2]);
+        Bitboard reach_outpost_sqs = outpost_ranks & ~e_span & pawn_att[c] & ~pos.pieces(c);
+
         Bitboard blocked_pawns = (c == WHITE)
             ? (own_pawns & ((occ >> 8) | bb::RANK_2_BB))
             : (own_pawns & ((occ << 8) | bb::RANK_7_BB));
@@ -683,7 +799,10 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
             : (bb::RANK_7_BB | bb::RANK_BB[5] | bb::RANK_BB[4]);
 
         Bitboard bishops = pos.pieces(c, BISHOP);
-        if (bb::popcount(bishops) >= 2) add(P_BISHOP_PAIR, sign, 1);
+        if (bb::popcount(bishops) >= 2) {
+            add(P_BISHOP_PAIR, sign, 1);
+            add(P_BISHOP_PAIR_OPEN, sign, 10 - total_pawns);
+        }
 
         // Knights
         Bitboard knights = pos.pieces(c, KNIGHT);
@@ -708,11 +827,16 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
             }
 
             int rr = relative_rank(c, sq);
-            if (rr >= 3 && rr <= 5 && (pawn_att[c] & sq_bb) &&
-                !(bb::OUTPOST_MASK[c][sq] & enemy_pawns)) {
-                add(P_KNIGHT_OUTPOST, sign, 1);
-                int f = file_of(sq);
-                if (f >= 2 && f <= 5) add(P_KNIGHT_OUTPOST_CTR, sign, 1);
+            if (rr >= 3 && rr <= 5 && !(bb::OUTPOST_MASK[c][sq] & enemy_pawns)) {
+                if (pawn_att[c] & sq_bb) {
+                    add(P_KNIGHT_OUTPOST, sign, 1);
+                    int f = file_of(sq);
+                    if (f >= 2 && f <= 5) add(P_KNIGHT_OUTPOST_CTR, sign, 1);
+                } else {
+                    add(P_KNIGHT_OUTPOST_UNSUP, sign, 1);
+                }
+            } else if (att & reach_outpost_sqs) {
+                add(P_KNIGHT_REACH_OUTPOST, sign, 1);
             }
         }
 
@@ -758,9 +882,12 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
             }
 
             int rr = relative_rank(c, sq);
-            if (rr >= 3 && rr <= 5 && (pawn_att[c] & sq_bb) &&
-                !(bb::OUTPOST_MASK[c][sq] & enemy_pawns)) {
-                add(P_BISHOP_OUTPOST, sign, 1);
+            if (rr >= 3 && rr <= 5 && !(bb::OUTPOST_MASK[c][sq] & enemy_pawns)) {
+                if (pawn_att[c] & sq_bb) {
+                    add(P_BISHOP_OUTPOST, sign, 1);
+                } else {
+                    add(P_BISHOP_OUTPOST_UNSUP, sign, 1);
+                }
             }
         }
 
@@ -769,7 +896,6 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
         Bitboard all_own_rooks = pos.pieces(c, ROOK);
         Bitboard rooks = all_own_rooks;
         int enemy_kf = file_of(enemy_ksq);
-        uint8_t own_castle = pos.castling_rights() & (c == WHITE ? (WK_CASTLE | WQ_CASTLE) : (BK_CASTLE | BQ_CASTLE));
 
         while (rooks) {
             Square sq = bb::pop_lsb(rooks);
@@ -911,38 +1037,70 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
         Square own_ksq = pos.king_sq(c);
         Square enemy_ksq = pos.king_sq(them);
 
-        Bitboard enemy_minors = pos.pieces(them, KNIGHT, BISHOP);
+        Bitboard enemy_knights = pos.pieces(them, KNIGHT);
+        Bitboard enemy_bishops = pos.pieces(them, BISHOP);
+        Bitboard enemy_minors = enemy_knights | enemy_bishops;
         Bitboard enemy_rooks = pos.pieces(them, ROOK);
         Bitboard enemy_queens = pos.pieces(them, QUEEN);
         Bitboard enemy_non_pawns = enemy_minors | enemy_rooks | enemy_queens;
+        Bitboard enemy_pawns_t = pos.pieces(them, PAWN);
 
-        if (Bitboard b = pawn_att[c] & enemy_minors) add(P_THREAT_PAWN_MINOR, sign, bb::popcount(b));
-        if (Bitboard b = pawn_att[c] & enemy_rooks)  add(P_THREAT_PAWN_ROOK, sign, bb::popcount(b));
-        if (Bitboard b = pawn_att[c] & enemy_queens) add(P_THREAT_PAWN_QUEEN, sign, bb::popcount(b));
+        if (Bitboard b = pawn_att[c] & enemy_knights) add(P_THREAT_PAWN_KNIGHT, sign, bb::popcount(b));
+        if (Bitboard b = pawn_att[c] & enemy_bishops) add(P_THREAT_PAWN_BISHOP, sign, bb::popcount(b));
+        if (Bitboard b = pawn_att[c] & enemy_rooks)   add(P_THREAT_PAWN_ROOK, sign, bb::popcount(b));
+        if (Bitboard b = pawn_att[c] & enemy_queens)  add(P_THREAT_PAWN_QUEEN, sign, bb::popcount(b));
 
+        // Safe single/double pawn push threats
         Bitboard push1 = (c == WHITE) ? ((own_pawns << 8) & ~occ) : ((own_pawns >> 8) & ~occ);
-        Bitboard safe_push = push1 & ~pawn_att[them] & (~all_att[them] | all_att[c]);
+        Bitboard push2 = (c == WHITE) ? (((push1 & bb::RANK_BB[2]) << 8) & ~occ)
+                                      : (((push1 & bb::RANK_BB[5]) >> 8) & ~occ);
+        Bitboard safe_push = (push1 | push2) & ~pawn_att[them] & (~all_att[them] | all_att[c]);
         if (safe_push) {
             Bitboard push_threats = bb::pawn_attacks_bb(c, safe_push) & enemy_non_pawns & ~pawn_att[c];
             if (push_threats) add(P_THREAT_PAWN_PUSH, sign, bb::popcount(push_threats));
         }
 
+        // Stockfish-style stronglyProtected / weak / defended threat matrix
+        Bitboard strongly_prot = pawn_att[them] | (att_by2[them] & ~att_by2[c]);
+        Bitboard weak_enemy = pos.pieces(them) & ~strongly_prot & all_att[c];
+        Bitboard defended_non_pawns = enemy_non_pawns & strongly_prot;
+        Bitboard minor_targets = defended_non_pawns | weak_enemy;
+
+        if (Bitboard b = minor_att[c] & weak_enemy & enemy_pawns_t)   add(P_THREAT_MINOR_PAWN, sign, bb::popcount(b));
+        if (Bitboard b = minor_att[c] & minor_targets & enemy_knights) add(P_THREAT_MINOR_KNIGHT, sign, bb::popcount(b));
+        if (Bitboard b = minor_att[c] & minor_targets & enemy_bishops) add(P_THREAT_MINOR_BISHOP, sign, bb::popcount(b));
         if (Bitboard b = minor_att[c] & enemy_rooks)  add(P_THREAT_MINOR_ROOK, sign, bb::popcount(b));
         if (Bitboard b = minor_att[c] & enemy_queens) add(P_THREAT_MINOR_QUEEN, sign, bb::popcount(b));
+        if (Bitboard b = rook_att[c] & weak_enemy & enemy_pawns_t)    add(P_THREAT_ROOK_PAWN, sign, bb::popcount(b));
+        if (Bitboard b = rook_att[c] & weak_enemy & enemy_minors)     add(P_THREAT_ROOK_MINOR, sign, bb::popcount(b));
         if (Bitboard b = rook_att[c] & enemy_queens)  add(P_THREAT_ROOK_QUEEN, sign, bb::popcount(b));
 
         Bitboard hanging_pieces = enemy_non_pawns & all_att[c] & ~all_att[them];
-        if (hanging_pieces) add(P_THREAT_HANGING_PC, sign, bb::popcount(hanging_pieces));
+        if (hanging_pieces) {
+            add(P_THREAT_HANGING_PC, sign, bb::popcount(hanging_pieces));
+            if (bb::more_than_one(hanging_pieces)) add(P_THREAT_HANGING_MULTI, sign, 1);
+        }
 
         Bitboard weakly_defended = ~pawn_att[them] & (~all_att[them] | (att_by2[c] & ~att_by2[them]));
         Bitboard weak_minors = enemy_minors & (minor_att[c] | rook_att[c]) & weakly_defended & ~hanging_pieces;
         if (weak_minors) add(P_THREAT_WEAK_MINOR, sign, bb::popcount(weak_minors));
 
-        Bitboard hanging_pawns = pos.pieces(them, PAWN) & (minor_att[c] | rook_att[c] | queen_att[c]) & ~all_att[them];
+        Bitboard hanging_pawns = enemy_pawns_t & (minor_att[c] | rook_att[c] | queen_att[c]) & ~all_att[them];
         if (hanging_pawns) add(P_THREAT_HANGING_PAWN, sign, bb::popcount(hanging_pawns));
 
-        Bitboard king_threats = king_att[c] & (enemy_non_pawns | pos.pieces(them, PAWN)) & ~all_att[them];
+        Bitboard king_threats = king_att[c] & (enemy_non_pawns | enemy_pawns_t) & ~all_att[them];
         if (king_threats) add(P_THREAT_KING_ATTACK, sign, bb::popcount(king_threats));
+
+        Bitboard restricted = all_att[c] & all_att[them] & ~strongly_prot;
+        if (restricted) add(P_THREAT_RESTRICTED, sign, bb::popcount(restricted));
+
+        if (enemy_queens && !bb::more_than_one(enemy_queens)) {
+            Square eqsq = bb::lsb(enemy_queens);
+            Bitboard safe_q = ~pos.pieces(c) & ~pawn_att[them] & (~all_att[them] | (att_by2[c] & ~att_by2[them]));
+            if (Bitboard kq = bb::KNIGHT_ATTACKS[eqsq] & knight_att[c] & safe_q) {
+                add(P_THREAT_KNIGHT_ON_QUEEN, sign, bb::popcount(kq));
+            }
+        }
 
         // Passed pawns
         Bitboard p_iter = passed[c];
@@ -973,10 +1131,16 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
 
             if (!blocked) {
                 add(P_PASSED_NOT_BLOCKED, sign, rr);
+                if (!(forward & occ)) {
+                    add(P_PASSED_CLEAR_PATH, sign, rr);
+                }
                 if (!(all_att[them] & stop_bb)) {
                     add(P_PASSED_SAFE_ADVANCE, sign, rr);
                     if (!(forward & pos.pieces(them))) {
                         add(P_PASSED_FREE_PATH, sign, rr);
+                    }
+                    if (!(forward & all_att[them])) {
+                        add(P_PASSED_SAFE_PATH, sign, rr);
                     }
                 }
                 if (all_att[c] & stop_bb) {
@@ -984,6 +1148,8 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
                 }
             } else if (pos.pieces(them) & stop_bb) {
                 add(P_PASSED_BLOCKADED, sign, rr);
+            } else {
+                add(P_PASSED_BLOCKED_OWN, sign, rr);
             }
 
             if ((f <= 1 && (pos.pieces(them, PAWN) & KINGSIDE_BB)) ||
@@ -998,10 +1164,14 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
                     add(P_PASSED_ROOK_BEHIND_ENEMY, sign, 1);
                 }
                 int weight = (rr - 2) * (rr - 2);
-                int ek_dist = bb::chebyshev_dist(stop, enemy_ksq);
-                int ok_dist = bb::chebyshev_dist(stop, own_ksq);
+                int ek_dist = CHEB_DIST[stop][enemy_ksq];
+                int ok_dist = CHEB_DIST[stop][own_ksq];
                 add(P_PASSED_KING_DIST_ENEMY, sign, ek_dist * weight);
                 add(P_PASSED_KING_DIST_OWN, sign, ok_dist * weight);
+            } else if (phase <= 6 && rr == 2) {
+                int ek_dist = CHEB_DIST[stop][enemy_ksq];
+                int ok_dist = CHEB_DIST[stop][own_ksq];
+                fixed_eg += static_cast<float>(sign * (ek_dist * 3 - ok_dist * 3));
             }
 
             if (enemy_no_pieces && !(forward & occ)) {
@@ -1048,13 +1218,24 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
             Bitboard weak_sq = all_att[attacker] & ~att_by2[defender] &
                                (~all_att[defender] | queen_att[defender] | king_att[defender]);
             Bitboard safe = ~pos.pieces(attacker) & (~all_att[defender] | (weak_sq & att_by2[attacker]));
+            Bitboard unsafe_chk_mask = ~pos.pieces(attacker) & ~safe;
 
-            Bitboard rook_chk = bb::rook_attacks(def_ksq, occ);
-            Bitboard bishop_chk = bb::bishop_attacks(def_ksq, occ);
+            Bitboard occ_no_q = occ ^ pos.pieces(attacker, QUEEN);
+            Bitboard rook_chk = bb::rook_attacks(def_ksq, occ_no_q);
+            Bitboard bishop_chk = bb::bishop_attacks(def_ksq, occ_no_q);
             Bitboard knight_chk = bb::KNIGHT_ATTACKS[def_ksq];
             Bitboard undefended_adj = king_att[defender] & ~att_by2[defender] & ~pos.pieces(attacker);
             Bitboard q_contact = queen_att[attacker] & undefended_adj & att_by2[attacker];
             Bitboard r_contact = rook_att[attacker] & rook_chk & undefended_adj & att_by2[attacker];
+
+            int unsafe_chks = 0;
+            if (knight_att[attacker] & knight_chk & unsafe_chk_mask) ++unsafe_chks;
+            if (bishop_att[attacker] & bishop_chk & unsafe_chk_mask) ++unsafe_chks;
+            if (rook_att[attacker]   & rook_chk   & unsafe_chk_mask) ++unsafe_chks;
+            if (queen_att[attacker]  & (rook_chk | bishop_chk) & unsafe_chk_mask) ++unsafe_chks;
+
+            Bitboard def_flank = KING_FLANK_FILES[file_of(def_ksq)] &
+                                 (defender == WHITE ? WHITE_HALF_BB : BLACK_HALF_BB);
 
             ks.counts[KS_KNIGHT]        = static_cast<int8_t>(ks_n_ring[attacker]);
             ks.counts[KS_BISHOP]        = static_cast<int8_t>(ks_b_ring[attacker]);
@@ -1071,18 +1252,22 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
             ks.counts[KS_WEAK_SQ]       = static_cast<int8_t>(bb::popcount(king_att[defender] & weak_sq));
             ks.counts[KS_DEFENDER]      = static_cast<int8_t>(king_defenders[defender]);
             ks.counts[KS_NO_QUEEN]      = (!pos.pieces(attacker, QUEEN)) ? 1 : 0;
+            ks.counts[KS_UNSAFE_CHK]    = static_cast<int8_t>(unsafe_chks);
+            ks.counts[KS_FLANK_ATT]     = static_cast<int8_t>(bb::popcount(all_att[attacker] & def_flank));
+            ks.counts[KS_BASE]          = 1;
         }
     }
 
     // 6. Tempo
     add(P_TEMPO_BONUS, pos.side_to_move() == WHITE ? 1 : -1, 1);
 
-    // 7. Phase & Endgame scaling metadata (matching eval.cpp 1:1)
+    // 7. Phase & Endgame scaling metadata (matching eval.cpp v0.10.0+ 1:1)
     int mg_phase = std::clamp(phase, 0, MAX_PHASE);
     s.mg_phase = static_cast<uint8_t>(mg_phase);
     s.eg_phase = static_cast<uint8_t>(MAX_PHASE - mg_phase);
     s.fixed_eg = fixed_eg;
     s.has_both_flanks = ((all_pawns & QUEENSIDE_BB) && (all_pawns & KINGSIDE_BB)) ? 1 : 0;
+    s.total_pawns = static_cast<uint8_t>(total_pawns);
 
     auto compute_eg_meta = [&](Color strong, int16_t& scale_num_out,
                                float& mopup_out, uint8_t& need480_out) {
@@ -1102,7 +1287,7 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
         int strong_mat = s_n * 320 + s_b * 330 + s_r * 500 + s_q * 950;
         int weak_mat   = w_n * 320 + w_b * 330 + w_r * 500 + w_q * 950;
 
-        // OCB (pure and with equal other pieces)
+        // OCB (v0.10.0 exact)
         if (s_b == 1 && w_b == 1) {
             bool s_dark = (pos.pieces(strong, BISHOP) & bb::DARK_SQUARES_BB) != 0;
             bool w_dark = (pos.pieces(weak, BISHOP) & bb::DARK_SQUARES_BB) != 0;
@@ -1110,17 +1295,25 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
                 if (phase == 2) {
                     int pawn_diff = std::abs(strong_pawns - weak_pawns);
                     int s_passers = bb::popcount(passed[strong]);
-                    scale = (pawn_diff >= 2 || s_passers >= 2) ? 88 : 68;
+                    if (pawn_diff <= 2 && s_passers <= 1) {
+                        scale = 70;
+                    } else if (pawn_diff <= 2) {
+                        scale = 82;
+                    } else {
+                        scale = 96;
+                    }
                 } else if (strong_mat == weak_mat) {
                     scale = 108;
                 }
             }
         }
 
-        // Pawnless / KBP wrong-bishop rook-pawn / 1-pawn scaling
+        // Pawnless / KBP wrong-bishop rook-pawn / rook+1P Philidor / 1-pawn scaling (v0.10.0 exact)
         if (strong_pawns == 0) {
             if (s_n == 2 && s_b == 0 && s_r == 0 && s_q == 0 && weak_mat == 0) {
                 scale = 0;
+            } else if (strong_mat <= 350) {
+                scale = (weak_mat == 0 && weak_pawns == 0) ? 0 : std::min(scale, 16);
             } else if (strong_mat - weak_mat <= 350) {
                 scale = (weak_mat == 0) ? 0 : std::min(scale, 24);
             }
@@ -1132,9 +1325,15 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
                 Square promo_sq = make_square(only_a ? 0 : 7, strong == WHITE ? 7 : 0);
                 bool bishop_dark = (pos.pieces(strong, BISHOP) & bb::DARK_SQUARES_BB) != 0;
                 bool promo_dark = (bb::square_bb(promo_sq) & bb::DARK_SQUARES_BB) != 0;
-                if (bishop_dark != promo_dark && bb::chebyshev_dist(pos.king_sq(weak), promo_sq) <= 2) {
+                if (bishop_dark != promo_dark && CHEB_DIST[pos.king_sq(weak)][promo_sq] <= 2) {
                     scale = std::min(scale, 8);
                 }
+            }
+        } else if (strong_pawns == 1 && weak_pawns == 0 && phase == 4 && s_r == 1 && w_r == 1) {
+            Square psq = bb::lsb(pos.pieces(strong, PAWN));
+            Square promo_sq = make_square(file_of(psq), strong == WHITE ? 7 : 0);
+            if (CHEB_DIST[pos.king_sq(weak)][promo_sq] <= 1) {
+                scale = std::min(scale, 64);
             }
         } else if (strong_pawns == 1 && weak_pawns == 0 && phase >= 2 && strong_mat == weak_mat) {
             scale = std::min(scale, 100);
@@ -1142,7 +1341,7 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
 
         scale_num_out = static_cast<int16_t>(scale);
 
-        // Mop-up
+        // Mop-up (v0.10.0 exact)
         if (!pos.has_non_pawn_material(weak)) {
             mopup_out = static_cast<float>(compute_mopup(pos, strong));
             need480_out = 0;
@@ -1159,7 +1358,8 @@ void extract_features(const Position& pos, Sample& s, std::vector<SparseFeat>& p
     compute_eg_meta(BLACK, s.eg_scale_b_num, s.mopup_b, s.mopup_b_need480);
 
     int hmc = pos.halfmove_clock();
-    s.hmc_scale = (hmc > 16) ? static_cast<float>(200 - std::min(hmc, 100)) / 200.0f : 1.0f;
+    s.hmc_num = static_cast<int16_t>((hmc > 20) ? (200 - std::min(hmc, 100)) : 180);
+    s.hmc_scale = static_cast<float>(s.hmc_num) / 180.0f;
 
     s.feat_offset = static_cast<uint32_t>(pool.size());
     for (int i = 0; i < NUM_TAPERED; ++i) {
@@ -1177,6 +1377,7 @@ struct EvalTrace {
     double final_score = 0.0;
     double ks_units[COLOR_NB] = {0.0, 0.0};
     double ks_du_scale[COLOR_NB] = {0.0, 0.0}; // d(danger)/d(units)
+    double init_sign = 0.0; // +1/-1 when initiative active, else 0
 };
 
 inline double sigmoid(double x) {
@@ -1231,10 +1432,15 @@ EvalTrace forward_sample(const Sample& s, const std::vector<SparseFeat>& pool,
         }
     }
 
-    // Endgame initiative + scaling + mop-up (matching eval.cpp)
+    // Endgame initiative + scaling + mop-up (matching eval.cpp v0.11.0 1:1)
     bool white_strong = (eg >= 0.0);
-    if (s.has_both_flanks && std::abs(eg) >= 40.0) {
-        eg += white_strong ? 12.0 : -12.0;
+    if (std::abs(eg) >= 35.0) {
+        double ini = static_cast<double>(s.has_both_flanks) * w[init_idx(INIT_BOTH_FLANKS)] +
+                     static_cast<double>(s.total_pawns) * w[init_idx(INIT_PAWN_BONUS)] +
+                     (s.mg_phase == 0 ? w[init_idx(INIT_PAWN_EG)] : 0.0);
+        if (exact_int) ini = static_cast<double>(static_cast<int>(std::llround(ini)));
+        eg += white_strong ? ini : -ini;
+        tr.init_sign = white_strong ? 1.0 : -1.0;
     }
 
     int16_t scale_num = white_strong ? s.eg_scale_w_num : s.eg_scale_b_num;
@@ -1250,14 +1456,33 @@ EvalTrace forward_sample(const Sample& s, const std::vector<SparseFeat>& pool,
     float mopup = white_strong ? s.mopup_w : s.mopup_b;
     uint8_t need480 = white_strong ? s.mopup_w_need480 : s.mopup_b_need480;
     if (mopup > 0.0f) {
-        double thresh = need480 ? 480.0 : 320.0;
-        if (std::abs(eg) >= thresh) {
+        if (!need480) {
+            if (std::abs(eg) >= 250.0) {
+                double m = (std::abs(eg) >= 350.0)
+                    ? static_cast<double>(mopup)
+                    : (exact_int
+                       ? static_cast<double>((static_cast<int>(mopup) * (static_cast<int>(std::abs(std::llround(eg))) - 250)) / 100)
+                       : static_cast<double>(mopup) * (std::abs(eg) - 250.0) / 100.0);
+                eg += white_strong ? m : -m;
+            }
+        } else if (std::abs(eg) >= 480.0) {
             eg += white_strong ? static_cast<double>(mopup) : -static_cast<double>(mopup);
         }
     }
 
-    double tapered = (mg * static_cast<double>(s.mg_phase) + eg * static_cast<double>(s.eg_phase)) / static_cast<double>(MAX_PHASE);
-    tapered *= static_cast<double>(s.hmc_scale);
+    double tapered;
+    if (exact_int) {
+        int mgi = static_cast<int>(std::llround(mg));
+        int egi = static_cast<int>(std::llround(eg));
+        int fs = (mgi * static_cast<int>(s.mg_phase) + egi * static_cast<int>(s.eg_phase)) / MAX_PHASE;
+        if (s.hmc_num < 180) {
+            fs = (fs * static_cast<int>(s.hmc_num)) / 180;
+        }
+        tapered = static_cast<double>(fs);
+    } else {
+        tapered = (mg * static_cast<double>(s.mg_phase) + eg * static_cast<double>(s.eg_phase)) / static_cast<double>(MAX_PHASE);
+        tapered *= static_cast<double>(s.hmc_scale);
+    }
 
     tr.mg = mg;
     tr.eg = eg;
@@ -1386,8 +1611,9 @@ void write_weights_inc(const std::string& path, const std::vector<double>& w) {
     auto mg = [&](int p) -> int { return r(w[mg_idx(p)]); };
     auto eg = [&](int p) -> int { return r(w[eg_idx(p)]); };
     auto ks = [&](int k) -> int { return r(w[ks_idx(k)]); };
+    auto ini = [&](int i) -> int { return r(w[init_idx(i)]); };
 
-    out << "// Auto-generated by engines/uci-vijo-neo/tools/texel_tune.cpp (v0.6.0 Texel-tuned weights)\n\n";
+    out << "// Auto-generated by engines/uci-vijo-neo/tools/texel_tune.cpp (v0.11.0 Eval v3 Texel-tuned weights)\n\n";
 
     out << "constexpr int32_t PIECE_VALUE[PIECE_TYPE_NB] = {\n";
     out << "    S(0, 0),\n";
@@ -1465,6 +1691,9 @@ void write_weights_inc(const std::string& path, const std::vector<double>& w) {
     out << "constexpr int PASSED_KING_DIST_ENEMY_EG = " << eg(P_PASSED_KING_DIST_ENEMY) << ";\n";
     out << "constexpr int PASSED_KING_DIST_OWN_EG   = " << eg(P_PASSED_KING_DIST_OWN) << ";\n";
     emit_s("PASSED_OUTSIDE", P_PASSED_OUTSIDE);
+    emit_s("PASSED_CLEAR_PATH", P_PASSED_CLEAR_PATH);
+    emit_s("PASSED_SAFE_PATH", P_PASSED_SAFE_PATH);
+    emit_s("PASSED_BLOCKED_OWN", P_PASSED_BLOCKED_OWN);
     out << "\n";
 
     emit_s_arr("KNIGHT_MOB", P_KNIGHT_MOB, 9);
@@ -1495,17 +1724,35 @@ void write_weights_inc(const std::string& path, const std::vector<double>& w) {
     emit_s("TEMPO_BONUS", P_TEMPO_BONUS);
     out << "\n";
 
-    emit_s("THREAT_PAWN_MINOR", P_THREAT_PAWN_MINOR);
+    emit_s("BISHOP_PAIR_OPEN", P_BISHOP_PAIR_OPEN);
+    out << "constexpr int KNIGHT_OUTPOST_UNSUP_MG = " << mg(P_KNIGHT_OUTPOST_UNSUP) << ";\n";
+    out << "constexpr int BISHOP_OUTPOST_UNSUP_MG = " << mg(P_BISHOP_OUTPOST_UNSUP) << ";\n";
+    emit_s("KNIGHT_REACH_OUTPOST", P_KNIGHT_REACH_OUTPOST);
+    out << "constexpr int CASTLING_RIGHT_K_MG = " << mg(P_CASTLING_RIGHT_K) << ";\n";
+    out << "constexpr int CASTLING_RIGHT_Q_MG = " << mg(P_CASTLING_RIGHT_Q) << ";\n";
+    emit_s("KING_PAWNLESS_FLANK", P_KING_PAWNLESS_FLANK);
+    out << "\n";
+
+    emit_s("THREAT_PAWN_KNIGHT", P_THREAT_PAWN_KNIGHT);
+    emit_s("THREAT_PAWN_BISHOP", P_THREAT_PAWN_BISHOP);
     emit_s("THREAT_PAWN_ROOK", P_THREAT_PAWN_ROOK);
     emit_s("THREAT_PAWN_QUEEN", P_THREAT_PAWN_QUEEN);
     emit_s("THREAT_PAWN_PUSH", P_THREAT_PAWN_PUSH);
+    emit_s("THREAT_MINOR_PAWN", P_THREAT_MINOR_PAWN);
+    emit_s("THREAT_MINOR_KNIGHT", P_THREAT_MINOR_KNIGHT);
+    emit_s("THREAT_MINOR_BISHOP", P_THREAT_MINOR_BISHOP);
     emit_s("THREAT_MINOR_ROOK", P_THREAT_MINOR_ROOK);
     emit_s("THREAT_MINOR_QUEEN", P_THREAT_MINOR_QUEEN);
+    emit_s("THREAT_ROOK_PAWN", P_THREAT_ROOK_PAWN);
+    emit_s("THREAT_ROOK_MINOR", P_THREAT_ROOK_MINOR);
     emit_s("THREAT_ROOK_QUEEN", P_THREAT_ROOK_QUEEN);
     emit_s("THREAT_HANGING_PC", P_THREAT_HANGING_PC);
+    emit_s("THREAT_HANGING_MULTI", P_THREAT_HANGING_MULTI);
     emit_s("THREAT_HANGING_PAWN", P_THREAT_HANGING_PAWN);
     emit_s("THREAT_WEAK_MINOR", P_THREAT_WEAK_MINOR);
     emit_s("THREAT_KING_ATTACK", P_THREAT_KING_ATTACK);
+    out << "constexpr int THREAT_RESTRICTED_MG = " << mg(P_THREAT_RESTRICTED) << ";\n";
+    out << "constexpr int THREAT_KNIGHT_ON_QUEEN_MG = " << mg(P_THREAT_KNIGHT_ON_QUEEN) << ";\n";
     out << "\n";
 
     out << "constexpr int SHIELD_MISS_CTR_MG  = " << mg(P_SHIELD_MISS_CTR) << ";\n";
@@ -1537,6 +1784,12 @@ void write_weights_inc(const std::string& path, const std::vector<double>& w) {
     out << "constexpr int KS_W_WEAK_SQ        = " << ks(KS_WEAK_SQ) << ";\n";
     out << "constexpr int KS_W_DEFENDER       = " << ks(KS_DEFENDER) << ";\n";
     out << "constexpr int KS_W_NO_QUEEN       = " << ks(KS_NO_QUEEN) << ";\n";
+    out << "constexpr int KS_W_UNSAFE_CHK     = " << ks(KS_UNSAFE_CHK) << ";\n";
+    out << "constexpr int KS_W_FLANK_ATT      = " << ks(KS_FLANK_ATT) << ";\n";
+    out << "constexpr int KS_W_BASE           = " << ks(KS_BASE) << ";\n\n";
+    out << "constexpr int INIT_BOTH_FLANKS_EG = " << ini(INIT_BOTH_FLANKS) << ";\n";
+    out << "constexpr int INIT_PAWN_BONUS_EG  = " << ini(INIT_PAWN_BONUS) << ";\n";
+    out << "constexpr int INIT_PAWN_EG_BONUS  = " << ini(INIT_PAWN_EG) << ";\n";
 }
 
 void write_weights_raw(const std::string& path, const std::vector<double>& w) {
@@ -1561,15 +1814,15 @@ int main(int argc, char** argv) {
     zobrist::init();
 
     std::string epd_path;
-    std::string out_inc = "/tmp/texel_v060_weights.inc";
-    std::string out_raw = "/tmp/texel_v060_weights.txt";
-    std::string out_json = "/tmp/texel_v060_summary.json";
+    std::string out_inc = "/tmp/texel_v0110_weights.inc";
+    std::string out_raw = "/tmp/texel_v0110_weights.txt";
+    std::string out_json = "/tmp/texel_v0110_summary.json";
     std::string verify_weights_path;
-    int epochs = 150;
+    int epochs = 200;
     int threads = 2;
     int verify_parity = 0;
-    double lr = 1.6;
-    double l2 = 2.0e-9;
+    double lr = 1.8;
+    double l2 = 1.5e-9;
     double eval_blend = 0.75;
     double sf_scale = 400.0;
     double fixed_K = 315.0;
@@ -1603,10 +1856,10 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::vector<double> w_prior, w_v050;
+    std::vector<double> w_prior, w_v0100;
     std::vector<uint8_t> frozen;
-    init_v050_weights(w_prior, frozen, true);
-    init_v050_weights(w_v050, frozen, false);
+    init_v0100_weights(w_prior, frozen);
+    w_v0100 = w_prior;
 
     // Parity verification mode: compare Evaluator::evaluate() against forward_sample(rounded_w)
     if (verify_parity > 0) {
@@ -1682,8 +1935,8 @@ int main(int argc, char** argv) {
 
     std::vector<Sample> samples;
     std::vector<SparseFeat> pool;
-    samples.reserve(900000);
-    pool.reserve(900000 * 52);
+    samples.reserve(950000);
+    pool.reserve(950000 * 68);
 
     Evaluator base_ev;
     Metrics eval_cpp_val;
@@ -1761,21 +2014,21 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    double K = (fixed_K > 0.0) ? fixed_K : find_optimal_K(samples, pool, w_v050, threads);
-    Metrics init_tr = evaluate_split(samples, pool, w_v050, K, false, threads);
-    Metrics init_va = evaluate_split(samples, pool, w_v050, K, true, threads);
+    double K = (fixed_K > 0.0) ? fixed_K : find_optimal_K(samples, pool, w_v0100, threads);
+    Metrics init_tr = evaluate_split(samples, pool, w_v0100, K, false, threads);
+    Metrics init_va = evaluate_split(samples, pool, w_v0100, K, true, threads);
 
     std::cout << std::fixed << std::setprecision(2)
               << "Calibrated K: " << K << " | TOTAL_PARAMS=" << TOTAL_PARAMS << "\n"
               << std::setprecision(6)
-              << "Baseline v0.5.0 (tuner) | train_bce=" << init_tr.bce << " val_bce=" << init_va.bce
+              << "Baseline v0.10.0 (tuner) | train_bce=" << init_tr.bce << " val_bce=" << init_va.bce
               << " | val_mse=" << init_va.mse
               << " | val_rmse_cp=" << std::setprecision(1) << init_va.rmse_cp
               << " | mean|pred|=" << init_va.mean_abs_pred
               << " mean|sf|=" << init_va.mean_abs_sf << "\n" << std::flush;
     if (measure_eval_cpp_val && eval_cpp_val.count > 0) {
         std::cout << std::fixed << std::setprecision(6)
-                  << "Baseline v0.5.0 (eval.cpp exact) | val_bce=" << eval_cpp_val.bce
+                  << "Baseline v0.10.0 (eval.cpp exact) | val_bce=" << eval_cpp_val.bce
                   << " | val_mse=" << eval_cpp_val.mse
                   << " | val_rmse_cp=" << std::setprecision(1) << eval_cpp_val.rmse_cp
                   << " | mean|pred|=" << eval_cpp_val.mean_abs_pred << "\n" << std::flush;
@@ -1783,7 +2036,7 @@ int main(int argc, char** argv) {
 
     // Adam optimization with mild L2 regularization towards priors
     std::vector<double> w = w_prior;
-    std::vector<double> best_w = w_v050;
+    std::vector<double> best_w = w_v0100;
     double best_val_bce = init_va.bce;
 
     std::vector<double> m1(TOTAL_PARAMS, 0.0);
@@ -1799,8 +2052,8 @@ int main(int argc, char** argv) {
         if (!samples[i].is_val) train_indices.push_back(i);
     }
 
-    // Minibatching (8 batches per epoch) for fast convergence
-    const int n_batches = 8;
+    // Minibatching (16 batches per epoch) for fast convergence across 1,200+ params
+    const int n_batches = 16;
     const double pi = 3.14159265358979323846;
     int step = 0;
     const int total_steps = epochs * n_batches;
@@ -1851,6 +2104,14 @@ int main(int argc, char** argv) {
                             }
                         }
                     }
+
+                    // Endgame initiative chain rule
+                    if (tr.init_sign != 0.0) {
+                        double d_ini = d_eg * tr.init_sign;
+                        if (s.has_both_flanks) g[init_idx(INIT_BOTH_FLANKS)] += d_ini;
+                        if (s.total_pawns) g[init_idx(INIT_PAWN_BONUS)] += d_ini * static_cast<double>(s.total_pawns);
+                        if (s.mg_phase == 0) g[init_idx(INIT_PAWN_EG)] += d_ini;
+                    }
                 }
             };
 
@@ -1880,38 +2141,41 @@ int main(int argc, char** argv) {
                 w[p] -= cos_lr * mhat / (std::sqrt(vhat) + EPS);
             }
 
-            // Clamp non-linear king safety and new structural parameters to physically sane bounds
+            // Clamp non-linear king safety and structural parameters to physically sane bounds
             for (int k = 0; k <= KS_WEAK_SQ; ++k) {
                 w[ks_idx(k)] = std::clamp(w[ks_idx(k)], 0.0, 110.0);
             }
-            w[ks_idx(KS_QUEEN)]    = std::clamp(w[ks_idx(KS_QUEEN)], 7.0, 60.0);
-            w[ks_idx(KS_DEFENDER)] = std::clamp(w[ks_idx(KS_DEFENDER)], -30.0, 0.0);
-            w[ks_idx(KS_NO_QUEEN)] = std::clamp(w[ks_idx(KS_NO_QUEEN)], -25.0, 0.0);
-            // Keep material scale tightly calibrated to search.cpp pruning margins (v0.5.0 scale)
-            w[mg_idx(P_MAT_BASE + 0)] = std::clamp(w[mg_idx(P_MAT_BASE + 0)], 92.0, 110.0);
-            w[eg_idx(P_MAT_BASE + 0)] = std::clamp(w[eg_idx(P_MAT_BASE + 0)], 135.0, 152.0);
-            w[mg_idx(P_MAT_BASE + 1)] = std::clamp(w[mg_idx(P_MAT_BASE + 1)], 340.0, 370.0);
-            w[eg_idx(P_MAT_BASE + 1)] = std::clamp(w[eg_idx(P_MAT_BASE + 1)], 355.0, 388.0);
-            w[mg_idx(P_MAT_BASE + 2)] = std::clamp(w[mg_idx(P_MAT_BASE + 2)], 348.0, 380.0);
-            w[eg_idx(P_MAT_BASE + 2)] = std::clamp(w[eg_idx(P_MAT_BASE + 2)], 392.0, 428.0);
-            w[mg_idx(P_MAT_BASE + 3)] = std::clamp(w[mg_idx(P_MAT_BASE + 3)], 485.0, 520.0);
-            w[eg_idx(P_MAT_BASE + 3)] = std::clamp(w[eg_idx(P_MAT_BASE + 3)], 615.0, 665.0);
-            w[mg_idx(P_MAT_BASE + 4)] = std::clamp(w[mg_idx(P_MAT_BASE + 4)], 1100.0, 1170.0);
-            w[eg_idx(P_MAT_BASE + 4)] = std::clamp(w[eg_idx(P_MAT_BASE + 4)], 1060.0, 1125.0);
-            w[mg_idx(P_SPACE_BONUS)]  = std::clamp(w[mg_idx(P_SPACE_BONUS)], 0.0, 12.0);
+            w[ks_idx(KS_QUEEN)]      = std::clamp(w[ks_idx(KS_QUEEN)], 7.0, 60.0);
+            w[ks_idx(KS_DEFENDER)]   = std::clamp(w[ks_idx(KS_DEFENDER)], -30.0, 0.0);
+            w[ks_idx(KS_NO_QUEEN)]   = std::clamp(w[ks_idx(KS_NO_QUEEN)], -30.0, 0.0);
+            w[ks_idx(KS_UNSAFE_CHK)] = std::clamp(w[ks_idx(KS_UNSAFE_CHK)], 0.0, 45.0);
+            w[ks_idx(KS_FLANK_ATT)]  = std::clamp(w[ks_idx(KS_FLANK_ATT)], 0.0, 25.0);
+            w[ks_idx(KS_BASE)]       = std::clamp(w[ks_idx(KS_BASE)], -20.0, 20.0);
+
+            w[init_idx(INIT_BOTH_FLANKS)] = std::clamp(w[init_idx(INIT_BOTH_FLANKS)], 0.0, 35.0);
+            w[init_idx(INIT_PAWN_BONUS)]  = std::clamp(w[init_idx(INIT_PAWN_BONUS)], 0.0, 6.0);
+            w[init_idx(INIT_PAWN_EG)]     = std::clamp(w[init_idx(INIT_PAWN_EG)], 0.0, 45.0);
+
+            // Keep material scale tightly calibrated to search.cpp pruning margins (v0.10.0 scale)
+            w[mg_idx(P_MAT_BASE + 0)] = std::clamp(w[mg_idx(P_MAT_BASE + 0)], 96.0, 106.0);
+            w[eg_idx(P_MAT_BASE + 0)] = std::clamp(w[eg_idx(P_MAT_BASE + 0)], 138.0, 150.0);
+            w[mg_idx(P_MAT_BASE + 1)] = std::clamp(w[mg_idx(P_MAT_BASE + 1)], 348.0, 368.0);
+            w[eg_idx(P_MAT_BASE + 1)] = std::clamp(w[eg_idx(P_MAT_BASE + 1)], 362.0, 386.0);
+            w[mg_idx(P_MAT_BASE + 2)] = std::clamp(w[mg_idx(P_MAT_BASE + 2)], 354.0, 376.0);
+            w[eg_idx(P_MAT_BASE + 2)] = std::clamp(w[eg_idx(P_MAT_BASE + 2)], 398.0, 422.0);
+            w[mg_idx(P_MAT_BASE + 3)] = std::clamp(w[mg_idx(P_MAT_BASE + 3)], 492.0, 516.0);
+            w[eg_idx(P_MAT_BASE + 3)] = std::clamp(w[eg_idx(P_MAT_BASE + 3)], 624.0, 655.0);
+            w[mg_idx(P_MAT_BASE + 4)] = std::clamp(w[mg_idx(P_MAT_BASE + 4)], 1115.0, 1155.0);
+            w[eg_idx(P_MAT_BASE + 4)] = std::clamp(w[eg_idx(P_MAT_BASE + 4)], 1072.0, 1115.0);
+            w[mg_idx(P_SPACE_BONUS)]  = std::clamp(w[mg_idx(P_SPACE_BONUS)], 0.0, 14.0);
             w[mg_idx(P_BISHOP_TRAPPED)] = std::clamp(w[mg_idx(P_BISHOP_TRAPPED)], -200.0, -80.0);
             w[eg_idx(P_BISHOP_TRAPPED)] = std::clamp(w[eg_idx(P_BISHOP_TRAPPED)], -200.0, -80.0);
-            w[mg_idx(P_DOUBLED_ISOLATED_PAWN)] = std::clamp(w[mg_idx(P_DOUBLED_ISOLATED_PAWN)], -40.0, 0.0);
-            w[eg_idx(P_DOUBLED_ISOLATED_PAWN)] = std::clamp(w[eg_idx(P_DOUBLED_ISOLATED_PAWN)], -45.0, 0.0);
-            w[mg_idx(P_WEAK_UNOPPOSED_PAWN)]   = std::clamp(w[mg_idx(P_WEAK_UNOPPOSED_PAWN)], -30.0, 0.0);
-            w[eg_idx(P_WEAK_UNOPPOSED_PAWN)]   = std::clamp(w[eg_idx(P_WEAK_UNOPPOSED_PAWN)], -30.0, 0.0);
-            w[mg_idx(P_ROOK_ON_QUEEN_FILE)]    = std::clamp(w[mg_idx(P_ROOK_ON_QUEEN_FILE)], 0.0, 35.0);
-            w[eg_idx(P_ROOK_ON_QUEEN_FILE)]    = std::clamp(w[eg_idx(P_ROOK_ON_QUEEN_FILE)], 0.0, 20.0);
-            w[mg_idx(P_ROOK_ON_KING_FILE_OPEN)]= std::clamp(w[mg_idx(P_ROOK_ON_KING_FILE_OPEN)], 0.0, 35.0);
-            w[mg_idx(P_ROOK_DOUBLED_FILE)]     = std::clamp(w[mg_idx(P_ROOK_DOUBLED_FILE)], 0.0, 15.0);
-            w[eg_idx(P_ROOK_DOUBLED_FILE)]     = std::clamp(w[eg_idx(P_ROOK_DOUBLED_FILE)], 0.0, 10.0);
-            w[mg_idx(P_PASSED_OUTSIDE)]        = std::clamp(w[mg_idx(P_PASSED_OUTSIDE)], 0.0, 15.0);
-            w[eg_idx(P_PASSED_OUTSIDE)]        = std::clamp(w[eg_idx(P_PASSED_OUTSIDE)], 0.0, 30.0);
+            w[mg_idx(P_CASTLING_RIGHT_K)]  = std::clamp(w[mg_idx(P_CASTLING_RIGHT_K)], 0.0, 40.0);
+            w[mg_idx(P_CASTLING_RIGHT_Q)]  = std::clamp(w[mg_idx(P_CASTLING_RIGHT_Q)], 0.0, 40.0);
+            w[mg_idx(P_THREAT_RESTRICTED)] = std::clamp(w[mg_idx(P_THREAT_RESTRICTED)], 0.0, 15.0);
+            w[mg_idx(P_THREAT_KNIGHT_ON_QUEEN)] = std::clamp(w[mg_idx(P_THREAT_KNIGHT_ON_QUEEN)], 0.0, 40.0);
+            w[mg_idx(P_KNIGHT_OUTPOST_UNSUP)] = std::clamp(w[mg_idx(P_KNIGHT_OUTPOST_UNSUP)], 0.0, 35.0);
+            w[mg_idx(P_BISHOP_OUTPOST_UNSUP)] = std::clamp(w[mg_idx(P_BISHOP_OUTPOST_UNSUP)], 0.0, 35.0);
             // Enforce unblocked pawn storm <= blocked pawn storm <= 0
             w[mg_idx(P_STORM_BLOCKED_2)] = std::clamp(w[mg_idx(P_STORM_BLOCKED_2)], -25.0, 0.0);
             w[mg_idx(P_STORM_BLOCKED_3)] = std::clamp(w[mg_idx(P_STORM_BLOCKED_3)], -15.0, 0.0);
@@ -1943,13 +2207,14 @@ int main(int argc, char** argv) {
     Metrics fin_tr = evaluate_split(samples, pool, w_round, K, false, threads);
     Metrics fin_va = evaluate_split(samples, pool, w_round, K, true, threads);
 
-    std::cout << "\n=== FINAL ROUNDED v0.6.0 WEIGHTS ===\n"
+    std::cout << "\n=== FINAL ROUNDED v0.11.0 EVAL V3 WEIGHTS ===\n"
               << std::fixed << std::setprecision(6)
               << "Train BCE: " << init_tr.bce << " -> " << fin_tr.bce
               << " (delta=" << std::showpos << (fin_tr.bce - init_tr.bce) << std::noshowpos << ")\n"
               << "Val   BCE: " << init_va.bce << " -> " << fin_va.bce
               << " (delta=" << std::showpos << (fin_va.bce - init_va.bce) << std::noshowpos << ")\n"
-              << "Val   MSE: " << init_va.mse << " -> " << fin_va.mse << "\n"
+              << "Val   MSE: " << init_va.mse << " -> " << fin_va.mse
+              << " (delta=" << std::showpos << (fin_va.mse - init_va.mse) << std::noshowpos << ")\n"
               << std::setprecision(1)
               << "Val RMSE : " << init_va.rmse_cp << " cp -> " << fin_va.rmse_cp << " cp\n"
               << "Piece values (MG/EG): "
@@ -1958,24 +2223,29 @@ int main(int argc, char** argv) {
               << "B=" << static_cast<int>(w_round[mg_idx(2)]) << "/" << static_cast<int>(w_round[eg_idx(2)]) << " "
               << "R=" << static_cast<int>(w_round[mg_idx(3)]) << "/" << static_cast<int>(w_round[eg_idx(3)]) << " "
               << "Q=" << static_cast<int>(w_round[mg_idx(4)]) << "/" << static_cast<int>(w_round[eg_idx(4)]) << "\n"
-              << "BishopPair=" << static_cast<int>(w_round[mg_idx(P_BISHOP_PAIR)]) << "/" << static_cast<int>(w_round[eg_idx(P_BISHOP_PAIR)])
-              << " Tempo=" << static_cast<int>(w_round[mg_idx(P_TEMPO_BONUS)]) << "/" << static_cast<int>(w_round[eg_idx(P_TEMPO_BONUS)])
-              << " SpaceMG=" << static_cast<int>(w_round[mg_idx(P_SPACE_BONUS)]) << "\n"
-              << "New struct: BishopTrap=" << static_cast<int>(w_round[mg_idx(P_BISHOP_TRAPPED)]) << "/" << static_cast<int>(w_round[eg_idx(P_BISHOP_TRAPPED)])
-              << " RookQFile=" << static_cast<int>(w_round[mg_idx(P_ROOK_ON_QUEEN_FILE)]) << "/" << static_cast<int>(w_round[eg_idx(P_ROOK_ON_QUEEN_FILE)])
-              << " RookKFile=" << static_cast<int>(w_round[mg_idx(P_ROOK_ON_KING_FILE_OPEN)]) << "/" << static_cast<int>(w_round[eg_idx(P_ROOK_ON_KING_FILE_OPEN)])
-              << " RookDbl=" << static_cast<int>(w_round[mg_idx(P_ROOK_DOUBLED_FILE)]) << "/" << static_cast<int>(w_round[eg_idx(P_ROOK_DOUBLED_FILE)])
-              << " DblIso=" << static_cast<int>(w_round[mg_idx(P_DOUBLED_ISOLATED_PAWN)]) << "/" << static_cast<int>(w_round[eg_idx(P_DOUBLED_ISOLATED_PAWN)])
-              << " WeakUnopp=" << static_cast<int>(w_round[mg_idx(P_WEAK_UNOPPOSED_PAWN)]) << "/" << static_cast<int>(w_round[eg_idx(P_WEAK_UNOPPOSED_PAWN)]) << "\n"
-              << "OutPass=" << static_cast<int>(w_round[mg_idx(P_PASSED_OUTSIDE)]) << "/" << static_cast<int>(w_round[eg_idx(P_PASSED_OUTSIDE)]) << "\n"
-              << "KS weights: N=" << static_cast<int>(w_round[ks_idx(KS_KNIGHT)])
+              << "Pos v3: BPairOpen=" << static_cast<int>(w_round[mg_idx(P_BISHOP_PAIR_OPEN)]) << "/" << static_cast<int>(w_round[eg_idx(P_BISHOP_PAIR_OPEN)])
+              << " NOutU=" << static_cast<int>(w_round[mg_idx(P_KNIGHT_OUTPOST_UNSUP)])
+              << " BOutU=" << static_cast<int>(w_round[mg_idx(P_BISHOP_OUTPOST_UNSUP)])
+              << " NReach=" << static_cast<int>(w_round[mg_idx(P_KNIGHT_REACH_OUTPOST)]) << "/" << static_cast<int>(w_round[eg_idx(P_KNIGHT_REACH_OUTPOST)])
+              << " CastleK/Q=" << static_cast<int>(w_round[mg_idx(P_CASTLING_RIGHT_K)]) << "/" << static_cast<int>(w_round[mg_idx(P_CASTLING_RIGHT_Q)])
+              << " PawnlessFlk=" << static_cast<int>(w_round[mg_idx(P_KING_PAWNLESS_FLANK)]) << "/" << static_cast<int>(w_round[eg_idx(P_KING_PAWNLESS_FLANK)]) << "\n"
+              << "Threats v3: PN=" << static_cast<int>(w_round[mg_idx(P_THREAT_PAWN_KNIGHT)]) << "/" << static_cast<int>(w_round[eg_idx(P_THREAT_PAWN_KNIGHT)])
+              << " PB=" << static_cast<int>(w_round[mg_idx(P_THREAT_PAWN_BISHOP)]) << "/" << static_cast<int>(w_round[eg_idx(P_THREAT_PAWN_BISHOP)])
+              << " MN=" << static_cast<int>(w_round[mg_idx(P_THREAT_MINOR_KNIGHT)]) << "/" << static_cast<int>(w_round[eg_idx(P_THREAT_MINOR_KNIGHT)])
+              << " MB=" << static_cast<int>(w_round[mg_idx(P_THREAT_MINOR_BISHOP)]) << "/" << static_cast<int>(w_round[eg_idx(P_THREAT_MINOR_BISHOP)])
+              << " Hang2=" << static_cast<int>(w_round[mg_idx(P_THREAT_HANGING_MULTI)]) << "/" << static_cast<int>(w_round[eg_idx(P_THREAT_HANGING_MULTI)])
+              << " Restr=" << static_cast<int>(w_round[mg_idx(P_THREAT_RESTRICTED)])
+              << " NonQ=" << static_cast<int>(w_round[mg_idx(P_THREAT_KNIGHT_ON_QUEEN)]) << "\n"
+              << "KS v3: N=" << static_cast<int>(w_round[ks_idx(KS_KNIGHT)])
               << " B=" << static_cast<int>(w_round[ks_idx(KS_BISHOP)])
               << " R=" << static_cast<int>(w_round[ks_idx(KS_ROOK)])
               << " Q=" << static_cast<int>(w_round[ks_idx(KS_QUEEN)])
-              << " QCon=" << static_cast<int>(w_round[ks_idx(KS_Q_CONTACT)])
-              << " RCon=" << static_cast<int>(w_round[ks_idx(KS_R_CONTACT)])
-              << " def=" << static_cast<int>(w_round[ks_idx(KS_DEFENDER)])
-              << " NoQ=" << static_cast<int>(w_round[ks_idx(KS_NO_QUEEN)]) << "\n";
+              << " Unsf=" << static_cast<int>(w_round[ks_idx(KS_UNSAFE_CHK)])
+              << " Flk=" << static_cast<int>(w_round[ks_idx(KS_FLANK_ATT)])
+              << " Base=" << static_cast<int>(w_round[ks_idx(KS_BASE)])
+              << " | Init(F/P/EG)=" << static_cast<int>(w_round[init_idx(INIT_BOTH_FLANKS)])
+              << "/" << static_cast<int>(w_round[init_idx(INIT_PAWN_BONUS)])
+              << "/" << static_cast<int>(w_round[init_idx(INIT_PAWN_EG)]) << "\n";
 
     write_weights_inc(out_inc, w_round);
     write_weights_raw(out_raw, w_round);
@@ -1993,9 +2263,9 @@ int main(int argc, char** argv) {
        << "  \"epochs\": " << epochs << ",\n"
        << "  \"l2\": " << std::scientific << l2 << std::fixed << ",\n"
        << std::setprecision(6)
-       << "  \"v050_eval_cpp_val_bce\": " << eval_cpp_val.bce << ",\n"
-       << "  \"v050_eval_cpp_val_mse\": " << eval_cpp_val.mse << ",\n"
-       << "  \"v050_eval_cpp_val_rmse_cp\": " << std::setprecision(2) << eval_cpp_val.rmse_cp << ",\n"
+       << "  \"v0100_eval_cpp_val_bce\": " << eval_cpp_val.bce << ",\n"
+       << "  \"v0100_eval_cpp_val_mse\": " << eval_cpp_val.mse << ",\n"
+       << "  \"v0100_eval_cpp_val_rmse_cp\": " << std::setprecision(2) << eval_cpp_val.rmse_cp << ",\n"
        << std::setprecision(6)
        << "  \"init_train_bce\": " << init_tr.bce << ",\n"
        << "  \"init_val_bce\": " << init_va.bce << ",\n"

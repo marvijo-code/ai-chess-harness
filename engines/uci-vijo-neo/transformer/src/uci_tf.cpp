@@ -14,7 +14,7 @@ namespace vijo::tf {
 namespace {
 
 constexpr const char* TF_ENGINE_NAME = "uci-vijo-neo-tf";
-constexpr const char* TF_ENGINE_VERSION = "0.10.0-tf";
+constexpr const char* TF_ENGINE_VERSION = "0.11.0-tf";
 
 std::string to_lower(std::string s) {
     for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
