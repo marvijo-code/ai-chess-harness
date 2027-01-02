@@ -1641,7 +1641,8 @@ class RelayStreamer:
 
     def _open(self, req: urllib.request.Request, timeout: float):
         url = req.full_url
-        if "127.0.0.1" in url or "localhost" in url:
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        if host in ("127.0.0.1", "localhost", "::1"):
             return self._local_opener.open(req, timeout=timeout)
         return urllib.request.urlopen(req, timeout=timeout)
 
@@ -1661,6 +1662,7 @@ class RelayStreamer:
                 candidates.append(f"{parsed.scheme}://{parsed.hostname}:8780/api/tournament")
         except Exception:
             pass
+        candidates.append("https://marvijo.com/api/aichess/api/tournament")
         candidates.append("https://marvijo.com/ai-chess/api/tournament")
 
         for url in candidates:
@@ -1786,6 +1788,7 @@ class RelayStreamer:
                 candidates.append(f"{parsed.scheme}://{parsed.hostname}:8780/api/tournaments")
         except Exception:
             pass
+        candidates.append("https://marvijo.com/api/aichess/api/tournaments")
         if not is_local:
             candidates.append("https://marvijo.com/ai-chess/api/tournaments")
 
@@ -1814,8 +1817,8 @@ class RelayStreamer:
         return best
 
     def push_archive(self, state: dict[str, Any], summary: dict[str, Any]) -> bool:
-        own_slug = str(state.get("id") or "")
-        if not self.can_publish(own_slug, force_check=True):
+        # /ingest/archive does not touch the live slot, so always persist finished archives.
+        if not self.enabled:
             return False
         body = gzip.compress(json.dumps({"summary": summary, "state": state}).encode("utf-8"))
         req = urllib.request.Request(

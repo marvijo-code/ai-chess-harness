@@ -17,11 +17,13 @@ import os
 import queue
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,6 +45,8 @@ DEFAULT_LIVE_DIR = ROOT / "out" / "live"
 DEFAULT_MATCHES_DIR = ROOT / "out" / "ai-natural-neon-matches"
 DEFAULT_CLIMB_DIR = ROOT / "out" / "ai-natural-neon-climb"
 DEFAULT_MEMORY_REPO = ROOT / "out" / "ai-natural-neon-memory"
+PUBLIC_API_URL = "https://marvijo.com/api/aichess"
+_LINUX_SF19_FALLBACK = Path("/home/marvijo/sf19/stockfish/stockfish-linux-x86-64-universal")
 TELEGRAM_SCRIPT = Path(r"C:\dev\ai-tools\agent-skills\telegram-notify\scripts\send_telegram.py")
 
 NEON_NAME = "ai_natural_neon"
@@ -116,6 +120,8 @@ def resolve_engine_cmd(explicit: str | None) -> list[str]:
     if os.name == "nt" and DEFAULT_ENGINE_CMD_WIN.is_file():
         return [str(DEFAULT_ENGINE_CMD_WIN)]
     if DEFAULT_ENGINE_CMD_SH.is_file():
+        if os.name != "nt" and not os.access(DEFAULT_ENGINE_CMD_SH, os.X_OK):
+            return ["bash", str(DEFAULT_ENGINE_CMD_SH)]
         return [str(DEFAULT_ENGINE_CMD_SH)]
     return [str(DEFAULT_ENGINE_CMD_WIN if os.name == "nt" else DEFAULT_ENGINE_CMD_SH)]
 
@@ -132,6 +138,8 @@ def resolve_sf_path(explicit: str | None) -> str:
             raw = cfg_path.read_text(encoding="utf-8").strip()
             if raw and Path(raw).is_file():
                 return raw
+    if _LINUX_SF19_FALLBACK.is_file():
+        return str(_LINUX_SF19_FALLBACK)
     return "stockfish"
 
 
@@ -182,9 +190,114 @@ def send_telegram_milestone(message: str) -> None:
 class RelayClient:
     """Minimal HTTP relay client for streaming state, thinking traces, and archives."""
 
-    def __init__(self, base_url: str, token: str) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        *,
+        respect_active: bool = True,
+        grace_seconds: float = 300.0,
+        public_api_url: str = PUBLIC_API_URL,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token.strip()
+        self.respect_active = bool(respect_active)
+        self.grace_seconds = float(grace_seconds)
+        self.public_api_url = public_api_url.rstrip("/")
+        self._lock = threading.Lock()
+        self._last_check_ts = 0.0
+        self._blocked_by_other = False
+        self._blocked_tid: str | None = None
+        self._local_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _open(self, req: urllib.request.Request, timeout: float):
+        host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
+        if host in ("127.0.0.1", "localhost", "::1"):
+            return self._local_opener.open(req, timeout=timeout)
+        return urllib.request.urlopen(req, timeout=timeout)
+
+    def _get_json(self, url: str, timeout: float = 6.0) -> dict | None:
+        req = urllib.request.Request(
+            url,
+            method="GET",
+            headers={"Accept": "application/json", "User-Agent": "neon-climb-runner/1.0"},
+        )
+        try:
+            with self._open(req, timeout=timeout) as resp:
+                raw = resp.read()
+                if raw[:2] == b"\x1f\x8b":
+                    raw = gzip.decompress(raw)
+                data = json.loads(raw.decode("utf-8"))
+                return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def probe_max_tournament_number(self) -> int:
+        candidates: list[str] = [f"{self.base_url}/api/tournaments"]
+        pub_url = f"{self.public_api_url}/api/tournaments"
+        if pub_url not in candidates:
+            candidates.append(pub_url)
+        best = 0
+        for url in candidates:
+            data = self._get_json(url, timeout=6.0)
+            rows = data.get("tournaments") if isinstance(data, dict) else None
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if isinstance(row, dict) and isinstance(row.get("number"), (int, float)):
+                    best = max(best, int(row["number"]))
+            return best
+        return best
+
+    def _is_remote_tournament_done(self, tid: str) -> bool:
+        st = self._get_json(f"{self.public_api_url}/api/tournament", timeout=6.0)
+        if not isinstance(st, dict):
+            return False
+        if st.get("id") and str(st.get("id")) != str(tid):
+            return False
+        return bool(st.get("finished")) or bool(st.get("abandoned"))
+
+    def can_publish(self, own_slug: str, force_check: bool = False) -> bool:
+        if not self.respect_active:
+            return True
+        with self._lock:
+            now = time.monotonic()
+            if not force_check and (now - self._last_check_ts) < 15.0:
+                return not self._blocked_by_other
+            self._last_check_ts = now
+            data = self._get_json(f"{self.base_url}/healthz", timeout=6.0)
+            if data is None:
+                print("[relay] /healthz probe failed; skipping push for safety", flush=True)
+                self._blocked_by_other = True
+                return False
+
+            tid = data.get("tournament_id")
+            age = data.get("state_age_s")
+            if tid and str(tid) != own_slug and age is not None and float(age) < self.grace_seconds:
+                if bool(data.get("finished")) or bool(data.get("abandoned")) or self._is_remote_tournament_done(str(tid)):
+                    print(
+                        f"[relay] Previous tournament {tid} is finished/abandoned "
+                        f"(updated {float(age):.0f}s ago); taking relay live.",
+                        flush=True,
+                    )
+                    self._blocked_by_other = False
+                    self._blocked_tid = None
+                    return True
+                if not self._blocked_by_other or self._blocked_tid != str(tid):
+                    print(
+                        f"[relay] Polite guard active: {tid} updated {float(age):.0f}s ago "
+                        f"(< {int(self.grace_seconds)}s). Skipping relay push.",
+                        flush=True,
+                    )
+                self._blocked_by_other = True
+                self._blocked_tid = str(tid)
+                return False
+
+            if self._blocked_by_other:
+                print("[relay] Active tournament finished/idle; taking relay live now.", flush=True)
+            self._blocked_by_other = False
+            self._blocked_tid = None
+            return True
 
     def _post(self, path: str, data: bytes, headers: dict[str, str], timeout: float) -> tuple[int, str]:
         req_headers = {"X-Ingest-Token": self.token, **headers}
@@ -195,14 +308,14 @@ class RelayClient:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with self._open(req, timeout=timeout) as resp:
                 return resp.status, resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
             return exc.code, body
 
     def push_thinking(self, tid: str, game_id: str, ply: int, text: str) -> bool:
-        if not text:
+        if not text or not self.can_publish(tid):
             return False
         try:
             payload = json.dumps(
@@ -220,6 +333,10 @@ class RelayClient:
             return False
 
     def push_state(self, state: dict, retries: int = 1) -> bool:
+        own_slug = str(state.get("id") or "")
+        force = bool(state.get("finished"))
+        if not self.can_publish(own_slug, force_check=force):
+            return False
         raw = json.dumps(state, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         packed = gzip.compress(raw, 6)
         for attempt in range(max(1, retries)):
@@ -239,6 +356,7 @@ class RelayClient:
         return False
 
     def push_archive(self, summary: dict, state: dict, retries: int = 3) -> bool:
+        # /ingest/archive does not touch the live slot, so always persist finished archives.
         raw = json.dumps({"summary": summary, "state": state}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         packed = gzip.compress(raw, 6)
         for attempt in range(max(1, retries)):
@@ -310,12 +428,14 @@ class UciClient:
         name: str,
         is_sf: bool = False,
         options: dict[str, str] | None = None,
+        env: dict[str, str] | None = None,
     ) -> None:
         self.cmd = cmd
         self.name = name
         self.is_sf = is_sf
         self.options = dict(options or {})
         self.last_info: dict = {}
+        proc_env = {**os.environ, **env} if env is not None else None
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -325,6 +445,7 @@ class UciClient:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            env=proc_env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         self._stdout_queue: queue.Queue[str | None] = queue.Queue()
@@ -609,6 +730,7 @@ def run_bo3_match(
     run_reflect: bool = True,
     relay_client: RelayClient | None = None,
     neon_options: dict[str, str] | None = None,
+    neon_env: dict[str, str] | None = None,
 ) -> dict:
     """Play a Best-of-3 no-loss match at `depth` against Stockfish 19."""
     ts = int(time.time())
@@ -616,7 +738,11 @@ def run_bo3_match(
     state_path = live_dir / f"{slug}-tournament.json"
     title = f"{NEON_NAME} vs {SF_NAME} - Depth {depth} (Bo3 Attempt {attempt})"
 
-    neon_model_id = os.environ.get("AI_NATURAL_NEON_MODEL", "").strip() or "opencode/hy4-flash-free"
+    neon_model_id = (
+        (neon_env or {}).get("AI_NATURAL_NEON_MODEL", "").strip()
+        or os.environ.get("AI_NATURAL_NEON_MODEL", "").strip()
+        or "opencode/hy4-flash-free"
+    )
     init_clock = int(clock_ms) if clock_ms is not None else 600000
     state: dict = {
         "id": slug,
@@ -663,8 +789,10 @@ def run_bo3_match(
         "games": {},
         "games_total": 3,
         "finished": False,
+        "abandoned": False,
         "winner": None,
         "champion": None,
+        "runner_up": None,
         "analysis_engine": None,
         "annotation_engine": None,
         "commentary": False,
@@ -674,8 +802,8 @@ def run_bo3_match(
         "updated_epoch_ms": int(time.time() * 1000),
     }
 
-    if neon_options and engine_factory is default_engine_factory:
-        neon = UciClient(engine_cmd, NEON_NAME, is_sf=False, options=neon_options)
+    if (neon_options or neon_env) and engine_factory is default_engine_factory:
+        neon = UciClient(engine_cmd, NEON_NAME, is_sf=False, options=neon_options, env=neon_env)
     else:
         neon = engine_factory(engine_cmd, NEON_NAME, is_sf=False)
     sf = engine_factory([sf_path], SF_NAME, is_sf=True)
@@ -686,6 +814,29 @@ def run_bo3_match(
     quota_error = ""
     pgn_chunks: list[str] = []
     reflections: list[dict] = []
+
+    def _build_archive_summary() -> dict:
+        finished_games = sum(1 for g in state["games"].values() if g.get("status") == "finished")
+        return {
+            "id": slug,
+            "number": state.get("number"),
+            "title": title,
+            "finished": bool(state.get("finished")),
+            "champion": state.get("champion"),
+            "runner_up": state.get("runner_up"),
+            "players": [NEON_NAME, SF_NAME],
+            "games": finished_games,
+            "rounds": len(state["rounds"]),
+            "created_at": state.get("created_at"),
+            "updated_at": state.get("updated_at"),
+            "updated_epoch_ms": state.get("updated_epoch_ms"),
+            "depth": depth,
+            "attempt": attempt,
+            "wins": wins,
+            "draws": draws,
+            "losses": losses,
+            "gate": gate_status,
+        }
 
     try:
         _append_climb_log(
@@ -929,23 +1080,13 @@ def run_bo3_match(
         elif gate_status == "FAILED":
             state["winner"] = SF_NAME
         state["champion"] = state["winner"]
+        state["runner_up"] = (
+            SF_NAME if state["winner"] == NEON_NAME else (NEON_NAME if state["winner"] == SF_NAME else None)
+        )
         _save_state(live_dir, state_path, state)
         if relay_client is not None:
             relay_client.push_state(state, retries=2)
-            relay_client.push_archive(
-                {
-                    "tournament_id": slug,
-                    "title": title,
-                    "depth": depth,
-                    "attempt": attempt,
-                    "wins": wins,
-                    "draws": draws,
-                    "losses": losses,
-                    "gate": gate_status,
-                },
-                state,
-                retries=3,
-            )
+            relay_client.push_archive(_build_archive_summary(), state, retries=3)
 
         matches_dir.mkdir(parents=True, exist_ok=True)
         match_pgn_path = matches_dir / f"{slug}.pgn"
@@ -976,6 +1117,31 @@ def run_bo3_match(
             "pgn_path": str(match_pgn_path),
             "reflections": reflections,
         }
+    except (KeyboardInterrupt, SystemExit) as exc:
+        for game in state["games"].values():
+            if game.get("status") != "finished":
+                game["status"] = "stopped"
+                if not game.get("termination"):
+                    game["termination"] = "interrupted"
+                game["end"] = iso_now()
+        for rnd in state["rounds"]:
+            if rnd.get("status") == "live":
+                rnd["status"] = "stopped"
+        state["finished"] = True
+        state["abandoned"] = True
+        _save_state(live_dir, state_path, state)
+        if relay_client is not None:
+            relay_client.push_state(state, retries=2)
+            relay_client.push_archive(_build_archive_summary(), state, retries=3)
+        _append_climb_log(
+            climb_dir,
+            "attempt_aborted",
+            depth=depth,
+            attempt=attempt,
+            slug=slug,
+            reason=type(exc).__name__,
+        )
+        raise
     finally:
         neon.close()
         sf.close()
@@ -991,7 +1157,23 @@ def _build_relay_client(args: argparse.Namespace) -> RelayClient | None:
     if not token_file:
         raise ValueError("--relay-url requires --ingest-token-file (or AICHESS_INGEST_TOKEN_FILE)")
     token = Path(token_file).read_text(encoding="utf-8").strip()
-    return RelayClient(relay_url, token)
+    return RelayClient(
+        relay_url,
+        token,
+        respect_active=bool(getattr(args, "respect_active_tournament", True)),
+        grace_seconds=float(getattr(args, "active_grace_seconds", 300.0)),
+    )
+
+
+def _build_neon_env(args: argparse.Namespace) -> dict[str, str]:
+    env: dict[str, str] = {}
+    if getattr(args, "backend", None):
+        env["AI_NATURAL_NEON_BACKEND"] = str(args.backend).strip()
+    if getattr(args, "model", None):
+        env["AI_NATURAL_NEON_MODEL"] = str(args.model).strip()
+    if getattr(args, "effort", None):
+        env["AI_NATURAL_NEON_EFFORT"] = str(args.effort).strip()
+    return env
 
 
 def _build_neon_options(args: argparse.Namespace) -> dict[str, str]:
@@ -1011,11 +1193,23 @@ def _build_neon_options(args: argparse.Namespace) -> dict[str, str]:
     return opts
 
 
+def _next_attempt_for_depth(climb_state: dict, depth: int) -> int:
+    key = str(depth)
+    stored_map = climb_state.get("attempts_by_depth")
+    stored = int(stored_map.get(key, 0)) if isinstance(stored_map, dict) else 0
+    hist_max = 0
+    for item in climb_state.get("history") or []:
+        if isinstance(item, dict) and int(item.get("depth", -1)) == depth:
+            hist_max = max(hist_max, int(item.get("attempt", 0)))
+    return max(stored, hist_max) + 1
+
+
 def run_climb(args: argparse.Namespace) -> int:
     engine_cmd = resolve_engine_cmd(args.engine_cmd)
     sf_path = resolve_sf_path(args.sf_path)
     relay_client = _build_relay_client(args)
     neon_options = _build_neon_options(args)
+    neon_env = _build_neon_env(args)
     climb_dir: Path = args.climb_dir
     climb_state_path = climb_dir / "climb-state.json"
 
@@ -1025,11 +1219,16 @@ def run_climb(args: argparse.Namespace) -> int:
         climb_state = {
             "current_depth": args.start_depth,
             "match_number": args.tournament_number - 1,
+            "attempts_by_depth": {},
             "steps": [],
             "history": [],
         }
+    if not isinstance(climb_state.get("attempts_by_depth"), dict):
+        climb_state["attempts_by_depth"] = {}
 
     start_mono = time.monotonic()
+    matches_played = 0
+    max_matches = max(0, int(getattr(args, "max_matches", 0) or 0))
     current_depth = max(args.start_depth, int(climb_state.get("current_depth", args.start_depth)))
     while current_depth <= args.target_depth:
         if args.max_play_seconds and (time.monotonic() - start_mono) >= args.max_play_seconds:
@@ -1049,12 +1248,16 @@ def run_climb(args: argparse.Namespace) -> int:
             movetime_ms=effective_movetime_ms,
             max_attempts=args.max_attempts_per_depth,
         )
-        attempt = 1
-        while attempt <= args.max_attempts_per_depth:
+        attempt = _next_attempt_for_depth(climb_state, current_depth)
+        attempts_this_run = 0
+        while attempts_this_run < args.max_attempts_per_depth:
             if args.max_play_seconds and (time.monotonic() - start_mono) >= args.max_play_seconds:
                 _append_climb_log(climb_dir, "wall_budget_reached", depth=current_depth, attempt=attempt)
                 return 0
-            climb_state["match_number"] = int(climb_state.get("match_number", 0)) + 1
+            remote_max = relay_client.probe_max_tournament_number() if relay_client is not None else 0
+            climb_state["match_number"] = max(int(climb_state.get("match_number", 0)), remote_max) + 1
+            climb_state["attempts_by_depth"][str(current_depth)] = attempt
+            atomic_write_json(climb_state_path, climb_state)
             summary = run_bo3_match(
                 depth=current_depth,
                 attempt=attempt,
@@ -1073,7 +1276,10 @@ def run_climb(args: argparse.Namespace) -> int:
                 steps_history=climb_state.get("steps"),
                 relay_client=relay_client,
                 neon_options=neon_options,
+                neon_env=neon_env,
             )
+            matches_played += 1
+            attempts_this_run += 1
             climb_state.setdefault("history", []).append(summary)
             atomic_write_json(climb_state_path, climb_state)
 
@@ -1096,6 +1302,8 @@ def run_climb(args: argparse.Namespace) -> int:
                         f"({summary['wins']}W-{summary['draws']}D-{summary['losses']}L)"
                     )
                 passed_depth = True
+                if max_matches > 0 and matches_played >= max_matches:
+                    return 0
                 break
 
             if summary.get("quota_limited"):
@@ -1113,6 +1321,8 @@ def run_climb(args: argparse.Namespace) -> int:
                             f"provider usage limit reached (stopped to avoid forfeit spam)"
                         )
                     return 3
+                if max_matches > 0 and matches_played >= max_matches:
+                    return 0
                 sleep_seconds = float(args.quota_cooldown_seconds)
                 if args.max_play_seconds:
                     remaining_budget = args.max_play_seconds - (time.monotonic() - start_mono)
@@ -1131,7 +1341,11 @@ def run_climb(args: argparse.Namespace) -> int:
                 if args.max_play_seconds and (time.monotonic() - start_mono) >= args.max_play_seconds:
                     _append_climb_log(climb_dir, "wall_budget_reached", depth=current_depth, attempt=attempt)
                     return 0
+                attempt += 1
                 continue
+
+            if max_matches > 0 and matches_played >= max_matches:
+                return 0
 
             if args.stop_on_depth_fail:
                 _append_climb_log(
@@ -1156,7 +1370,7 @@ def run_climb(args: argparse.Namespace) -> int:
                 "depth_finish",
                 depth=current_depth,
                 status="FAILED",
-                attempt=args.max_attempts_per_depth,
+                attempt=attempt - 1,
             )
             return 2
         current_depth += 1
@@ -1191,9 +1405,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--relay-url", default=None, help="Optional relay ingest URL (e.g. http://127.0.0.1:18782)")
     parser.add_argument("--no-relay", action="store_true", help="Disable live relay pushes even if AICHESS_RELAY_URL is set")
     parser.add_argument("--ingest-token-file", default=None, help="Path to relay ingest token file")
+    parser.add_argument(
+        "--respect-active-tournament",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Check /healthz and avoid overwriting another live tournament updated within grace window",
+    )
+    parser.add_argument("--active-grace-seconds", type=float, default=300.0)
     parser.add_argument("--tournament-number", type=int, default=7, help="Starting tournament number for relay state")
+    parser.add_argument("--max-matches", type=int, default=0, help="Maximum Bo3 matches to play (0 = unlimited)")
     parser.add_argument("--max-play-seconds", type=int, default=None, help="Optional wall-clock budget in seconds")
     parser.add_argument("--quota-cooldown-seconds", type=int, default=0, help="Seconds to sleep and retry on provider quota limits (0 = abort)")
+    parser.add_argument("--backend", default=None, help="Optional AI_NATURAL_NEON_BACKEND override")
+    parser.add_argument("--model", default=None, help="Optional AI_NATURAL_NEON_MODEL override")
+    parser.add_argument("--effort", default=None, help="Optional AI_NATURAL_NEON_EFFORT override")
     parser.add_argument("--lc0-path", default=None, help="Optional Lc0 binary path passed to ai_natural_neon")
     parser.add_argument("--lc0-weights", default=None, help="Optional LD2.pb.gz weights path passed to ai_natural_neon")
     parser.add_argument("--lc0-threads", type=int, default=None, help="Optional Lc0 threads option")
@@ -1204,33 +1429,52 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run-match", action="store_true", help="Run a single Bo3 match at --start-depth and exit")
     args = parser.parse_args(argv)
 
-    if args.dry_run_match:
-        engine_cmd = resolve_engine_cmd(args.engine_cmd)
-        sf_path = resolve_sf_path(args.sf_path)
-        relay_client = _build_relay_client(args)
-        neon_options = _build_neon_options(args)
-        summary = run_bo3_match(
-            depth=args.start_depth,
-            attempt=1,
-            match_number=args.tournament_number,
-            target_depth=args.target_depth,
-            engine_cmd=engine_cmd,
-            sf_path=sf_path,
-            live_dir=args.live_dir,
-            matches_dir=args.matches_dir,
-            climb_dir=args.climb_dir,
-            memory_repo=args.memory_repo,
-            movetime_ms=args.movetime_ms,
-            clock_ms=args.clock_ms,
-            inc_ms=args.inc_ms,
-            max_plies=args.max_plies,
-            relay_client=relay_client,
-            neon_options=neon_options,
-        )
-        print(json.dumps(summary, indent=2))
-        return 0 if summary["gate"] == "PASSED" else 2
+    prev_sigterm = None
+    if hasattr(signal, "SIGTERM"):
+        def _handle_sigterm(signum: int, _frame: object) -> None:
+            raise SystemExit(128 + signum)
 
-    return run_climb(args)
+        try:
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+        except Exception:
+            prev_sigterm = None
+
+    try:
+        if args.dry_run_match:
+            engine_cmd = resolve_engine_cmd(args.engine_cmd)
+            sf_path = resolve_sf_path(args.sf_path)
+            relay_client = _build_relay_client(args)
+            neon_options = _build_neon_options(args)
+            neon_env = _build_neon_env(args)
+            summary = run_bo3_match(
+                depth=args.start_depth,
+                attempt=1,
+                match_number=args.tournament_number,
+                target_depth=args.target_depth,
+                engine_cmd=engine_cmd,
+                sf_path=sf_path,
+                live_dir=args.live_dir,
+                matches_dir=args.matches_dir,
+                climb_dir=args.climb_dir,
+                memory_repo=args.memory_repo,
+                movetime_ms=args.movetime_ms,
+                clock_ms=args.clock_ms,
+                inc_ms=args.inc_ms,
+                max_plies=args.max_plies,
+                relay_client=relay_client,
+                neon_options=neon_options,
+                neon_env=neon_env,
+            )
+            print(json.dumps(summary, indent=2))
+            return 0 if summary["gate"] == "PASSED" else 2
+
+        return run_climb(args)
+    finally:
+        if prev_sigterm is not None and hasattr(signal, "SIGTERM"):
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":
