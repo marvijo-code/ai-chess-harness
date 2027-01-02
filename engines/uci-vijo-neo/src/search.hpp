@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace vijo {
 
@@ -90,6 +91,10 @@ private:
         int nmp_min_ply = 0;
         uint64_t root_nodes[SQ_NB][SQ_NB] = {};
         bool is_main = true;
+        int thread_id = 0;
+        Move best_move = MOVE_NONE;
+        int best_score = 0;
+        alignas(64) std::atomic<uint64_t> shared_nodes{0};
 
         WorkerState();
         void clear();
@@ -100,6 +105,11 @@ private:
     };
 
     static void init_lmr_table();
+
+    void ensure_helper_workers();
+    uint64_t total_nodes() const;
+    void run_helper(WorkerState& w, Position pos, int max_depth,
+                    const std::shared_ptr<const nnue::NnueWeights>& search_nnue);
 
     void check_time(WorkerState& w);
     int elapsed_ms() const;
@@ -122,6 +132,7 @@ private:
     TranspositionTable& tt_;
     std::atomic<bool>& stop_flag_;
     WorkerState main_worker_;
+    std::vector<std::unique_ptr<WorkerState>> helper_workers_;
     int threads_ = 1;
     std::string eval_file_;
     std::shared_ptr<const nnue::NnueWeights> nnue_weights_;
@@ -133,7 +144,7 @@ private:
     uint64_t max_nodes_ = 0;
     bool use_time_limit_ = false;
     bool use_soft_limit_ = false;
-    std::atomic<uint64_t> total_helper_nodes_{0};
+    std::atomic<int> main_completed_depth_{0};
 };
 
 } // namespace vijo

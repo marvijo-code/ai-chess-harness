@@ -1,6 +1,7 @@
 #pragma once
 
 #include "types.hpp"
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -28,8 +29,18 @@ struct TTEntry {
 
 static_assert(sizeof(TTEntry) == 16, "TTEntry must be exactly 16 bytes");
 
+// Lockless XOR-keyed atomic entry (16 bytes): key_xor_data stores (key ^ data).
+// Concurrent readers verify (key_xor_data ^ data) == key so torn reads are rejected.
+struct AtomicTTEntry {
+    std::atomic<uint64_t> key_xor_data{0};
+    std::atomic<uint64_t> data{0};
+};
+
+static_assert(sizeof(AtomicTTEntry) == 16, "AtomicTTEntry must be exactly 16 bytes");
+static_assert(std::atomic<uint64_t>::is_always_lock_free, "std::atomic<uint64_t> must be lock-free");
+
 struct alignas(64) TTBucket {
-    TTEntry entries[4];
+    AtomicTTEntry entries[4];
 };
 
 static_assert(sizeof(TTBucket) == 64, "TTBucket must be exactly 64 bytes");
@@ -70,7 +81,7 @@ private:
     TTBucket* buckets_ = nullptr;
     size_t bucket_count_ = 0;
     size_t size_mb_ = 32;
-    uint8_t generation_ = 0;
+    std::atomic<uint8_t> generation_{0};
 };
 
 } // namespace vijo

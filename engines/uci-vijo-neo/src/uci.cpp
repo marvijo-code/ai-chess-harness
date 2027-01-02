@@ -84,7 +84,7 @@ void UciEngine::handle_setoption(const std::string& line) {
     } else if (lname == "threads") {
         try {
             int t = std::stoi(value);
-            searcher_.set_threads(std::clamp(t, 1, 64));
+            searcher_.set_threads(std::clamp(t, 1, 8));
         } catch (...) {}
     } else if (lname == "move overhead") {
         try {
@@ -275,7 +275,7 @@ void UciEngine::loop() {
             std::cout << "id name " << ENGINE_NAME << " " << ENGINE_VERSION << "\n"
                       << "id author " << ENGINE_AUTHOR << "\n"
                       << "option name Hash type spin default 32 min 1 max 1024\n"
-                      << "option name Threads type spin default 1 min 1 max 64\n"
+                      << "option name Threads type spin default 1 min 1 max 8\n"
                       << "option name Move Overhead type spin default 20 min 0 max 5000\n"
                       << "option name EvalFile type string default <empty>\n"
                       << "option name UseNNUE type check default true\n"
