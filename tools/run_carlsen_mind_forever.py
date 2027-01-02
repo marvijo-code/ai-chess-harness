@@ -3202,7 +3202,7 @@ def run_single_tournament(
 
                 if carlsen_player_name and carlsen_player_name in (white_name, black_name):
                     clients[carlsen_player_name].record_result(outcome_tok)
-                    if train_backend == "local":
+                    if train_backend == "local" and carlsen_trainer is not None:
                         with local_train_lock:
                             tr_c = carlsen_trainer.train_weights(
                                 weights_path=CARLSEN_DIR / "weights.json",
@@ -3226,7 +3226,7 @@ def run_single_tournament(
 
                 if theory_player_name and theory_player_name in (white_name, black_name):
                     clients[theory_player_name].record_result(outcome_tok)
-                    if train_backend == "local":
+                    if train_backend == "local" and theory_trainer is not None:
                         with local_train_lock:
                             tr_t = theory_trainer.train_weights(
                                 weights_path=THEORY_DIR / "weights.json",
@@ -3808,8 +3808,12 @@ def main(argv: list[str] | None = None) -> int:
             grace_seconds=args.active_grace_seconds,
         )
 
-        carlsen_trainer = _load_isolated_module("carlsen_torch_trainer", CARLSEN_DIR / "torch_trainer.py")
-        theory_trainer = _load_isolated_module("theory_torch_trainer", THEORY_DIR / "torch_trainer.py")
+        if args.train_backend == "local":
+            carlsen_trainer = _load_isolated_module("carlsen_torch_trainer", CARLSEN_DIR / "torch_trainer.py")
+            theory_trainer = _load_isolated_module("theory_torch_trainer", THEORY_DIR / "torch_trainer.py")
+        else:
+            carlsen_trainer = None
+            theory_trainer = None
         version_bumper = _load_isolated_module("carlsen_bump_version", CARLSEN_DIR / "bump_version.py")
 
         cycle = 0
