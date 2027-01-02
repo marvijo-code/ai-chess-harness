@@ -63,7 +63,7 @@ By the rule above, G2 and G3 both failed, so the idea is dead as an engine in th
 - The lines on the G1 cards came from the judge (Stockfish 19, offline). Cards from our own small checks are less reliable, and that was not measured.
 
 ## What each part gained (G2 positions, mistakes at 10,000 positions per move, lower is better)
-| Engine | Mistakes | Mean loss |
+| Engine | Mistakes | Mean loss, hundredths of a pawn |
 | --- | ---: | ---: |
 | v0.1.1 at 20,000 | 4.3% | 31 |
 | v0.1.1 at 10,000 | 6.2% | 38 |
@@ -80,7 +80,13 @@ By the rule above, G2 and G3 both failed, so the idea is dead as an engine in th
 
 One part changes the result by about one point, which is close to the noise for a single row.
 
-@@EXTRA@@
+The pass card and the time card on top of the exchange count (not a gate):
+- Full cards against exchange only, 200 games on new openings, both at 14,500 positions per move: 90 wins, 62 draws, 48 losses, 60.5%.
+  That is about +74 Elo (95% range +34 to +116), at slightly less processor time per move (23.9 against 26.1 ms).
+- On the G2 positions the same comparison gives 0.9 points fewer mistakes, but that alone is not certain (95% range 0.1 more to 2.1 fewer).
+- Exchange only against v0.1.1 at equal processor time: 0 wins, 1 draw, 9 losses, the same as with full cards.
+
+So the cards help this engine, but by far less than the gap to v0.1.1.
 
 ## What was built, and what it is not
 - The first agenda kept a tree of open questions and followed the move that could still change the choice. It stayed at 12 to 16% mistakes on
