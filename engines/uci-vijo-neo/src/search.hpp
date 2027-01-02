@@ -61,6 +61,8 @@ public:
 private:
     static constexpr size_t CORR_HIST_SIZE = 16384;
     static constexpr size_t CORR_HIST_MASK = CORR_HIST_SIZE - 1;
+    static constexpr size_t PAWN_HIST_SIZE = 128;
+    static constexpr size_t PAWN_HIST_MASK = PAWN_HIST_SIZE - 1;
 
     struct StackEntry {
         int static_eval = SCORE_NONE;
@@ -69,24 +71,29 @@ private:
         int moved_piece = -1;
         Square moved_to = SQ_NONE;
         int double_extensions = 0;
+        int cutoff_cnt = 0;
+        uint8_t moved_from_att = 0;
+        uint8_t moved_to_att = 0;
     };
 
     struct WorkerState {
         Evaluator eval;
         std::unique_ptr<nnue::NnueAccStack> nnue_stack;
         std::shared_ptr<const nnue::NnueWeights> active_nnue;
-        int16_t history[COLOR_NB][SQ_NB][SQ_NB] = {};
+        int16_t history[COLOR_NB][SQ_NB][SQ_NB][2][2] = {};
         int16_t cap_hist[12][SQ_NB][PIECE_TYPE_NB] = {};
+        std::unique_ptr<int16_t[]> pawn_hist;
         std::unique_ptr<int16_t[]> cont_hist;
         int16_t pawn_corr[COLOR_NB][CORR_HIST_SIZE] = {};
         int16_t non_pawn_corr[COLOR_NB][COLOR_NB][CORR_HIST_SIZE] = {};
         int16_t minor_corr[COLOR_NB][CORR_HIST_SIZE] = {};
+        int16_t major_corr[COLOR_NB][CORR_HIST_SIZE] = {};
         std::unique_ptr<int16_t[]> cont_corr;
         Move killers[MAX_PLY + 4][2] = {};
         Move countermoves[12][SQ_NB] = {};
         Move pv_table[MAX_PLY + 1][MAX_PLY + 1] = {};
         int pv_length[MAX_PLY + 1] = {};
-        StackEntry stack_buf[MAX_PLY + 10] = {};
+        StackEntry stack_buf[MAX_PLY + 12] = {};
         uint64_t nodes = 0;
         int seldepth = 0;
         int completed_depth = 0;
@@ -100,6 +107,8 @@ private:
 
         WorkerState();
         void clear();
+        int16_t& pawn_hist_entry(size_t pawn_idx, int piece_idx, Square to);
+        int16_t pawn_hist_value(size_t pawn_idx, int piece_idx, Square to) const;
         int16_t& cont_entry(int p1, Square to1, int p2, Square to2);
         int16_t cont_value(int p1, Square to1, int p2, Square to2) const;
         int16_t& cont_corr_entry(int p2, Square to2, int p1, Square to1);
