@@ -214,6 +214,11 @@ void Searcher::clear() {
 }
 
 void Searcher::set_root_priors(const Move* moves, const float* priors, int count) {
+    root_top_policy_count_ = 0;
+    for (int k = 0; k < 3; ++k) {
+        root_top_policy_[k] = MOVE_NONE;
+        root_top_policy_prob_[k] = 0.0f;
+    }
     if (!moves || !priors || count <= 0) {
         root_prior_count_ = 0;
         return;
@@ -226,14 +231,43 @@ void Searcher::set_root_priors(const Move* moves, const float* priors, int count
         if (m == MOVE_NONE || !(p > 0.0f)) continue;
         float clamped_p = std::clamp(p, 0.0f, 1.0f);
         int bonus = static_cast<int>(std::lround(clamped_p * 24000.0f));
-        if (bonus <= 0) continue;
-        root_priors_[out++] = {m, bonus};
+        if (bonus > 0) {
+            root_priors_[out++] = {m, bonus};
+        }
+        // Maintain top-3 root policy moves sorted descending by prior
+        for (int k = 0; k < 3; ++k) {
+            if (clamped_p > root_top_policy_prob_[k]) {
+                for (int s = 2; s > k; --s) {
+                    root_top_policy_[s] = root_top_policy_[s - 1];
+                    root_top_policy_prob_[s] = root_top_policy_prob_[s - 1];
+                }
+                root_top_policy_[k] = m;
+                root_top_policy_prob_[k] = clamped_p;
+                if (root_top_policy_count_ < 3) ++root_top_policy_count_;
+                break;
+            }
+        }
     }
     root_prior_count_ = out;
 }
 
 void Searcher::clear_root_priors() {
     root_prior_count_ = 0;
+    root_top_policy_count_ = 0;
+    for (int k = 0; k < 3; ++k) {
+        root_top_policy_[k] = MOVE_NONE;
+        root_top_policy_prob_[k] = 0.0f;
+    }
+}
+
+int Searcher::root_policy_rank(Move m, float* prob_out) const {
+    for (int k = 0; k < root_top_policy_count_; ++k) {
+        if (root_top_policy_[k] == m) {
+            if (prob_out) *prob_out = root_top_policy_prob_[k];
+            return k;
+        }
+    }
+    return -1;
 }
 
 void Searcher::apply_root_prior_bonuses(const MoveList& list, int* scores, bool evasions) const {
@@ -413,14 +447,14 @@ void Searcher::update_history_entry(int16_t& entry, int bonus) {
 }
 
 void Searcher::update_capture_histories(WorkerState& w, const Position& pos, Move best,
-                                        const Move* caps, int cap_cnt, int bonus) {
+                                        const Move* caps, int cap_cnt, int bonus, int malus) {
     auto get_cap_pt = [&](Move m) -> PieceType {
         if (is_ep(m)) return PAWN;
         Piece cap = pos.piece_on(move_to(m));
         return cap != NO_PIECE ? piece_type(cap) : PAWN;
     };
 
-    if (best != MOVE_NONE) {
+    if (best != MOVE_NONE && bonus != 0) {
         Piece best_p = pos.piece_on(move_from(best));
         if (best_p != NO_PIECE) {
             update_history_entry(
@@ -428,13 +462,15 @@ void Searcher::update_capture_histories(WorkerState& w, const Position& pos, Mov
         }
     }
 
-    for (int i = 0; i < cap_cnt; ++i) {
-        Move m = caps[i];
-        if (m == best) continue;
-        Piece p = pos.piece_on(move_from(m));
-        if (p != NO_PIECE) {
-            update_history_entry(
-                w.cap_hist[piece_index(p)][move_to(m)][get_cap_pt(m)], -bonus);
+    if (malus != 0) {
+        for (int i = 0; i < cap_cnt; ++i) {
+            Move m = caps[i];
+            if (m == best) continue;
+            Piece p = pos.piece_on(move_from(m));
+            if (p != NO_PIECE) {
+                update_history_entry(
+                    w.cap_hist[piece_index(p)][move_to(m)][get_cap_pt(m)], -malus);
+            }
         }
     }
 }
@@ -802,14 +838,22 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
         if (tt_bound == BOUND_EXACT ||
             (tt_bound == BOUND_LOWER && tt_score >= beta) ||
             (tt_bound == BOUND_UPPER && tt_score <= alpha)) {
-            if (tt_bound == BOUND_LOWER && tt_score >= beta && tt_move != MOVE_NONE && !is_tactical(tt_move)) {
-                Color stm = pos.side_to_move();
-                Bitboard epa = bb::pawn_attacks_bb(~stm, pos.pieces(~stm, PAWN));
-                Square tf = move_from(tt_move);
-                Square tt_to = move_to(tt_move);
-                int tfa = (epa & bb::square_bb(tf)) != 0 ? 1 : 0;
-                int tta = (epa & bb::square_bb(tt_to)) != 0 ? 1 : 0;
-                update_history_entry(w.history[stm][tf][tt_to][tfa][tta], history_bonus(depth) / 4);
+            if (tt_bound == BOUND_LOWER && tt_score >= beta && tt_move != MOVE_NONE) {
+                if (!is_tactical(tt_move)) {
+                    Color stm = pos.side_to_move();
+                    Bitboard epa = bb::pawn_attacks_bb(~stm, pos.pieces(~stm, PAWN));
+                    Square tf = move_from(tt_move);
+                    Square tt_to = move_to(tt_move);
+                    int tfa = (epa & bb::square_bb(tf)) != 0 ? 1 : 0;
+                    int tta = (epa & bb::square_bb(tt_to)) != 0 ? 1 : 0;
+                    update_history_entry(w.history[stm][tf][tt_to][tfa][tta], history_bonus(depth) / 4);
+                } else {
+                    Piece att = pos.piece_on(move_from(tt_move));
+                    if (att != NO_PIECE) {
+                        PieceType vic = is_ep(tt_move) ? PAWN : piece_type(pos.piece_on(move_to(tt_move)));
+                        update_history_entry(w.cap_hist[piece_index(att)][move_to(tt_move)][vic], history_bonus(depth) / 4);
+                    }
+                }
             }
             return tt_score;
         }
@@ -893,8 +937,8 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
     // Whole-node pruning (non-PV, not in check, not singular search)
     bool mate_threat = false;
     if (!pv_node && !in_check && excluded == MOVE_NONE) {
-        // 1. Reverse Futility Pruning (RFP) with fail-soft return and improving/opp_worsening margins
-        if (depth <= 8 && eval < SCORE_MATE_IN_MAX_PLY) {
+        // 1. Reverse Futility Pruning (RFP) with mate-safe guard, fail-soft return, and tt_pv/improving margins
+        if (depth <= 8 && eval < SCORE_MATE_IN_MAX_PLY && std::abs(beta) < SCORE_MATE_IN_MAX_PLY) {
             int rfp_margin = 75 * depth - (improving ? 45 : 0) - (opp_worsening ? 15 : 0) + (tt_pv ? 25 : 0);
             if (eval - rfp_margin >= beta) {
                 return (eval + beta) / 2;
@@ -902,7 +946,7 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
         }
 
         // 2. Low-depth Razoring (depth <= 2)
-        if (depth <= 2 && eval + 260 + 220 * depth <= alpha) {
+        if (depth <= 2 && alpha < SCORE_MATE_IN_MAX_PLY && eval + 260 + 220 * depth <= alpha) {
             int r_score = qsearch(w, pos, alpha, alpha + 1, ply, ss);
             if (stop_flag_.load(std::memory_order_relaxed)) return 0;
             if (r_score <= alpha) {
@@ -910,13 +954,16 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
             }
         }
 
-        // 3. Null-Move Pruning (NMP) with adaptive R, mate-threat detection, zugzwang guard, and depth>=12 verification
+        // 3. Null-Move Pruning (NMP) with adaptive R, mate-threat detection, single-piece endgame zugzwang guard
+        Color nmp_stm = pos.side_to_move();
+        Bitboard own_non_pawn = pos.pieces(nmp_stm) &
+            ~(pos.pieces(nmp_stm, PAWN) | pos.pieces(nmp_stm, KING));
         if (ply >= w.nmp_min_ply &&
             depth >= 3 &&
             eval >= beta &&
             static_eval >= beta - 20 * depth + (improving ? 0 : 15) &&
             (ss - 1)->current_move != MOVE_NONE &&
-            pos.has_non_pawn_material(pos.side_to_move()) &&
+            own_non_pawn != 0 &&
             !(tt_hit && tt_bound == BOUND_UPPER && tt_score < beta && tt_depth >= depth - 3)) {
             int r = 3 + depth / 3 + std::min((eval - beta) / 180, 3);
             ss->current_move = MOVE_NONE;
@@ -938,10 +985,12 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
 
             if (null_score >= beta) {
                 if (null_score >= SCORE_MATE_IN_MAX_PLY) null_score = beta;
-                if (depth < 12 || w.nmp_min_ply > 0) {
+                const bool single_non_pawn = (own_non_pawn & (own_non_pawn - 1)) == 0;
+                const int verify_depth = single_non_pawn ? 10 : 12;
+                if (depth < verify_depth || w.nmp_min_ply > 0) {
                     return null_score;
                 }
-                // High-depth verification search to catch zugzwang
+                // High-depth or single-piece-endgame verification search to catch zugzwang
                 w.nmp_min_ply = ply + (3 * std::max(1, depth - r)) / 4;
                 int v_score = negamax(w, pos, depth - 1 - r, beta - 1, beta, ply, false, ss, false, false);
                 w.nmp_min_ply = 0;
@@ -1217,6 +1266,7 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
 
         bool tactical = is_tactical(m);
         bool quiet = !tactical;
+        bool is_queen_promo = is_promotion(m) && promo_piece_type(m) == QUEEN;
         bool gives_chk = pos.gives_check(m);
         bool is_killer_or_counter = (m == killer0 || m == killer1 || m == counter);
 
@@ -1259,6 +1309,9 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                 // Late Move Pruning (LMP) with skip_quiets fast-path (disabled on mate threats)
                 if (!mate_threat && depth <= 8) {
                     int lmp_limit = (3 + depth * depth) / (improving ? 1 : 2);
+                    if (w.thread_id > 0 && (w.thread_id & 1) && (depth & 1)) {
+                        ++lmp_limit;
+                    }
                     if (moves_searched >= lmp_limit) {
                         skip_quiets = true;
                         continue;
@@ -1274,16 +1327,16 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                     quiet_hist < (improving ? -3400 : -2500) * depth) {
                     continue;
                 }
-            } else if (tactical && !in_check && !gives_chk && !is_promotion(m) && !mate_threat) {
-                // Capture Futility Pruning at shallow depth
+            } else if (tactical && !in_check && !gives_chk && !is_queen_promo && !mate_threat) {
+                // Capture Futility Pruning at shallow depth (non-check, non-queen-promo)
                 if (lmr_depth <= 5 &&
-                    eval + 170 + 100 * lmr_depth + MVV_VALUE[cap_vic] + cap_hist_val / 32 <= alpha) {
+                    eval + 160 + 95 * lmr_depth + MVV_VALUE[cap_vic] + cap_hist_val / 32 <= alpha) {
                     continue;
                 }
             }
 
             // SEE Pruning in main search (quiet uses lmr_depth; tactical uses cap_hist)
-            if (!in_check && depth <= 8 && moves_searched > 0) {
+            if (!in_check && depth <= 8 && moves_searched > 0 && !(is_queen_promo && gives_chk)) {
                 int see_thresh = quiet
                     ? (-20 * lmr_depth * lmr_depth)
                     : (-85 * depth - std::clamp(cap_hist_val / 32, -120, 120));
@@ -1335,8 +1388,9 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
             }
         } else if (!root_node && extension == 0 && ply < MAX_PLY - 4 &&
                    moved != NO_PIECE && piece_type(moved) == PAWN &&
-                   relative_rank(node_stm, m_to) == 6) {
-            extension = 1; // 7th-rank passed/advanced pawn push extension
+                   relative_rank(node_stm, m_to) == 6 &&
+                   pos.see_ge(m, 0)) {
+            extension = 1; // SEE-safe 7th-rank passed/advanced pawn push extension
         }
 
         ss->current_move = m;
@@ -1357,17 +1411,27 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
 
         int score = 0;
         if (moves_searched == 0) {
-            score = -negamax(w, pos, new_depth, -beta, -alpha, ply + 1, pv_node, ss + 1, false, gives_chk);
+            score = -negamax(w, pos, new_depth, -beta, -alpha, ply + 1, pv_node, ss + 1, !pv_node && !cut_node, gives_chk);
         } else {
             // Fractional History-adjusted Late Move Reductions (LMR) for quiets and captures
+            // with root Transformer top-3 policy protection and cutnode / tt_pv awareness
             int r = 0;
             bool do_lmr = false;
-            if (depth >= 3 && moves_searched >= (pv_node ? 3 : 1) && (quiet || !good_cap)) {
-                do_lmr = true;
-            } else if (depth == 2 && moves_searched >= (pv_node ? 4 : 2) && quiet && !gives_chk) {
-                do_lmr = true;
-            } else if (depth >= 4 && moves_searched >= 2 && !pv_node && tactical && !gives_chk) {
-                do_lmr = true;
+            float root_pol_prob = 0.0f;
+            int root_pol_rank = (root_node && root_top_policy_count_ > 0)
+                ? root_policy_rank(m, &root_pol_prob)
+                : -1;
+            const bool protect_root_top1 = (root_pol_rank == 0 && root_pol_prob >= 0.25f);
+            const bool protect_root_top3 = (root_pol_rank >= 0 && root_pol_prob >= 0.08f);
+
+            if (!is_queen_promo && !protect_root_top1) {
+                if (depth >= 3 && moves_searched >= (pv_node ? 3 : 1) && (quiet || !good_cap)) {
+                    do_lmr = true;
+                } else if (depth == 2 && moves_searched >= (pv_node ? 4 : 2) && quiet && !gives_chk) {
+                    do_lmr = true;
+                } else if (depth >= 4 && moves_searched >= 2 && !pv_node && tactical && !gives_chk) {
+                    do_lmr = true;
+                }
             }
 
             if (do_lmr) {
@@ -1385,8 +1449,9 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                 if (cut_node) r_scaled += LMR_SCALE;
                 if (tt_capture && quiet) r_scaled += LMR_SCALE;
                 if ((ss + 1)->cutoff_cnt > 3) r_scaled += LMR_SCALE;
-                if (w.thread_id > 0 && ((depth + w.thread_id) & 1)) {
-                    r_scaled -= LMR_SCALE / 4;
+                if (protect_root_top3) r_scaled -= 2 * LMR_SCALE;
+                if (w.thread_id > 0) {
+                    r_scaled += (((depth + ply + w.thread_id) & 1) ? -(LMR_SCALE / 2) : (LMR_SCALE / 3));
                 }
                 if (quiet) {
                     r_scaled -= std::clamp((quiet_hist * LMR_SCALE) / 6400, -2 * LMR_SCALE, 3 * LMR_SCALE);
@@ -1394,7 +1459,10 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                     if (good_cap) r_scaled -= (LMR_SCALE * 3) / 2;
                     r_scaled -= std::clamp((cap_hist_val * LMR_SCALE) / 4500, -2 * LMR_SCALE, 2 * LMR_SCALE);
                 }
-                r = std::clamp(r_scaled / LMR_SCALE, 0, std::max(0, new_depth - 1));
+                int max_r = protect_root_top3
+                    ? std::min(1, std::max(0, new_depth - 1))
+                    : std::max(0, new_depth - 1);
+                r = std::clamp(r_scaled / LMR_SCALE, 0, max_r);
             }
 
             // Reduced zero-window search
@@ -1402,8 +1470,9 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
 
             // Re-search at full (or deeper/shallower) depth zero-window if reduced search beat alpha
             if (score > alpha && r > 0 && !stop_flag_.load(std::memory_order_relaxed)) {
-                bool do_deeper = (best_score > SCORE_MATED_IN_MAX_PLY &&
-                                  score > best_score + 55 + 2 * new_depth &&
+                bool do_deeper = (!in_check && new_depth >= 5 &&
+                                  best_score > SCORE_MATED_IN_MAX_PLY &&
+                                  score > best_score + 40 + 2 * new_depth &&
                                   ply < MAX_PLY - 4);
                 bool do_shallower = (r >= 2 && new_depth >= 5 &&
                                      best_score > SCORE_MATED_IN_MAX_PLY &&
@@ -1507,10 +1576,10 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                         }
                         // Penalize failed captures tried before this quiet cutoff
                         if (cap_cnt > 0) {
-                            update_capture_histories(w, pos, MOVE_NONE, caps_tried, cap_cnt, malus / 2);
+                            update_capture_histories(w, pos, MOVE_NONE, caps_tried, cap_cnt, 0, malus / 2);
                         }
                     } else {
-                        update_capture_histories(w, pos, m, caps_tried, cap_cnt, bonus);
+                        update_capture_histories(w, pos, m, caps_tried, cap_cnt, bonus, malus);
                         // Also penalize quiet moves that failed before this tactical cutoff
                         int q_malus = -(malus / 2);
                         for (int q = 0; q < quiet_cnt; ++q) {
@@ -1605,6 +1674,11 @@ void Searcher::run_helper(WorkerState& w, Position pos, int max_depth,
     const bool h_in_check = pos.in_check();
     const int tid = w.thread_id;
 
+    static constexpr int SKIP_SIZE[8]  = {1, 1, 2, 2, 2, 2, 3, 3};
+    static constexpr int SKIP_PHASE[8] = {0, 1, 0, 1, 2, 3, 0, 1};
+    const int skip_size = SKIP_SIZE[tid & 7];
+    const int skip_phase = SKIP_PHASE[tid & 7];
+
     int prev_score = 0;
     int d = 1 + (tid & 1);
     const int helper_limit = std::min(MAX_PLY - 1, std::max(max_depth + 4, 16));
@@ -1613,7 +1687,7 @@ void Searcher::run_helper(WorkerState& w, Position pos, int max_depth,
 
         int alpha = -SCORE_INF;
         int beta = SCORE_INF;
-        int delta = 16 + 4 * (tid % 3);
+        int delta = 14 + 5 * (tid % 4);
 
         if (d >= 4 && std::abs(prev_score) < SCORE_MATE_IN_MAX_PLY) {
             alpha = std::max(-SCORE_INF, prev_score - delta);
@@ -1656,13 +1730,13 @@ void Searcher::run_helper(WorkerState& w, Position pos, int max_depth,
         }
         prev_score = score;
 
-        // Lazy SMP depth staggering: avoid duplicating depths already completed by main
+        // Lazy SMP depth staggering: Stockfish-style skip schedule + avoid duplicating main depth
         ++d;
         if (d < helper_limit) {
             int main_d = main_completed_depth_.load(std::memory_order_relaxed);
             if (d <= main_d) {
                 d = std::min(helper_limit, main_d + 1 + ((tid + main_d) & 1));
-            } else if (tid >= 2 && ((d + (tid & 3)) & 1) == 0) {
+            } else if (d > 2 && ((d + skip_phase) / skip_size) % 2 == 0) {
                 ++d;
             }
         }
@@ -1977,6 +2051,21 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
                 }
             }
 
+            // Hybrid Transformer root policy dynamic TM:
+            // trim slightly on strong stable agreement; allow bounded extension on complex middlegame disagreement
+            if (root_top_policy_count_ > 0 && depth >= 6 && !sd_emergency_single) {
+                const Move tf_top = root_top_policy_[0];
+                const float tf_prob = root_top_policy_prob_[0];
+                if (best_move == tf_top && tf_prob >= 0.35f &&
+                    best_move_stability >= 2 && std::abs(best_score - prev_score) <= 20) {
+                    scale *= 0.88;
+                } else if (best_move != tf_top && tf_prob >= 0.30f && !sd_low_clock &&
+                           std::abs(best_score) < 350 &&
+                           pos.fullmove_number() >= 6 && pos.fullmove_number() <= 45) {
+                    scale *= 1.15;
+                }
+            }
+
             if (sd_low_clock) {
                 scale = std::clamp(scale, 0.40, 1.00);
             } else if (my_inc == 0) {
@@ -2022,39 +2111,63 @@ SearchResult Searcher::go(Position pos, const SearchLimits& limits, bool silent)
             const WorkerState* best_w = &main_worker_;
             // Priority 1: shortest forced winning mate found by any thread
             const WorkerState* mate_w = nullptr;
+            bool any_non_mated = false;
             for (const WorkerState* w : valid_workers) {
+                if (w->best_score > SCORE_MATED_IN_MAX_PLY) any_non_mated = true;
                 if (w->best_score >= SCORE_MATE_IN_MAX_PLY) {
-                    if (!mate_w || w->best_score > mate_w->best_score) {
+                    if (!mate_w || w->best_score > mate_w->best_score ||
+                        (w->best_score == mate_w->best_score && w->completed_depth > mate_w->completed_depth)) {
                         mate_w = w;
                     }
                 }
             }
             if (mate_w) {
                 best_w = mate_w;
-            } else {
-                int min_score = valid_workers[0]->best_score;
+            } else if (!any_non_mated) {
+                // Priority 2a: all threads see forced mated -> pick longest survival (highest score)
                 for (const WorkerState* w : valid_workers) {
+                    if (w->best_score > best_w->best_score ||
+                        (w->best_score == best_w->best_score && w->completed_depth > best_w->completed_depth)) {
+                        best_w = w;
+                    }
+                }
+            } else {
+                // Priority 2b: depth-weighted score voting across non-mated threads
+                std::vector<const WorkerState*> pool;
+                pool.reserve(valid_workers.size());
+                int min_score = SCORE_INF;
+                for (const WorkerState* w : valid_workers) {
+                    if (w->best_score <= SCORE_MATED_IN_MAX_PLY) continue;
+                    pool.push_back(w);
                     if (w->best_score < min_score) min_score = w->best_score;
                 }
                 int64_t best_vote = -1;
-                for (const WorkerState* w : valid_workers) {
+                best_w = pool[0];
+                for (const WorkerState* w : pool) {
                     int64_t vote = 0;
-                    for (const WorkerState* o : valid_workers) {
+                    for (const WorkerState* o : pool) {
                         if (o->best_move == w->best_move) {
                             vote += static_cast<int64_t>(o->best_score - min_score + 14) * o->completed_depth;
                         }
                     }
                     if (vote > best_vote ||
-                        (vote == best_vote && w->completed_depth > best_w->completed_depth)) {
+                        (vote == best_vote && w->completed_depth > best_w->completed_depth) ||
+                        (vote == best_vote && w->completed_depth == best_w->completed_depth &&
+                         w->best_score > best_w->best_score)) {
                         best_vote = vote;
                         best_w = w;
                     }
                 }
             }
 
-            if (best_w != &main_worker_ &&
-                (best_w->completed_depth > main_worker_.completed_depth ||
-                 best_w->best_score >= SCORE_MATE_IN_MAX_PLY)) {
+            const bool adopt_helper = (best_w != &main_worker_) && (
+                best_w->best_score >= SCORE_MATE_IN_MAX_PLY ||
+                (main_worker_.best_score <= SCORE_MATED_IN_MAX_PLY && best_w->best_score > main_worker_.best_score) ||
+                best_w->completed_depth > main_worker_.completed_depth ||
+                (best_w->completed_depth == main_worker_.completed_depth &&
+                 best_w->best_score > main_worker_.best_score + 15));
+
+            if (adopt_helper) {
                 best_move = best_w->best_move;
                 best_score = best_w->best_score;
                 final_depth = best_w->completed_depth;
