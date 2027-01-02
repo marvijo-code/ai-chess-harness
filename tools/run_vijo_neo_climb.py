@@ -699,7 +699,7 @@ class UciClient:
         self.cmd = list(cmd)
         self.name = name
         self.is_sf = is_sf
-        self.threads = max(1, int(threads))
+        self.threads = max(1, min(8, int(threads))) if not is_sf else max(1, int(threads))
         self.hash_mb = max(1, int(hash_mb))
         self.options = dict(options or {})
         self.last_info: dict[str, Any] = {}
@@ -788,6 +788,8 @@ class UciClient:
         self._read_until("readyok", timeout=30.0)
 
     def new_game(self) -> None:
+        if not self.is_sf:
+            self.send(f"setoption name Threads value {self.threads}")
         self.send("ucinewgame")
         self.send("isready")
         self._read_until("readyok", timeout=20.0)
@@ -1369,8 +1371,9 @@ def run_rung(
         SF_NAME: {"forfeits": 0, "flags": 0, "invalid_attempts": 0},
     }
 
+    neo_threads = max(1, min(8, int(getattr(args, "neo_threads", DEFAULT_NEO_THREADS))))
     neo_options = build_neo_uci_options(neo_cmd, args)
-    neo_model_parts = [f"Threads={args.neo_threads}", f"Hash={args.neo_hash}"]
+    neo_model_parts = [f"Threads={neo_threads}", f"Hash={args.neo_hash}"]
     if _is_tf_engine_cmd(neo_cmd, getattr(args, "tf_model", None)):
         neo_model_parts.append("TF")
         if neo_options.get("MaxNodes"):
@@ -1461,7 +1464,7 @@ def run_rung(
             neo_cmd,
             NEO_NAME,
             is_sf=False,
-            threads=args.neo_threads,
+            threads=neo_threads,
             hash_mb=args.neo_hash,
             options=neo_options,
         )
@@ -1706,7 +1709,7 @@ def run_rung(
                     san=san,
                     best_uci=best_uci,
                     elapsed_ms=elapsed_ms,
-                    threads=args.neo_threads if is_neo_turn else args.sf_threads,
+                    threads=neo_threads if is_neo_turn else args.sf_threads,
                     hash_mb=args.neo_hash if is_neo_turn else args.sf_hash,
                     depth_label="" if is_neo_turn else depth_label,
                 )
@@ -2236,7 +2239,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Fixed movetime per move in ms (0 uses base-ms + inc-ms clock mode).",
     )
     parser.add_argument("--max-plies", type=int, default=DEFAULT_MAX_PLIES)
-    parser.add_argument("--neo-threads", type=int, default=DEFAULT_NEO_THREADS)
+    parser.add_argument(
+        "--neo-threads",
+        "--threads",
+        dest="neo_threads",
+        type=int,
+        default=DEFAULT_NEO_THREADS,
+        help="UCI Threads for uci-vijo-neo / uci-vijo-neo-tf (clamped 1..8, default 1).",
+    )
     parser.add_argument("--neo-hash", type=int, default=DEFAULT_NEO_HASH)
     parser.add_argument(
         "--tf-model",
@@ -2312,8 +2322,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--rung-games must be >= 1")
     if args.start_depth < 1 or args.max_fixed_depth < args.start_depth:
         parser.error("--max-fixed-depth must be >= --start-depth >= 1")
-    if args.neo_threads < 1 or args.sf_threads < 1:
-        parser.error("--neo-threads and --sf-threads must be >= 1")
+    args.neo_threads = max(1, min(8, int(args.neo_threads)))
+    if args.sf_threads < 1:
+        parser.error("--sf-threads must be >= 1")
     if args.neo_hash < 1 or args.sf_hash < 1:
         parser.error("--neo-hash and --sf-hash must be >= 1")
     if args.tf_max_nodes is not None and args.tf_max_nodes < 1:
