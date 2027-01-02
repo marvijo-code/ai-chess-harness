@@ -15,6 +15,7 @@ namespace vijo::tf {
 namespace {
 
 constexpr int PIECE_CP[PIECE_TYPE_NB] = {0, 100, 320, 330, 500, 950, 10000};
+constexpr const char* TF_VERSION_STR = "0.5.0-tf";
 
 std::array<int, 3> wdl_probs_to_uci_permille(const std::array<float, 3>& ldw) {
     // Internal order is [Loss, Draw, Win]; UCI WDL order is [Win, Draw, Loss] summing to 1000.
@@ -114,7 +115,7 @@ std::string format_uci_score(int score_cp, int& mate_in_out) {
 PuctSearcher::PuctSearcher(std::atomic<bool>& stop_flag)
     : stop_flag_(stop_flag),
       guard_searcher_(guard_tt_, guard_stop_) {
-    guard_tt_.resize(16);
+    guard_tt_.resize(32);
     guard_searcher_.set_threads(1);
     nodes_.reserve(4096);
     edges_.reserve(16384);
@@ -134,7 +135,7 @@ void PuctSearcher::request_stop() {
 }
 
 void PuctSearcher::set_hash_mb(int mb) {
-    guard_tt_.resize(static_cast<size_t>(std::clamp(mb, 1, 64)));
+    guard_tt_.resize(static_cast<size_t>(std::clamp(mb, 4, 256)));
 }
 
 bool PuctSearcher::load_model(const std::string& path, std::string* error_out) {
@@ -637,7 +638,7 @@ PuctResult PuctSearcher::search_hybrid(
                       << " wdl " << res.wdl_permille[0] << " " << res.wdl_permille[1] << " " << res.wdl_permille[2]
                       << " nodes 1 nps 1000 time " << res.time_ms
                       << " pv " << move_to_uci(only) << "\n";
-            std::cout << "info string vijo_neo version=0.3.0-tf mode=transformer_hybrid depth=1 nodes=1 nps=1000"
+            std::cout << "info string vijo_neo version=" << TF_VERSION_STR << " mode=transformer_hybrid depth=1 nodes=1 nps=1000"
                       << " rss_mb=" << std::fixed << std::setprecision(1) << get_rss_mb()
                       << " top_policy=" << format_top_policy(res.top_policy)
                       << " wdl=" << res.wdl_permille[0] << "/" << res.wdl_permille[1] << "/" << res.wdl_permille[2]
@@ -670,7 +671,7 @@ PuctResult PuctSearcher::search_hybrid(
             if (!silent) {
                 std::cout << "info depth 1 seldepth 1 score mate 1 wdl 1000 0 0 nodes 1 nps 1000 time "
                           << res.time_ms << " pv " << move_to_uci(m1) << "\n";
-                std::cout << "info string vijo_neo version=0.3.0-tf mode=transformer_hybrid depth=1 nodes=1 nps=1000"
+                std::cout << "info string vijo_neo version=" << TF_VERSION_STR << " mode=transformer_hybrid depth=1 nodes=1 nps=1000"
                           << " rss_mb=" << std::fixed << std::setprecision(1) << get_rss_mb()
                           << " top_policy=" << format_top_policy(res.top_policy)
                           << " wdl=1000/0/0 mlh=1.0 tf_ms=" << res.tf_eval_ms
@@ -685,20 +686,23 @@ PuctResult PuctSearcher::search_hybrid(
         }
     }
 
-    // Step 2: Deep tactical calculation via guard_searcher_ (~72% of remaining time budget)
+    // Step 2: Deep tactical calculation via guard_searcher_ (~82% of remaining budget, or ~90% when TF prior is highly confident)
     const int64_t time_budget_ms = compute_time_budget_ms(pos, limits);
     const int64_t elapsed_after_tf = elapsed_since_t0();
     const bool fixed_depth_mode = (limits.depth < MAX_PLY - 1);
     const bool fixed_nodes_mode = (limits.nodes > 0);
     const bool has_time_budget = (time_budget_ms > 0) && !limits.infinite;
 
+    const Move tf_top_move = legal.moves[prior_ord[0]];
+    const float tf_top_prior = priors[prior_ord[0]];
     int64_t rem_budget = has_time_budget ? std::max<int64_t>(15, time_budget_ms - elapsed_after_tf) : 0;
     const bool do_cand_check = has_time_budget && (rem_budget >= 350) && !fixed_depth_mode && !fixed_nodes_mode;
 
     SearchLimits main_lim;
     main_lim.move_overhead = 0;
     if (has_time_budget) {
-        int64_t main_ms = do_cand_check ? std::max<int64_t>(60, (rem_budget * 72) / 100) : rem_budget;
+        int main_pct = (tf_top_prior >= 0.65f) ? 90 : 82;
+        int64_t main_ms = do_cand_check ? std::max<int64_t>(60, (rem_budget * main_pct) / 100) : rem_budget;
         main_lim.movetime = static_cast<int>(std::clamp<int64_t>(main_ms, 15, 600000));
     } else if (fixed_depth_mode || fixed_nodes_mode) {
         main_lim.depth = limits.depth;
@@ -715,12 +719,58 @@ PuctResult PuctSearcher::search_hybrid(
 
     Move ab_best = ab_res.best_move;
     if (ab_best == MOVE_NONE || !pos.is_legal(ab_best)) {
-        ab_best = legal.moves[prior_ord[0]];
+        ab_best = tf_top_move;
     }
     int ab_score = ab_res.score;
     int ab_depth = std::max(1, ab_res.depth);
     int ab_seldepth = std::max(ab_depth, ab_res.seldepth);
     uint64_t total_nodes = std::max<uint64_t>(1, ab_res.nodes);
+
+    // Step 3: Only verify higher-prior Transformer contenders when AB disagrees with top TF prior;
+    // when AB already matches the top TF prior (or has no stronger TF contender), skip extra candidate
+    // re-searches and give the saved time directly to a warm-TT main alpha-beta continuation (+1-2 ply!).
+    std::vector<int> gm_indices;
+    if (do_cand_check && !stop_flag_.load(std::memory_order_relaxed) && std::abs(ab_score) < 20000 &&
+        ab_best != tf_top_move) {
+        const float ab_prior = find_prior(ab_best);
+        const float min_cand_prior = std::max(0.12f, ab_prior * 1.15f);
+        gm_indices.reserve(2);
+        for (int idx : prior_ord) {
+            Move m = legal.moves[idx];
+            if (m == ab_best) continue;
+            if (priors[idx] < min_cand_prior) break;
+
+            // Skip moves that allow immediate mate-in-1
+            pos.make_move(m);
+            bool allows_m1 = opponent_has_mate_in_1(pos);
+            pos.unmake_move();
+            if (allows_m1) continue;
+
+            gm_indices.push_back(idx);
+            if (gm_indices.size() >= 2) break;
+        }
+    }
+
+    if (do_cand_check && gm_indices.empty() && !stop_flag_.load(std::memory_order_relaxed) &&
+        std::abs(ab_score) < 20000) {
+        const int64_t extra_ms = time_budget_ms - elapsed_since_t0() - 25;
+        if (extra_ms >= 45) {
+            SearchLimits extra_lim;
+            extra_lim.move_overhead = 0;
+            extra_lim.movetime = static_cast<int>(std::clamp<int64_t>(extra_ms, 20, 600000));
+            guard_stop_.store(stop_flag_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            SearchResult extra_res = guard_searcher_.go(pos, extra_lim, true);
+            total_nodes += extra_res.nodes;
+            if (extra_res.best_move != MOVE_NONE && pos.is_legal(extra_res.best_move) &&
+                extra_res.depth >= ab_depth) {
+                ab_best = extra_res.best_move;
+                ab_score = extra_res.score;
+                ab_depth = std::max(ab_depth, extra_res.depth);
+                ab_seldepth = std::max(ab_seldepth, extra_res.seldepth);
+            }
+        }
+    }
+
     std::vector<Move> ab_pv = extract_tt_pv(pos, ab_best, 8);
     if (ab_pv.empty()) ab_pv.push_back(ab_best);
 
@@ -737,7 +787,7 @@ PuctResult PuctSearcher::search_hybrid(
     };
 
     std::vector<HybridCandidate> verified;
-    verified.reserve(4);
+    verified.reserve(3);
     {
         HybridCandidate root_cand;
         root_cand.move = ab_best;
@@ -750,31 +800,13 @@ PuctResult PuctSearcher::search_hybrid(
         verified.push_back(std::move(root_cand));
     }
 
-    // Step 3: Focused tactical verification of top K high-prior Transformer GM candidates
-    if (do_cand_check && !stop_flag_.load(std::memory_order_relaxed) && std::abs(ab_score) < 20000) {
-        std::vector<int> gm_indices;
-        gm_indices.reserve(3);
-        for (int idx : prior_ord) {
-            Move m = legal.moves[idx];
-            if (m == ab_best) continue;
-            if (priors[idx] < 0.08f) break;
-
-            // Skip moves that allow immediate mate-in-1
-            pos.make_move(m);
-            bool allows_m1 = opponent_has_mate_in_1(pos);
-            pos.unmake_move();
-            if (allows_m1) continue;
-
-            gm_indices.push_back(idx);
-            if (gm_indices.size() >= 3) break;
-        }
-
+    if (!gm_indices.empty() && !stop_flag_.load(std::memory_order_relaxed)) {
         const int64_t elapsed_after_main = elapsed_since_t0();
         const int64_t rem_after_main = time_budget_ms - elapsed_after_main;
-        // Keep ~35ms reserve for optional post-move Transformer WDL tie-break + overhead
-        const int64_t verify_total_ms = std::min<int64_t>((rem_budget * 20) / 100, rem_after_main - 35);
+        // Keep ~30ms reserve for optional post-move Transformer WDL tie-break + overhead
+        const int64_t verify_total_ms = std::min<int64_t>((rem_budget * 16) / 100, rem_after_main - 30);
 
-        if (!gm_indices.empty() && verify_total_ms >= 55) {
+        if (verify_total_ms >= 50) {
             const int64_t per_cand_ms = std::max<int64_t>(25, verify_total_ms / static_cast<int64_t>(gm_indices.size()));
             for (int idx : gm_indices) {
                 if (stop_flag_.load(std::memory_order_relaxed)) break;
@@ -948,7 +980,7 @@ PuctResult PuctSearcher::search_hybrid(
         for (Move mv : res.pv) std::cout << " " << move_to_uci(mv);
         std::cout << "\n";
 
-        std::cout << "info string vijo_neo version=0.3.0-tf mode=transformer_hybrid"
+        std::cout << "info string vijo_neo version=" << TF_VERSION_STR << " mode=transformer_hybrid"
                   << " depth=" << res.depth
                   << " nodes=" << res.nodes
                   << " nps=" << nps
@@ -1030,7 +1062,7 @@ PuctResult PuctSearcher::search(
             if (!silent) {
                 std::cout << "info depth 1 seldepth 1 score mate 1 wdl 1000 0 0 nodes 1 nps 1000 time "
                           << res.time_ms << " pv " << move_to_uci(m1) << "\n";
-                std::cout << "info string vijo_neo version=0.3.0-tf mode=transformer_puct nodes=1 rss_mb="
+                std::cout << "info string vijo_neo version=" << TF_VERSION_STR << " mode=transformer_puct nodes=1 rss_mb="
                           << std::fixed << std::setprecision(1) << get_rss_mb()
                           << " top_policy=" << move_to_uci(m1) << ":1.00 wdl=1000/0/0 mlh=1.0"
                           << " nnue=" << (nnue_active() ? "1" : "0")
@@ -1072,7 +1104,7 @@ PuctResult PuctSearcher::search(
                 std::cout << "info depth " << res.depth << " seldepth " << res.seldepth
                           << " score mate " << mate_moves << " wdl 1000 0 0 nodes 1 nps 1000 time "
                           << res.time_ms << " pv " << move_to_uci(res.best_move) << "\n";
-                std::cout << "info string vijo_neo version=0.3.0-tf mode=transformer_puct nodes=1 rss_mb="
+                std::cout << "info string vijo_neo version=" << TF_VERSION_STR << " mode=transformer_puct nodes=1 rss_mb="
                           << std::fixed << std::setprecision(1) << get_rss_mb()
                           << " top_policy=" << move_to_uci(res.best_move) << ":1.00 wdl=1000/0/0 mlh="
                           << std::fixed << std::setprecision(1) << res.mlh
@@ -1333,7 +1365,7 @@ PuctResult PuctSearcher::search(
         for (Move mv : res.pv) std::cout << " " << move_to_uci(mv);
         std::cout << "\n";
 
-        std::cout << "info string vijo_neo version=0.3.0-tf mode="
+        std::cout << "info string vijo_neo version=" << TF_VERSION_STR << " mode="
                   << (zero_mode ? "transformer_zero_search" : "transformer_puct")
                   << " nodes=" << res.nodes
                   << " rss_mb=" << std::fixed << std::setprecision(1) << get_rss_mb()

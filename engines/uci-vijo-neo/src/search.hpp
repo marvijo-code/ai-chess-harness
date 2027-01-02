@@ -77,6 +77,8 @@ private:
         std::unique_ptr<int16_t[]> cont_hist;
         int16_t pawn_corr[COLOR_NB][CORR_HIST_SIZE] = {};
         int16_t non_pawn_corr[COLOR_NB][COLOR_NB][CORR_HIST_SIZE] = {};
+        int16_t minor_corr[COLOR_NB][CORR_HIST_SIZE] = {};
+        std::unique_ptr<int16_t[]> cont_corr;
         Move killers[MAX_PLY + 4][2] = {};
         Move countermoves[12][SQ_NB] = {};
         Move pv_table[MAX_PLY + 1][MAX_PLY + 1] = {};
@@ -93,6 +95,8 @@ private:
         void clear();
         int16_t& cont_entry(int p1, Square to1, int p2, Square to2);
         int16_t cont_value(int p1, Square to1, int p2, Square to2) const;
+        int16_t& cont_corr_entry(int p2, Square to2, int p1, Square to1);
+        int16_t cont_corr_value(int p2, Square to2, int p1, Square to1) const;
     };
 
     static void init_lmr_table();
@@ -101,8 +105,8 @@ private:
     int elapsed_ms() const;
 
     int evaluate_raw(WorkerState& w, const Position& pos, int ply) const;
-    int adjust_eval(const WorkerState& w, const Position& pos, int raw_eval) const;
-    void update_corr_hist(WorkerState& w, const Position& pos, int depth, int static_eval, int best_score);
+    int adjust_eval(const WorkerState& w, const Position& pos, int raw_eval, const StackEntry* ss = nullptr) const;
+    void update_corr_hist(WorkerState& w, const Position& pos, int depth, int static_eval, int best_score, const StackEntry* ss);
 
     int qsearch(WorkerState& w, Position& pos, int alpha, int beta, int ply, StackEntry* ss);
     int negamax(WorkerState& w, Position& pos, int depth, int alpha, int beta, int ply, bool pv_node, StackEntry* ss, bool cut_node, bool in_check);
@@ -113,7 +117,7 @@ private:
     static void pick_next_move(MoveList& list, int* scores, int idx);
 
     static void update_history_entry(int16_t& entry, int bonus);
-    void update_capture_histories(WorkerState& w, const Position& pos, Move best, const Move* caps, int cap_cnt, int depth);
+    void update_capture_histories(WorkerState& w, const Position& pos, Move best, const Move* caps, int cap_cnt, int bonus);
 
     TranspositionTable& tt_;
     std::atomic<bool>& stop_flag_;
