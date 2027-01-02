@@ -30,7 +30,6 @@ pub fn run(args: &[String]) -> bool {
         Some("gen") => gen(&args[1..]),
         Some("fit") => fit(&args[1..]),
         Some("match") => play_match(&args[1..]),
-        Some("endings") => endings(&args[1..]),
         Some("tune") => tune(&args[1..]),
         _ => return false,
     }
@@ -348,79 +347,7 @@ fn save(path: &str, w: &[f32]) {
         }
         s.push_str("];\n");
     }
-    s.push_str(&ending_text(&weights::ENDING));
     std::fs::write(path, s).expect("write weights");
-}
-
-fn ending_text(t: &[u8]) -> String {
-    let mut s = String::from("pub const ENDING: [u8; crate::judge::ENDINGS] = [\n");
-    for row in t.chunks(24) {
-        let row: Vec<String> = row.iter().map(|x| x.to_string()).collect();
-        writeln!(s, "    {},", row.join(", ")).unwrap();
-    }
-    s + "];\n"
-}
-
-/// How much of an endgame plus is really worth, per kind of ending, from the results of our own games.
-/// Whole games are kept apart for the check. Kinds with few games stay close to the value in the source.
-fn endings(a: &[String]) {
-    const TOP: usize = 48; // factors 0, 2, .. 94 out of 64
-    let mut sums = vec![[[0f64; TOP]; 2]; ENDINGS];
-    let mut seen: Vec<std::collections::HashSet<u64>> = vec![Default::default(); ENDINGS];
-    let mut rows = vec![[0u32; 2]; ENDINGS];
-    let value = |mg: i32, eg: i32, phase: i32, f: i32| {
-        (mg as f32 * phase as f32 + (eg * f) as f32 / 64.0 * (MAX_PHASE - phase) as f32) / (MAX_PHASE * UNIT) as f32
-    };
-    for f in &a[1..] {
-        for line in BufReader::new(std::fs::File::open(f).expect("open data")).lines() {
-            let line = line.unwrap();
-            let p: Vec<&str> = line.split('|').collect();
-            if p.len() != 4 {
-                continue;
-            }
-            let Ok(b) = Board::from_fen(p[0]) else { continue };
-            let (mg, eg, phase) = crate::judge::halves(&b);
-            if phase > 12 || eg == 0 {
-                continue;
-            }
-            let strong = if eg > 0 { WHITE } else { BLACK };
-            if b.of(strong, PAWN) == 0 {
-                continue;
-            }
-            let (result, game): (f32, u64) = (p[2].parse().unwrap(), p[3].parse().unwrap());
-            let part = (Rng::step(game).1 % 5 == 0) as usize;
-            let e = ending(&b, strong);
-            rows[e][part] += 1;
-            if part == 0 {
-                seen[e].insert(game);
-            }
-            for (i, sum) in sums[e][part].iter_mut().enumerate() {
-                let miss = sigmoid(value(mg, eg, phase, 2 * i as i32), 150.0) - result / 2.0;
-                *sum += (miss * miss) as f64;
-            }
-        }
-    }
-    let mut table = weights::ENDING;
-    let (mut before, mut after, mut total) = (0.0, 0.0, 0);
-    for e in 0..ENDINGS {
-        let old = table[e] as f64;
-        let n = rows[e][0].max(1) as f64;
-        // Positions of one game are alike, so trust grows with the number of games.
-        let trust = n / (seen[e].len().max(1) as f64);
-        let cost = |i: usize| sums[e][0][i] / trust + 15.0 * ((2 * i) as f64 / 64.0 - old / 64.0).powi(2);
-        let pick = (0..TOP).min_by(|&x, &y| cost(x).total_cmp(&cost(y))).unwrap();
-        if !seen[e].is_empty() {
-            table[e] = 2 * pick as u8;
-        }
-        before += sums[e][1][(old / 2.0).round() as usize];
-        after += sums[e][1][table[e] as usize / 2];
-        total += rows[e][1];
-        if seen[e].len() >= 30 {
-            println!("kind {} pawns {} lead {}: {} games, {old} -> {}", e / 24, e / 4 % 6, e % 4, seen[e].len(), table[e]);
-        }
-    }
-    println!("check on {total} positions of other games: {:.6} -> {:.6}", before / total as f64, after / total as f64);
-    std::fs::write(&a[0], ending_text(&table)).expect("write table");
 }
 
 // ---------------------------------------------------------------- matches

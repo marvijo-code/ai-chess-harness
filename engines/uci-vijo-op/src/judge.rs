@@ -8,7 +8,7 @@
 use crate::attacks::{self as att, pop, FILE_A, FILE_H};
 use crate::board::Board;
 use crate::types::*;
-use crate::weights::{DANGER, EG, ENDING, MG};
+use crate::weights::{DANGER, EG, MG};
 
 // Linear features: one middlegame and one endgame weight each.
 pub const SQUARE: usize = 0; // kind * 64 + square from the owner's side
@@ -97,19 +97,14 @@ impl Sink for Sum {
     }
 }
 
-/// Middlegame and endgame sum for White before the endgame factor, and the phase.
-#[inline(always)]
-pub fn halves(b: &Board) -> (i32, i32, i32) {
+/// Centipawns for the side to move.
+pub fn evaluate(b: &Board) -> i32 {
     let mut s = Sum::default();
     let phase = features(b, &mut s);
     let [w, k] = s.danger.map(|d| d.clamp(0, MAX_DANGER));
-    (s.mg + w * w / 64 - k * k / 64, s.eg + w - k, phase)
-}
-
-/// Centipawns for the side to move.
-pub fn evaluate(b: &Board) -> i32 {
-    let (mg, eg, phase) = halves(b);
-    let eg = (eg as i64 * scale(b, if eg >= 0 { WHITE } else { BLACK }) as i64 / 64) as i32;
+    let mg = s.mg + w * w / 64 - k * k / 64;
+    let eg = (s.eg + w - k) as i64;
+    let eg = (eg * scale(b, if eg >= 0 { WHITE } else { BLACK }) as i64 / 64) as i32;
     let score = (mg * phase + eg * (MAX_PHASE - phase)) / (MAX_PHASE * UNIT);
     let score = score + mop_up(b, score);
     if b.us() == WHITE { score } else { -score }
@@ -430,47 +425,23 @@ fn king_danger<T: Sink>(b: &Board, us: usize, reach: &[Reach; 2], pins: &[u64; 2
     t.danger(us, D_KNIGHT_GUARD, (theirs.by[KNIGHT] & (ring | 1 << king) != 0) as i32);
 }
 
-/// What kind of ending this is for the side that is better: men, its pawns, and its lead in pawns.
-pub const ENDINGS: usize = 10 * 6 * 4;
-pub fn ending(b: &Board, strong: usize) -> usize {
-    let weak = strong ^ 1;
-    let n = |c: usize, k: usize| b.of(c, k).count_ones() as i32;
-    let minors = |c: usize| n(c, KNIGHT) + n(c, BISHOP);
-    let worth = |c: usize| 3 * minors(c) + 5 * n(c, ROOK) + 9 * n(c, QUEEN);
-    let (ours, theirs) = (worth(strong), worth(weak));
-    let opposite = n(strong, BISHOP) == 1 && n(weak, BISHOP) == 1 && (b.kinds[BISHOP] & DARK).count_ones() == 1;
-    let rooks = n(strong, ROOK) + n(weak, ROOK);
-    let queens = n(strong, QUEEN) + n(weak, QUEEN);
-    let kind = if ours == 0 && theirs == 0 {
-        0
-    } else if ours > theirs {
-        if theirs == 0 { 1 } else { 2 }
-    } else if ours < theirs {
-        3
-    } else if queens > 0 {
-        4
-    } else if opposite {
-        if rooks == 0 { 5 } else { 6 }
-    } else if rooks == 0 {
-        7
-    } else if minors(strong) == 0 {
-        8
-    } else {
-        9
-    };
-    let pawns = n(strong, PAWN);
-    let lead = (pawns - n(weak, PAWN)).clamp(0, 3);
-    ((kind * 6 + pawns.min(5)) * 4 + lead) as usize
-}
-
 /// Endgame factor out of 64: small when `strong` can hardly win.
 pub fn scale(b: &Board, strong: usize) -> i32 {
-    let value = |c: usize| -> i32 { (KNIGHT..=QUEEN).map(|k| [0, 3, 3, 5, 9][k] * b.of(c, k).count_ones() as i32).sum() };
-    let (ours, theirs) = (value(strong), value(strong ^ 1));
-    if b.of(strong, PAWN) == 0 && ours - theirs <= 3 {
+    let weak = strong ^ 1;
+    let pawns = b.of(strong, PAWN).count_ones() as i32;
+    let value =
+        |c: usize| -> i32 { (KNIGHT..=QUEEN).map(|k| [0, 3, 3, 5, 9][k] * b.of(c, k).count_ones() as i32).sum() };
+    let (ours, theirs) = (value(strong), value(weak));
+    if pawns == 0 && ours - theirs <= 3 {
         return if ours < 5 { 2 } else { 10 };
     }
-    ENDING[ending(b, strong)] as i32
+    let opposite = b.of(WHITE, BISHOP).count_ones() == 1
+        && b.of(BLACK, BISHOP).count_ones() == 1
+        && (b.kinds[BISHOP] & DARK).count_ones() == 1;
+    if opposite {
+        return if ours == 3 && theirs == 3 { 30 } else { 48 };
+    }
+    (44 + 5 * pawns).min(64)
 }
 
 /// Against a bare king: drive it to the edge and bring our king closer.
