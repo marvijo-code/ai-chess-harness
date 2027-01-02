@@ -119,7 +119,7 @@ impl History {
         let sum = 2 * self.corr_pawn[us][b.pawn_key as usize % CORR_SLOTS] as i32
             + 2 * (side(0) + side(1))
             + if c.prev[0] < NO_CONT { 2 * self.corr_cont[c.prev[1]][c.prev[0]] as i32 } else { 0 };
-        sum / 96
+        sum / crate::knobs::learn_gap()
     }
 
     pub fn update_correction(&mut self, b: &Board, c: &Context, diff: i32, depth: i32) {

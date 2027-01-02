@@ -1,7 +1,8 @@
-//! Workshop, only built with `--features lab`. Three commands:
+//! Workshop, only built with `--features lab`. Four commands:
 //!   gen   <out> <seconds> <nodes> <threads> <seed>     own games: fen|score|result|game
 //!   fit   <weights.rs out> <epochs> <result share> <data files...>
 //!   match <engine A> <engine B> <limit A> <limit B> <pairs> <threads> <seed> <games out>
+//!   tune  <state file> <nodes> <pairs> <threads>        search settings, decided by games
 //! Scores and results are from White's side. Results are 0, 1 (draw), 2.
 
 use std::fmt::Write as _;
@@ -29,6 +30,7 @@ pub fn run(args: &[String]) -> bool {
         Some("gen") => gen(&args[1..]),
         Some("fit") => fit(&args[1..]),
         Some("match") => play_match(&args[1..]),
+        Some("tune") => tune(&args[1..]),
         _ => return false,
     }
     true
@@ -497,6 +499,90 @@ fn play_match(a: &[String]) {
                     }
                 }
                 for mut e in [ea, eb] {
+                    e.say("quit");
+                    let _ = e.child.wait();
+                }
+            });
+        }
+    });
+}
+
+// ---------------------------------------------------------------- tuning
+
+/// All settings at once: each pair of games compares a small random nudge with
+/// its opposite and moves the settings a little towards the winner (SPSA).
+/// The state file keeps the pair count and the values, so a restart goes on.
+fn tune(a: &[String]) {
+    use crate::knobs::LIST;
+    let (pairs, threads): (usize, usize) = (num(a, 2), num(a, 3));
+    let me = std::env::current_exe().unwrap().to_string_lossy().to_string();
+    let mut value: Vec<f64> = LIST.iter().map(|k| k.1 as f64).collect();
+    let mut played = 0usize;
+    if let Ok(text) = std::fs::read_to_string(&a[0]) {
+        for line in text.lines() {
+            let w: Vec<&str> = line.split_whitespace().collect();
+            if w[0] == "pairs" {
+                played = w[1].parse().unwrap();
+            } else if let Some(i) = LIST.iter().position(|k| k.0 == w[0]) {
+                value[i] = w[1].parse().unwrap();
+            }
+        }
+    }
+    let state = Mutex::new((played, value));
+    let next = AtomicUsize::new(played);
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                let (mut up, mut down) = (Engine::start(&me, &a[1]), Engine::start(&me, &a[1]));
+                loop {
+                    let n = next.fetch_add(1, Relaxed);
+                    if n >= pairs {
+                        break;
+                    }
+                    let mut rng = Rng(0x5EED_0000_0000 + n as u64);
+                    let now = state.lock().unwrap().1.clone();
+                    let share = 1.0 + n as f64;
+                    let reach = share.powf(-0.101);
+                    let signs: Vec<f64> = LIST.iter().map(|_| if rng.below(2) == 0 { 1.0 } else { -1.0 }).collect();
+                    let least = |i: usize| if LIST[i].1 > 0 { 1.0 } else { f64::MIN };
+                    for (e, dir) in [(&mut up, 1.0), (&mut down, -1.0)] {
+                        for (i, k) in LIST.iter().enumerate() {
+                            let x = now[i] + dir * signs[i] * k.2 as f64 * reach * 2.0;
+                            e.say(&format!("setoption name {} value {}", k.0, x.max(least(i)).round() as i64));
+                        }
+                        e.sync();
+                    }
+                    let opening = loop {
+                        let plies = 8 + rng.below(2);
+                        let Some(g) = Game::random(&mut rng, plies) else { continue };
+                        let text: String = g.moves.iter().map(|m| format!(" {}", m.uci())).collect();
+                        up.say("ucinewgame");
+                        up.sync();
+                        if up.go(&text).1.abs() <= 80 {
+                            break g;
+                        }
+                    };
+                    let copy = || Game { boards: opening.boards.clone(), moves: opening.moves.clone() };
+                    let first = one_game(&mut up, &mut down, copy()).0 as f64;
+                    let second = 2.0 - one_game(&mut down, &mut up, copy()).0 as f64;
+                    let gain = (first + second) / 2.0 - 1.0; // -1 to 1 for the upward nudge
+                    let mut st = state.lock().unwrap();
+                    st.0 += 1;
+                    let rate = 0.35 * (1.0 + pairs as f64 * 0.1).powf(0.602) / (share + pairs as f64 * 0.1).powf(0.602);
+                    for (i, k) in LIST.iter().enumerate() {
+                        st.1[i] = (st.1[i] + rate * gain * signs[i] * k.2 as f64 / reach).max(least(i));
+                    }
+                    if st.0 % 50 == 0 {
+                        let mut text = format!("pairs {}\n", st.0);
+                        for (k, v) in LIST.iter().zip(&st.1) {
+                            writeln!(text, "{} {v:.2} (from {})", k.0, k.1).unwrap();
+                        }
+                        let temp = format!("{}.new", a[0]);
+                        std::fs::write(&temp, text).expect("write state");
+                        std::fs::rename(&temp, &a[0]).expect("write state");
+                    }
+                }
+                for mut e in [up, down] {
                     e.say("quit");
                     let _ = e.child.wait();
                 }

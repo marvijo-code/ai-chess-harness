@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crate::board::Board;
 use crate::eval::{fade, Evaluator};
 use crate::history::{piece_to, Context, History, NO_CONT};
+use crate::knobs as k;
 use crate::movegen::legal_moves;
 use crate::picker::Picker;
 use crate::reductions::Reductions;
@@ -216,7 +217,7 @@ impl Worker {
         if depth < 5 {
             return self.search::<true>(root, -INF, INF, depth, 0, false);
         }
-        let mut delta = 14 + previous.abs().min(2000) / 60;
+        let mut delta = k::window() + previous.abs().min(2000) / 60;
         let mut alpha = (previous - delta).max(-INF);
         let mut beta = (previous + delta).min(INF);
         let mut lowered = 0;
@@ -408,13 +409,13 @@ impl Worker {
         if !PV && !in_check && !singular_probe {
             // Far above beta: assume it holds.
             if depth <= 8 && !is_mate(beta) && eval < MATE_BOUND {
-                let margin = 75 * depth - 60 * improving as i32 - 15 * cut as i32;
+                let margin = k::hold_margin() * depth - k::hold_improving() * improving as i32 - 15 * cut as i32;
                 if eval - margin.max(20) >= beta {
                     return (eval + beta) / 2;
                 }
             }
             // Far below alpha: see if captures can save it.
-            if depth <= 4 && eval + 220 + 230 * depth <= alpha {
+            if depth <= 4 && eval + k::razor_base() + k::razor_slope() * depth <= alpha {
                 let score = self.quiesce::<false>(b, alpha, alpha + 1, ply);
                 if score <= alpha || self.stopped {
                     return score;
@@ -423,13 +424,13 @@ impl Worker {
             // Give the opponent a free move. Still good? Then cut.
             if depth >= 3
                 && eval >= beta
-                && static_eval >= beta - 18 * depth + 130
+                && static_eval >= beta - 18 * depth + k::null_allow()
                 && ply >= self.null_from
                 && self.frames[here - 1].mv != Move::NONE
                 && b.has_pieces(b.us())
                 && beta > -MATE_BOUND
             {
-                let r = 4 + depth / 3 + ((eval - beta) / 200).min(3);
+                let r = (k::null_base() + k::null_slope() * depth) / 1024 + ((eval - beta) / k::null_gap()).min(3);
                 let child = b.make_null();
                 self.play(b, &child, Move::NONE, ply);
                 let mut score = -self.search::<false>(&child, -beta, -beta + 1, depth - r, ply + 1, !cut);
@@ -460,7 +461,7 @@ impl Worker {
         }
 
         // A good capture that beats beta by a margin at low depth will do.
-        let high = beta + 190 - 50 * improving as i32;
+        let high = beta + k::capture_cut() - 50 * improving as i32;
         if !PV
             && !in_check
             && !singular_probe
@@ -525,22 +526,22 @@ impl Worker {
             if !root && best > -MATE_BOUND && b.has_pieces(b.us()) {
                 let near = (depth - r / 1024).max(0);
                 if !noisy {
-                    if count > (4 + depth * depth) / (2 - improving as i32) {
+                    if count > (k::count_base() + k::count_slope() * depth * depth) / 1024 / (2 - improving as i32) {
                         skip_quiets = true;
                     }
                     if !checks {
-                        if !in_check && near <= 8 && static_eval + 110 + 85 * near + history / 200 <= alpha {
+                        if !in_check && near <= 8 && static_eval + k::skip_base() + k::skip_slope() * near + history / k::skip_history() <= alpha {
                             skip_quiets = true;
                             continue;
                         }
-                        if near <= 5 && history < -3200 * depth {
+                        if near <= 5 && history < -k::history_floor() * depth {
                             continue;
                         }
                     }
-                    if near <= 9 && !see_ge(b, m, -24 * near * near - 20 * checks as i32) {
+                    if near <= 9 && !see_ge(b, m, -k::quiet_loss() * near * near - 20 * checks as i32) {
                         continue;
                     }
-                } else if depth <= 9 && !see_ge(b, m, -85 * depth - (history / 64).clamp(-100, 100)) {
+                } else if depth <= 9 && !see_ge(b, m, -k::capture_loss() * depth - (history / 64).clamp(-100, 100)) {
                     continue;
                 }
             }
@@ -550,7 +551,7 @@ impl Worker {
             if !root && m == hash_move && depth >= 7 && !singular_probe && ply < 2 * self.root_depth {
                 let h = hit.unwrap();
                 if h.depth >= depth - 3 && h.bound & LOWER != 0 && h.score != NO_SCORE && !is_mate(h.score) {
-                    let target = h.score - depth * (1 + (tt_pv && !PV) as i32);
+                    let target = h.score - depth * k::only_margin() * (1 + (tt_pv && !PV) as i32) / 16;
                     self.frames[here].excluded = m;
                     let score = self.search::<false>(b, target - 1, target, (depth - 1) / 2, ply, cut);
                     self.frames[here].excluded = Move::NONE;
@@ -559,7 +560,7 @@ impl Worker {
                     }
                     if score < target {
                         extend = 1;
-                        if !PV && score < target - 18 {
+                        if !PV && score < target - k::only_double() {
                             extend = 2 + (!noisy && score < target - 90) as i32;
                         }
                     } else if target >= beta && !is_mate(target) {
@@ -577,22 +578,22 @@ impl Worker {
             let next = depth - 1 + extend;
             let mut score;
             if depth >= 2 && count > 1 + root as i32 {
-                r += 1024 * !improving as i32 + 1500 * cut as i32;
-                r -= 1024 * tt_pv as i32 + 700 * PV as i32 + 900 * checks as i32;
-                r -= if noisy { history / 12 } else { history / 9 };
+                r += k::late_worse() * !improving as i32 + k::late_cut() * cut as i32;
+                r -= k::late_pv() * tt_pv as i32 + 700 * PV as i32 + k::late_check() * checks as i32;
+                r -= if noisy { history / 12 } else { history * k::late_history() / 1024 };
                 if hash_move.is_noisy() && !noisy {
-                    r += 800;
+                    r += k::late_hash_capture();
                 }
                 if self.frames[here + 1].fails > 2 {
-                    r += 900;
+                    r += k::late_fails();
                 }
                 if m == killers[0] || m == killers[1] || m == counter {
-                    r -= 900;
+                    r -= k::late_known();
                 }
                 let reduced = (next - r / 1024).clamp(1.min(next), next + PV as i32);
                 score = -self.search::<false>(&child, -alpha - 1, -alpha, reduced, ply + 1, true);
                 if score > alpha && reduced < next {
-                    let deeper = next + (score > best + 45 + 2 * next) as i32 - (score < best + 8) as i32;
+                    let deeper = next + (score > best + k::deeper() + 2 * next) as i32 - (score < best + k::shallower()) as i32;
                     if deeper > reduced {
                         score = -self.search::<false>(&child, -alpha - 1, -alpha, deeper, ply + 1, !cut);
                     }
@@ -751,7 +752,7 @@ impl Worker {
                 return if is_mate(best) { best } else { (best + beta) / 2 };
             }
             alpha = alpha.max(best);
-            floor = best + 150;
+            floor = best + k::quiet_floor();
         }
 
         let mut picker = if in_check {
@@ -820,10 +821,10 @@ fn usable(h: &Hit, alpha: i32, beta: i32) -> bool {
 }
 
 fn bonus(depth: i32) -> i32 {
-    (170 * depth - 80).clamp(0, 1700)
+    (k::reward_slope() * depth - 80).clamp(0, k::reward_top())
 }
 fn malus(depth: i32) -> i32 {
-    (220 * depth - 90).clamp(0, 1500)
+    (k::blame_slope() * depth - 90).clamp(0, k::blame_top())
 }
 
 /// Moves already searched at a node, for the history penalty.

@@ -6,6 +6,7 @@ mod board;
 #[cfg(feature = "lab")]
 mod lab;
 mod judge;
+mod knobs;
 mod weights;
 mod eval;
 mod history;

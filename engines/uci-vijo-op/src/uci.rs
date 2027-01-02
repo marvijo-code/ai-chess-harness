@@ -170,6 +170,8 @@ impl Engine {
                 self.apply_net();
                 self.new_game();
             }
+            #[cfg(feature = "lab")]
+            other if crate::knobs::set(other, value.parse().unwrap_or(0)) => {}
             other => println!("info string unknown option {other}"),
         }
     }

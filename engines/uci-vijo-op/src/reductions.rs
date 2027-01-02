@@ -1,6 +1,9 @@
 //! Base late-move reductions, in 1/1024 plies.
 
-pub struct Reductions([[[i32; 64]; 64]; 2]);
+use crate::knobs as k;
+
+/// ln(depth) * ln(move count), in 1/1024.
+pub struct Reductions([[i32; 64]; 64]);
 
 /// Natural logarithm from basic arithmetic only. System math libraries differ
 /// in the last digit, and the search must be the same on every machine.
@@ -21,12 +24,10 @@ fn ln(x: f64) -> f64 {
 
 impl Reductions {
     pub fn new() -> Reductions {
-        let mut t = [[[0; 64]; 64]; 2];
-        for d in 1..64 {
-            for c in 1..64 {
-                let product = ln(d as f64) * ln(c as f64);
-                t[0][d][c] = (1024.0 * (0.75 + product / 2.3)) as i32;
-                t[1][d][c] = (1024.0 * (0.1 + product / 3.4)) as i32;
+        let mut t = [[0; 64]; 64];
+        for (d, row) in t.iter_mut().enumerate().skip(1) {
+            for (c, cell) in row.iter_mut().enumerate().skip(1) {
+                *cell = (1024.0 * ln(d as f64) * ln(c as f64)) as i32;
             }
         }
         Reductions(t)
@@ -34,6 +35,11 @@ impl Reductions {
 
     #[inline(always)]
     pub fn get(&self, noisy: bool, depth: i32, count: i32) -> i32 {
-        self.0[noisy as usize][depth.min(63) as usize][count.min(63) as usize]
+        let product = self.0[depth.min(63) as usize][count.min(63) as usize];
+        if noisy {
+            k::late_capture() + product * k::late_capture_slope() / 1024
+        } else {
+            k::late_quiet() + product * k::late_quiet_slope() / 1024
+        }
     }
 }
