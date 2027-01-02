@@ -1206,15 +1206,34 @@ class UciClient:
         self.path = resolve_engine_path(str(spec["path"]))
         self.depth = spec.get("depth")
         self.thinking_file = thinking_file
+        raw_args = spec.get("args")
+        self.args = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
+        raw_env = spec.get("env")
+        self.env_overrides = (
+            {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
+        )
+        raw_mt = spec.get("movetime_ms")
+        self.movetime_ms = int(raw_mt) if raw_mt is not None else None
+        raw_bt = spec.get("base_time_ms")
+        self.base_time_ms = int(raw_bt) if raw_bt is not None else None
+        raw_inc = spec.get("inc_ms")
+        self.inc_ms = int(raw_inc) if raw_inc is not None else None
         self.options = dict(spec.get("options") or {})
         if thinking_file is not None and (
             "carlsen" in self.name.lower() or "theory" in self.name.lower()
         ):
             self.options["ThinkingFile"] = str(thinking_file)
 
+        self.proc: subprocess.Popen[str] | None = None
+        self._start_process()
+
+    def _start_process(self) -> None:
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
-        argv = [sys.executable, str(self.path)] if self.path.suffix == ".py" else [str(self.path)]
+        if self.env_overrides:
+            env.update(self.env_overrides)
+        base_argv = [sys.executable, str(self.path)] if self.path.suffix == ".py" else [str(self.path)]
+        argv = [*base_argv, *self.args]
         self.proc = subprocess.Popen(
             argv,
             cwd=str(self.path.parent),
@@ -1235,13 +1254,17 @@ class UciClient:
         self.send("isready")
         self.read_until("readyok", 30.0)
 
+    def restart(self) -> None:
+        self.close()
+        self._start_process()
+
     def send(self, line: str) -> None:
-        assert self.proc.stdin is not None
+        assert self.proc is not None and self.proc.stdin is not None
         self.proc.stdin.write(line + "\n")
         self.proc.stdin.flush()
 
     def read_until(self, prefix: str, timeout: float = 30.0) -> list[str]:
-        assert self.proc.stdout is not None
+        assert self.proc is not None and self.proc.stdout is not None
         deadline = time.monotonic() + timeout
         lines: list[str] = []
         while time.monotonic() < deadline:
@@ -1271,18 +1294,25 @@ class UciClient:
         wtime_ms: int | None = None,
         btime_ms: int | None = None,
     ) -> tuple[chess.Move | None, list[str], int]:
-        self.send(f"position fen {board.fen()}")
+        effective_movetime_ms = (
+            max(50, int(self.movetime_ms)) if self.movetime_ms else max(50, int(movetime_ms))
+        )
+        if board.move_stack and board.root().fen() == chess.STARTING_FEN:
+            moves_uci = " ".join(m.uci() for m in board.move_stack)
+            self.send(f"position startpos moves {moves_uci}")
+        else:
+            self.send(f"position fen {board.fen()}")
         if self.depth:
             self.send(f"go depth {int(self.depth)}")
         elif wtime_ms is not None and btime_ms is not None and (
             "carlsen" in self.name.lower() or "theory" in self.name.lower()
         ):
             # Pass real clocks alongside movetime so Bracket B clock_pressure_complexity activates!
-            self.send(f"go movetime {int(movetime_ms)} wtime {int(wtime_ms)} btime {int(btime_ms)}")
+            self.send(f"go movetime {effective_movetime_ms} wtime {int(wtime_ms)} btime {int(btime_ms)}")
         else:
-            self.send(f"go movetime {int(movetime_ms)}")
+            self.send(f"go movetime {effective_movetime_ms}")
         t0 = time.perf_counter()
-        lines = self.read_until("bestmove ", max(30.0, movetime_ms / 1000.0 + 15.0))
+        lines = self.read_until("bestmove ", max(30.0, effective_movetime_ms / 1000.0 + 30.0))
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         best_line = lines[-1]
         parts = best_line.split()
@@ -1304,12 +1334,25 @@ class UciClient:
         return best_uci, lines
 
     def close(self) -> None:
-        if self.proc.poll() is None:
+        proc = getattr(self, "proc", None)
+        if proc is None:
+            return
+        if proc.poll() is None:
             try:
                 self.send("quit")
-                self.proc.wait(timeout=5)
+                proc.wait(timeout=5)
             except Exception:
-                self.proc.kill()
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
 
 
 class QueenTournamentClient:
@@ -2250,8 +2293,12 @@ def run_single_tournament(
     queen_inc_ms = max(0, int(queen_inc_ms))
     using_config_title = False
     base_config_title = ""
+    slug_prefix = f"carlsen-mind-{carlsen_ver}"
     if config_path is not None and config_path.exists():
         cfg = json.loads(config_path.read_text(encoding="utf-8"))
+        raw_slug_prefix = str(cfg.get("slugPrefix") or "").strip()
+        if raw_slug_prefix:
+            slug_prefix = _sanitize_slug(raw_slug_prefix)
         players_spec = list(cfg["players"])
         if no_playbook:
             players_spec = [p for p in players_spec if "playbook" not in str(p.get("name", "")).lower()]
@@ -2299,6 +2346,18 @@ def run_single_tournament(
         elo_k = 32.0
 
     players_spec = _normalize_players_spec(players_spec, sf_depth=sf_depth)
+    spec_by_name = {str(p["name"]): p for p in players_spec}
+
+    def _pair_clock_ms(white_name: str, black_name: str) -> tuple[int, int]:
+        if is_queen_player(white_name) or is_queen_player(black_name):
+            return queen_base_time_ms, queen_inc_ms
+        w_spec = spec_by_name.get(white_name) or {}
+        b_spec = spec_by_name.get(black_name) or {}
+        w_base = int(w_spec.get("base_time_ms") or 0)
+        b_base = int(b_spec.get("base_time_ms") or 0)
+        w_inc = int(w_spec.get("inc_ms") or 0)
+        b_inc = int(b_spec.get("inc_ms") or 0)
+        return max(base_time_ms, w_base, b_base), max(inc_ms, w_inc, b_inc)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     thinking_carlsen = out_dir / "carlsen_thinking.txt"
@@ -2325,7 +2384,7 @@ def run_single_tournament(
     remote_max_num = relay.probe_max_tournament_number() if relay.enabled else 0
     tournament_number = max(local_max_num, remote_max_num, 0) + 1
 
-    slug = _sanitize_slug(f"carlsen-mind-{carlsen_ver}-c{cycle_idx}-{time.strftime('%Y%m%d-%H%M%S')}")
+    slug = _sanitize_slug(f"{slug_prefix}-c{cycle_idx}-{time.strftime('%Y%m%d-%H%M%S')}")
     live_url = f"https://marvijo.com/ai-chess?id={slug}"
     created_at = _iso_now()
     clients: dict[str, UciClient | QueenTournamentClient] = {}
@@ -2760,9 +2819,7 @@ def run_single_tournament(
                 backend_status = None
                 for board_num, (white_name, black_name) in enumerate(active_pairings, start=1):
                     gid = f"r{round_num}b{board_num}"
-                    is_queen_game = is_queen_player(white_name) or is_queen_player(black_name)
-                    game_base_time_ms = queen_base_time_ms if is_queen_game else base_time_ms
-                    game_inc_ms = queen_inc_ms if is_queen_game else inc_ms
+                    game_base_time_ms, game_inc_ms = _pair_clock_ms(white_name, black_name)
                     round_pairings_meta.append({
                         "board": board_num,
                         "game_id": gid,
@@ -2806,8 +2863,7 @@ def run_single_tournament(
                 w_cli = clients[white_name]
                 b_cli = clients[black_name]
                 is_queen_game = is_queen_player(white_name) or is_queen_player(black_name)
-                game_base_time_ms = queen_base_time_ms if is_queen_game else base_time_ms
-                game_inc_ms = queen_inc_ms if is_queen_game else inc_ms
+                game_base_time_ms, game_inc_ms = _pair_clock_ms(white_name, black_name)
                 queen_game_clients: list[QueenTournamentClient] = [
                     cli for cli in (w_cli, b_cli) if isinstance(cli, QueenTournamentClient)
                 ]
@@ -2823,6 +2879,9 @@ def run_single_tournament(
                         lad_entry = prepare_ladder_game(ladder, sf_challenger_name, sf_depth)
                         game_sf_depth = int(lad_entry["depth"])
                     sf_cli.depth = game_sf_depth
+                for cli in (w_cli, b_cli):
+                    if isinstance(cli, UciClient) and cli.proc is not None and cli.proc.poll() is not None:
+                        cli.restart()
                 w_cli.new_game()
                 b_cli.new_game()
 
@@ -3080,9 +3139,30 @@ def run_single_tournament(
                         eff_movetime_ms = movetime_ms
                         if is_queen_game and not stm_cli.depth:
                             eff_movetime_ms = max(50, min(movetime_ms, max(50, clocks[side_str] - 500)))
-                        mv, raw_lines, elapsed_ms = stm_cli.go(
-                            board, eff_movetime_ms, wtime_ms=clocks["white"], btime_ms=clocks["black"]
-                        )
+                        try:
+                            mv, raw_lines, elapsed_ms = stm_cli.go(
+                                board, eff_movetime_ms, wtime_ms=clocks["white"], btime_ms=clocks["black"]
+                            )
+                        except Exception as exc:
+                            with state_lock:
+                                state_games[gid]["thinking"] = None
+                                result = "0-1" if board.turn == chess.WHITE else "1-0"
+                                err_short = _pgn_header_safe(f"{type(exc).__name__}: {exc}")[:160]
+                                termination = _pgn_header_safe(f"{stm_cli.name} forfeit ({err_short})")
+                                stats[stm_cli.name]["forfeits"] += 1
+                            print(
+                                f"[runner] {stm_cli.name} error in {gid} ({err_short}); recording forfeit",
+                                flush=True,
+                            )
+                            if isinstance(stm_cli, UciClient):
+                                try:
+                                    stm_cli.restart()
+                                except Exception as rest_exc:
+                                    print(
+                                        f"[runner] {stm_cli.name} restart deferred until next game ({rest_exc})",
+                                        flush=True,
+                                    )
+                            break
                         clocks[side_str] = max(0, clocks[side_str] - elapsed_ms)
                         if clocks[side_str] <= 0:
                             with state_lock:
