@@ -328,8 +328,23 @@ void UciEngine::loop() {
                 auto w = searcher_.nnue_weights();
                 nnue::NnueAccumulator acc{};
                 nnue::refresh(*w, pos_, acc);
-                int cp = nnue::evaluate(*w, acc, pos_.side_to_move(), bb::popcount(pos_.pieces()));
-                std::cout << "eval cp " << cp << " nnue on" << std::endl;
+                int nn_cp = nnue::evaluate(*w, acc, pos_.side_to_move(), bb::popcount(pos_.pieces()));
+                if (w->is_residual()) {
+                    Evaluator ev;
+                    int base = ev.evaluate(pos_);
+                    int res = 0;
+                    if (std::abs(base) < nnue::RESIDUAL_LAZY_SKIP_CP) {
+                        res = nnue::scale_clamp_residual(nn_cp, pos_.halfmove_clock());
+                    }
+                    int combined = std::clamp(base + res, SCORE_MATED_IN_MAX_PLY + 1, SCORE_MATE_IN_MAX_PLY - 1);
+                    std::cout << "eval cp " << combined
+                              << " classical " << base
+                              << " residual " << res
+                              << " raw_residual " << nn_cp
+                              << " nnue residual" << std::endl;
+                } else {
+                    std::cout << "eval cp " << nn_cp << " nnue on" << std::endl;
+                }
             } else {
                 Evaluator ev;
                 int cp = ev.evaluate(pos_);

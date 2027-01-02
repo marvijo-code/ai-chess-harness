@@ -13,11 +13,12 @@ namespace vijo::nnue {
 
 // Supported .vnnue architectures:
 //   v1 ("VNNUE01\0"): Perspective HalfKP-768 (768 -> 512)x2 -> 1 SCReLU (789,538 / 789,542 B)
-//   v2 ("VNNUE02\0"): Perspective HalfKP-768 (768 -> 256|512)x2 -> B SCReLU (B in 1..8 piece-count buckets)
+//   v2 ("VNNUE02\0", ver=2): Perspective HalfKP-768 (768 -> 256|512)x2 -> B SCReLU (B in 1..8 buckets, 36-byte header)
+//   v3 ("VNNUE02\0", ver=3): Same payload + 40-byte header with flags (FLAG_RESIDUAL = 1u for classical + clamped residual)
 constexpr int INPUT_SIZE      = 768;
 constexpr int MAX_HIDDEN_SIZE = 512;
 constexpr int HIDDEN_SIZE     = 512; // v1 default hidden size
-constexpr int HIDDEN_SIZE_V2  = 256; // v2 fast L2-resident hidden size
+constexpr int HIDDEN_SIZE_V2  = 256; // v2/v3 fast L2-resident hidden size
 constexpr int MAX_OUT_BUCKETS = 8;
 constexpr int OUT_BUCKETS_V2  = 8;
 constexpr int QA              = 255;
@@ -26,8 +27,26 @@ constexpr int EVAL_SCALE      = 400;
 
 constexpr uint32_t FORMAT_VERSION    = 1;
 constexpr uint32_t FORMAT_VERSION_V2 = 2;
+constexpr uint32_t FORMAT_VERSION_V3 = 3;
+constexpr uint32_t FLAG_RESIDUAL     = 1u;
 constexpr char FORMAT_MAGIC[8]    = {'V', 'N', 'N', 'U', 'E', '0', '1', '\0'};
 constexpr char FORMAT_MAGIC_V2[8] = {'V', 'N', 'N', 'U', 'E', '0', '2', '\0'};
+
+// Residual NNUE runtime guardrails (centipawns)
+constexpr int RESIDUAL_SCALE_NUM      = 5;
+constexpr int RESIDUAL_SCALE_DEN      = 8;
+constexpr int RESIDUAL_CLAMP_CP       = 140;
+constexpr int RESIDUAL_LAZY_SKIP_CP   = 500;
+constexpr int RESIDUAL_LAZY_MARGIN_CP = 160;
+
+inline int scale_clamp_residual(int raw_res, int halfmove_clock) {
+    int res = (raw_res * RESIDUAL_SCALE_NUM) / RESIDUAL_SCALE_DEN;
+    res = std::clamp(res, -RESIDUAL_CLAMP_CP, RESIDUAL_CLAMP_CP);
+    if (halfmove_clock > 20) {
+        res = (res * (200 - std::min(halfmove_clock, 100))) / 180;
+    }
+    return res;
+}
 
 constexpr size_t PAYLOAD_BYTES =
     static_cast<size_t>(INPUT_SIZE) * HIDDEN_SIZE * sizeof(int16_t) + // 786,432
@@ -36,8 +55,10 @@ constexpr size_t PAYLOAD_BYTES =
     sizeof(int16_t);                                                  //       2
 
 // v1 accepts both 32-byte header (789,538 B) and 36-byte header (789,542 B).
+// v2 uses 36-byte header (401,972 B); v3 uses 40-byte header with flags (401,976 B).
 constexpr size_t HEADER_BYTES_32  = 32;
 constexpr size_t HEADER_BYTES_36  = 36;
+constexpr size_t HEADER_BYTES_40  = 40;
 constexpr size_t FILE_BYTES_V1_32 = HEADER_BYTES_32 + PAYLOAD_BYTES; // 789,538
 constexpr size_t FILE_BYTES_V1_36 = HEADER_BYTES_36 + PAYLOAD_BYTES; // 789,542
 
@@ -49,6 +70,7 @@ constexpr size_t payload_bytes_v2(int hidden_size, int out_buckets) {
 }
 
 constexpr size_t FILE_BYTES_V2_256_8 = HEADER_BYTES_36 + payload_bytes_v2(HIDDEN_SIZE_V2, OUT_BUCKETS_V2); // 401,972
+constexpr size_t FILE_BYTES_V3_256_8 = HEADER_BYTES_40 + payload_bytes_v2(HIDDEN_SIZE_V2, OUT_BUCKETS_V2); // 401,976
 
 // Piece-count output bucket index in [0..num_buckets-1]
 inline int output_bucket(int piece_count, int num_buckets) {
@@ -79,7 +101,12 @@ struct alignas(32) NnueWeights {
     int32_t out_buckets = 1;
     int32_t eval_scale = EVAL_SCALE;
     uint32_t format_version = FORMAT_VERSION;
+    uint32_t flags = 0;
     std::string path;
+
+    bool is_residual() const {
+        return (flags & FLAG_RESIDUAL) != 0u;
+    }
 
     const int16_t* ft_row(int feat) const {
         return ft_weights + static_cast<size_t>(feat) * static_cast<size_t>(hidden_size);
