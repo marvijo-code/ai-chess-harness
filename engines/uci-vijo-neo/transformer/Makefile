@@ -45,7 +45,9 @@ obj/slm_%.o: ../explainer/slm/cpp/%.cpp
 	@mkdir -p obj
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-obj/tf_%.o: src/%.cpp
+TF_HDRS := $(wildcard src/*.hpp)
+
+obj/tf_%.o: src/%.cpp $(TF_HDRS)
 	@mkdir -p obj
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 

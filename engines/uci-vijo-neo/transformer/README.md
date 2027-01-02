@@ -1,6 +1,6 @@
-# uci-vijo-neo Intuition-First 64-Square Chess Transformer + Low-Node Guided PUCT
+# uci-vijo-neo Intuition-First 64-Square Chess Transformer + Hybrid Tactical Search
 
-Native C++20 INT8 AVX2 chess transformer with Smolgen dynamic 64x64 attention bias, SwiGLU FFN, bilinear from-to + underpromotion policy head, WDL value head, Moves-Left head (MLH), low-node guided PUCT search (50-800 nodes), and shallow tactical safety net.
+Native C++20 INT8 AVX2 chess transformer (pre-repacked 6x16 AVX2 FMA GEMM, contiguous per-head attention, vectorized SiLU/softmax) with Smolgen dynamic 64x64 attention bias, SwiGLU FFN, bilinear from-to + underpromotion policy head, WDL value head, Moves-Left head (MLH), Hybrid Transformer-Guided Tactical Search (`SearchMode=hybrid` default when `.vtf` weights are loaded, `SearchMode=puct` preserved), `3+0` clock discipline, and `EXPLAIN_FACTS`/`COMMENT` output.
 
 ## Build (CPU-polite)
 

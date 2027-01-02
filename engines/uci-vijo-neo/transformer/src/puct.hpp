@@ -10,6 +10,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -17,7 +18,13 @@
 
 namespace vijo::tf {
 
+enum class SearchMode {
+    Hybrid,
+    Puct,
+};
+
 struct PuctConfig {
+    SearchMode search_mode = SearchMode::Hybrid;
     uint64_t max_nodes = 256;
     bool zero_search = false;
     float cpuct = 1.75f;
@@ -50,6 +57,8 @@ struct PuctResult {
     int runner_up_score = SCORE_NONE;
     float chosen_policy_prob = -1.0f;
     bool tactical_override = false;
+    bool tf_hybrid_pick = false;
+    uint64_t tf_eval_ms = 0;
     std::string model_label = "fallback_hce";
 };
 
@@ -58,6 +67,7 @@ public:
     explicit PuctSearcher(std::atomic<bool>& stop_flag);
 
     void clear();
+    void request_stop();
     void set_hash_mb(int mb);
     bool load_model(const std::string& path, std::string* error_out = nullptr);
     bool auto_load_model(const std::string& argv0 = "");
@@ -108,6 +118,14 @@ private:
     bool opponent_has_mate_in_1(Position& pos) const;
     int quick_tactical_eval_cp(Position& pos, int depth, uint64_t nodes);
     std::vector<Move> extract_pv(int32_t root_idx, int max_len = 8) const;
+    std::vector<Move> extract_tt_pv(Position pos, Move root_move, int max_len = 8) const;
+    PuctResult search_hybrid(
+        Position pos,
+        const SearchLimits& limits,
+        const PuctConfig& cfg,
+        bool silent,
+        std::chrono::steady_clock::time_point t0
+    );
     void emit_move_explanation(const Position& pos, const PuctResult& res);
 
     std::atomic<bool>& stop_flag_;
