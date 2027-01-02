@@ -1316,17 +1316,13 @@ function parseThinkingEval(text, side, engineName) {
   const dM = s.match(/\bdepth[=\s]+(\d+)/i);
   const depth = dM ? Number(dM[1]) : 0;
   let mate = null;
-  const mEval = s.match(/^\s*Eval:\s*([+-]?M\d+|#[+-]?\d+)/im) || s.match(/\bscore\s+mate\s+([+-]?\d+)/i);
+  const mEval = s.match(/^\s*Eval:\s*([+-]?M\d+|#[+-]?\d+)/im)
+    || s.match(/^\s*Eval:\s*mate\s+in\s+([+-]?\d+)\b/im)
+    || s.match(/\bscore\s+mate\s+([+-]?\d+)/i);
   if (mEval) {
     const raw = mEval[1].replace(/[M#]/gi, "");
     const n = parseInt(raw, 10);
     if (Number.isFinite(n) && n !== 0) mate = n * sign;
-  } else {
-    const mIn = s.match(/\bmate\s+in\s+([+-]?\d+)\b/i);
-    if (mIn) {
-      const n = parseInt(mIn[1], 10);
-      if (Number.isFinite(n) && n !== 0) mate = n * sign;
-    }
   }
   if (mate !== null) return { mate, depth, best, pv, engine: engineName || "" };
   let rawCp = null;
@@ -1346,14 +1342,26 @@ function moveEval(game, m) {
   const parsed = parseThinkingEval(comment, m.side, eng);
   const pov = String(m.eval_pov || "").toLowerCase();
   const sidePov = pov === "white" ? false : (pov === "side" ? true : moveUsesSidePov(comment));
-  if (typeof m.eval_cp === "number" && Number.isFinite(m.eval_cp)) {
-    const signed = (sidePov && m.side === "black") ? -m.eval_cp : m.eval_cp;
-    const out = { depth: (parsed && parsed.depth) || 0, best: (parsed && parsed.best) || "", pv: (parsed && parsed.pv) || "",
-      engine: eng || (parsed && parsed.engine) || "", side: m.side, source: "move" };
-    if (parsed && typeof parsed.mate === "number") out.mate = parsed.mate;
-    else if (typeof m.mate === "number" && Number.isFinite(m.mate) && m.mate !== 0) out.mate = (sidePov && m.side === "black") ? -m.mate : m.mate;
-    else if (Math.abs(signed) >= 10000) { out.mate = signed > 0 ? 1 : -1; out.trackMate = true; }
-    else out.cp = signed;
+  const hasNumMate = typeof m.mate === "number" && Number.isFinite(m.mate) && m.mate !== 0;
+  const hasNumCp = typeof m.eval_cp === "number" && Number.isFinite(m.eval_cp);
+  if (hasNumMate || hasNumCp) {
+    const signed = hasNumCp ? ((sidePov && m.side === "black") ? -m.eval_cp : m.eval_cp) : null;
+    const sfPv = (!parsed || !parsed.pv) && typeof m.sf_pv === "string" ? m.sf_pv.trim() : "";
+    const best = (parsed && parsed.best) || (sfPv ? sfPv.split(/\s+/)[0] : "");
+    const pv = (parsed && parsed.pv) || sfPv;
+    const usesExternalSf = pov === "white" && !!sfPv && !(parsed && hasScore(parsed));
+    const out = { depth: (parsed && parsed.depth) || 0, best, pv,
+      engine: usesExternalSf ? ((data && data.analysis_engine) || "Stockfish 19") : (eng || (parsed && parsed.engine) || ""),
+      side: m.side, source: "move" };
+    if (hasNumMate) out.mate = (sidePov && m.side === "black") ? -m.mate : m.mate;
+    else if (Math.abs(signed) >= 10000) {
+      if (parsed && typeof parsed.mate === "number" && parsed.mate !== 0 && Math.sign(parsed.mate) === Math.sign(signed)) {
+        out.mate = parsed.mate;
+      } else {
+        out.mate = signed > 0 ? 1 : -1;
+        out.trackMate = true;
+      }
+    } else out.cp = signed;
     return out;
   }
   if (parsed && hasScore(parsed)) return { ...parsed, engine: eng || parsed.engine || "", side: m.side, source: "move" };
