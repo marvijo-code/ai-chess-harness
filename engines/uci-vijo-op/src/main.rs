@@ -10,6 +10,7 @@ mod magics;
 mod movegen;
 mod nnue;
 mod picker;
+mod reason;
 mod reductions;
 mod rng;
 mod search;

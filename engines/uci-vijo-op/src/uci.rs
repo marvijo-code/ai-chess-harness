@@ -11,6 +11,7 @@ use crate::board::{Board, START_FEN};
 use crate::eval::{embedded_net, Evaluator};
 use crate::movegen::{parse_move, perft};
 use crate::nnue::Network;
+use crate::reason::{Mind, Parts};
 use crate::search::{Limits, Outcome, Shared, Worker};
 use crate::tt::Table;
 use crate::types::*;
@@ -23,7 +24,11 @@ const MAX_THREADS: usize = 64;
 pub struct Engine {
     shared: Arc<Shared>,
     workers: Vec<Worker>,
-    running: Option<JoinHandle<Vec<Worker>>>,
+    /// The reason engine. Away while it thinks.
+    mind: Option<Box<Mind>>,
+    /// Off: play with the old search instead, for comparison.
+    reasons: bool,
+    running: Option<JoinHandle<(Vec<Worker>, Option<Box<Mind>>)>>,
     net: Option<Arc<Network>>,
     use_net: bool,
     threads: usize,
@@ -66,8 +71,11 @@ fn is_endless(l: &Limits) -> bool {
 impl Engine {
     pub fn new() -> Engine {
         let net = embedded_net();
+        let shared = new_shared(16);
         let mut e = Engine {
-            shared: new_shared(16),
+            mind: Some(Box::new(Mind::new(shared.clone()))),
+            reasons: true,
+            shared,
             workers: Vec::new(),
             running: None,
             use_net: net.is_some(),
@@ -97,7 +105,7 @@ impl Engine {
     /// Waits until the current search has printed its move.
     fn wait(&mut self) {
         if let Some(handle) = self.running.take() {
-            self.workers = handle.join().expect("search thread");
+            (self.workers, self.mind) = handle.join().expect("search thread");
         }
     }
     fn halt(&mut self) {
@@ -108,6 +116,9 @@ impl Engine {
     fn new_game(&mut self) {
         self.shared.table.clear();
         self.workers.iter_mut().for_each(Worker::clear);
+        if let Some(mind) = &mut self.mind {
+            mind.clear();
+        }
     }
 
     fn identify(&self) {
@@ -119,6 +130,10 @@ impl Engine {
         println!("option name Move Overhead type spin default 20 min 0 max 5000");
         println!("option name UseNNUE type check default {}", embedded_net().is_some());
         println!("option name EvalFile type string default <empty>");
+        println!("option name Reasons type check default true");
+        for name in Parts::NAMES {
+            println!("option name {name} type check default true");
+        }
         println!("uciok");
     }
 
@@ -132,6 +147,9 @@ impl Engine {
                     self.shared = new_shared(mb.clamp(1, MAX_HASH));
                     for w in &mut self.workers {
                         w.set_shared(self.shared.clone());
+                    }
+                    if let Some(mind) = &mut self.mind {
+                        mind.set_shared(self.shared.clone());
                     }
                 }
             }
@@ -169,7 +187,11 @@ impl Engine {
                 self.apply_net();
                 self.new_game();
             }
-            other => println!("info string unknown option {other}"),
+            "reasons" => self.reasons = value.eq_ignore_ascii_case("true"),
+            other => match self.mind.as_mut().and_then(|m| m.parts.get(other)) {
+                Some(part) => *part = value.eq_ignore_ascii_case("true"),
+                None => println!("info string unknown option {other}"),
+            },
         }
     }
 
@@ -234,11 +256,16 @@ impl Engine {
         self.shared.nodes.store(0, Relaxed);
         self.shared.table.next_search();
         let mut workers = std::mem::take(&mut self.workers);
+        let mut mind = self.mind.take();
+        let reasons = self.reasons;
         let (shared, board, past) = (self.shared.clone(), self.board, self.past.clone());
         let handle = std::thread::Builder::new()
             .stack_size(STACK)
             .spawn(move || {
-                let out = run(&mut workers, &shared, &board, &past, &limits, start, true);
+                let out = match &mut mind {
+                    Some(mind) if reasons => mind.think(&board, &past, limits, start, true),
+                    _ => run(&mut workers, &shared, &board, &past, &limits, start, true),
+                };
                 let ms = start.elapsed().as_millis().max(1) as u64;
                 if out.best == Move::NONE {
                     println!("info depth 0 score {}", if board.in_check() { "mate 0" } else { "cp 0" });
@@ -249,7 +276,7 @@ impl Engine {
                 } else {
                     println!("bestmove {}", out.best.uci());
                 }
-                workers
+                (workers, mind)
             })
             .expect("start search thread");
         self.running = Some(handle);

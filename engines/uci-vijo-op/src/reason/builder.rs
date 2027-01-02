@@ -1,0 +1,202 @@
+//! Answers one question with a small local check: only captures, checks and
+//! answers to checks are played, a few plies deep. Everything quiet is left to
+//! the agenda, so this is never a search of all moves.
+
+use super::card::{After, Card};
+use super::Mind;
+use crate::board::Board;
+use crate::classic;
+use crate::eval::fade;
+use crate::movegen::{generate, legal_moves};
+use crate::see::{see_ge, VALUE};
+use crate::tt::{Hit, EXACT, LOWER, UPPER};
+use crate::types::*;
+
+pub const TRAIL: usize = 8;
+const FLOOR: i32 = -6;
+
+/// The line that proves an answer.
+#[derive(Clone, Copy)]
+pub struct Trail {
+    pub moves: [Move; TRAIL],
+    pub len: usize,
+}
+
+impl Trail {
+    pub const EMPTY: Trail = Trail { moves: [Move::NONE; TRAIL], len: 0 };
+
+    pub fn set(&mut self, m: Move, tail: &Trail) {
+        self.moves[0] = m;
+        let n = tail.len.min(TRAIL - 1);
+        self.moves[1..=n].copy_from_slice(&tail.moves[..n]);
+        self.len = n + 1;
+    }
+    pub fn as_slice(&self) -> &[Move] {
+        &self.moves[..self.len]
+    }
+}
+
+pub fn first_look(b: &Board) -> i32 {
+    fade(b, classic::evaluate(b)).clamp(-MATE_BOUND + 1, MATE_BOUND - 1)
+}
+
+impl Mind {
+    /// "What is wrong with this position?" for the side to move, with the line that shows it.
+    pub(super) fn question(&mut self, b: &Board, ply: usize) -> (i32, Trail) {
+        self.tally.questions += 1;
+        let mut trail = Trail::EMPTY;
+        let score = self.probe(b, -INF, INF, super::tune(6, 1.0) as i32, ply, &mut trail);
+        (score, trail)
+    }
+
+    /// A few plies of the moves that the cards propose, then the local check.
+    /// Never all moves: a card that already answers a move ends it here.
+    fn probe(&mut self, b: &Board, mut alpha: i32, beta: i32, reach: i32, ply: usize, trail: &mut Trail) -> i32 {
+        trail.len = 0;
+        if reach <= 0 || ply >= MAX_PLY - 20 {
+            return self.check(b, alpha, beta, super::tune(4, 2.0) as i32, ply, trail);
+        }
+        if b.insufficient_material() || b.halfmove >= 100 {
+            return 0;
+        }
+        let before = alpha;
+        let hit = self.shared.table.probe(b.key, ply);
+        if let Some(h) = hit {
+            let fits = h.bound == EXACT || h.bound == LOWER && h.score >= beta || h.bound == UPPER && h.score <= alpha;
+            if h.depth >= reach && fits {
+                if h.mv != Move::NONE {
+                    trail.set(h.mv, &Trail::EMPTY);
+                }
+                return h.score;
+            }
+        }
+        let known = hit.map_or(Move::NONE, |h| h.mv);
+        let calm = first_look(b);
+        let (mut pass, mut threat) = (None, None);
+        let mut best = -MATE + ply as i32;
+        if !b.in_check() && self.parts.threat {
+            let idle = self.look(b, Move::NONE);
+            let mut tail = Trail::EMPTY;
+            let bar = alpha.max(-MATE_BOUND).min(calm - 400);
+            let v = -self.probe(&idle, -beta, -bar, reach - 2, ply + 1, &mut tail);
+            if self.stopped {
+                return 0;
+            }
+            if b.has_pieces(b.us()) {
+                if v >= beta {
+                    return v;
+                }
+                best = v;
+                alpha = alpha.max(v);
+            }
+            pass = Some(v);
+            if v <= calm - 60 {
+                threat = Card::build(&idle, Move::NONE, NO_PIECE, v, tail.as_slice(), 1);
+            }
+        }
+        let shown = if self.parts.repair { threat } else { None };
+        let mut moves = self.candidates(b, calm, pass, shown.as_ref());
+        if moves.is_empty() {
+            return if b.in_check() { -MATE + ply as i32 } else { 0 };
+        }
+        let width = super::tune(7, 4.0) as usize + super::tune(8, 2.0) as usize * reach as usize;
+        for i in 0..moves.len().min(width) {
+            let top = (i..moves.len())
+                .max_by_key(|&j| (if moves[j].mv == known { INF } else { moves[j].value }, std::cmp::Reverse(j)))
+                .unwrap();
+            moves.swap(i, top);
+            let c = moves[i];
+            if best > -MATE_BOUND && c.mv != known && c.value + super::tune(9, 150.0) as i32 <= alpha {
+                break;
+            }
+            let child = self.look(b, c.mv);
+            let mut tail = Trail::EMPTY;
+            let mut score = -INF;
+            if i > 0 && beta - alpha > 1 {
+                score = -self.probe(&child, -alpha - 1, -alpha, reach - 1, ply + 1, &mut tail);
+            }
+            if i == 0 || beta - alpha == 1 || score > alpha && score < beta {
+                score = -self.probe(&child, -beta, -alpha, reach - 1, ply + 1, &mut tail);
+            }
+            if self.stopped {
+                return 0;
+            }
+            if score > best {
+                best = score;
+                trail.set(c.mv, &tail);
+                alpha = alpha.max(score);
+                if score >= beta {
+                    break;
+                }
+            }
+        }
+        let bound = if best >= beta { LOWER } else if best > before { EXACT } else { UPPER };
+        let mv = trail.as_slice().first().copied().unwrap_or(Move::NONE);
+        self.shared.table.store(b.key, ply, Hit { mv, score: best, eval: NO_SCORE, depth: reach, bound, pv: false });
+        best
+    }
+
+    fn check(&mut self, b: &Board, mut alpha: i32, beta: i32, reach: i32, ply: usize, trail: &mut Trail) -> i32 {
+        trail.len = 0;
+        let cornered = b.in_check();
+        let stand = first_look(b);
+        let mut best = -MATE + ply as i32;
+        let mut moves = [(0i32, Move::NONE); 256];
+        let mut n = 0;
+        if cornered && reach > FLOOR {
+            for &m in legal_moves(b).as_slice() {
+                let gain = VALUE[b.captured_kind(m)];
+                moves[n] = (if see_ge(b, m, 0) { 2000 + gain } else { gain }, m);
+                n += 1;
+            }
+            if n == 0 {
+                return best;
+            }
+        } else {
+            best = stand;
+            if best >= beta || reach <= FLOOR || ply >= MAX_PLY - 2 {
+                return best;
+            }
+            alpha = alpha.max(best);
+            let mut list = MoveList::new();
+            generate(b, &mut list, reach <= 0);
+            for &m in list.as_slice() {
+                let noisy = m.is_noisy();
+                if m.is_promotion() && m.promo_kind() != QUEEN
+                    || !noisy && !After::of(b, m).gives_check(b.us())
+                    || noisy && !m.is_promotion() && stand + 150 + VALUE[b.captured_kind(m)] <= alpha
+                    || !see_ge(b, m, 0)
+                {
+                    continue;
+                }
+                let kind = piece_kind(b.piece_on(m.from())) as i32;
+                moves[n] = (16 * VALUE[b.captured_kind(m)] + 8000 * m.is_promotion() as i32 - kind, m);
+                n += 1;
+            }
+        }
+        for i in 0..n {
+            let top = (i..n).max_by_key(|&j| (moves[j].0, std::cmp::Reverse(j))).unwrap();
+            moves.swap(i, top);
+            let m = moves[i].1;
+            // One good answer and one more are enough to judge an escape from check.
+            if cornered && i >= 3 && best > -MATE_BOUND && moves[i].0 < 2100 {
+                break;
+            }
+            let child = self.look(b, m);
+            let mut tail = Trail::EMPTY;
+            let score = -self.check(&child, -beta, -alpha, reach - 1, ply + 1, &mut tail);
+            if self.stopped {
+                return 0;
+            }
+            if score > best {
+                best = score;
+                trail.set(m, &tail);
+                if score >= beta {
+                    break;
+                }
+                alpha = alpha.max(score);
+            }
+        }
+        best
+    }
+}
