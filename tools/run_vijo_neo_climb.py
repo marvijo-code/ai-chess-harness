@@ -14,6 +14,7 @@ import argparse
 import base64
 from datetime import datetime, timezone
 import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -60,7 +61,17 @@ DEFAULT_LIVE_SLOT_GRACE_S = 300.0
 DEFAULT_LIVE_SLOT_POLL_S = 10.0
 
 _KV_RE = re.compile(r"([A-Za-z0-9_]+)=([^\s;]+)")
+_VERSION_RE = re.compile(r"\bv?(\d+\.\d+(?:\.\d+)*)\b")
 _LINUX_SF19_FALLBACK = Path("/home/marvijo/sf19/stockfish/stockfish-linux-x86-64-universal")
+DEFAULT_NNUE_PRIORITY: tuple[str, ...] = (
+    "vijo-neo-v6-gpu.vnnue",
+    "vijo-neo-v6-8kb-res.vnnue",
+    "vijo-neo-v5-kb-res.vnnue",
+    "vijo-neo-v4-res.vnnue",
+    "vijo-neo-v3-res.vnnue",
+    "vijo-neo-v2.vnnue",
+    "vijo-neo-v1.vnnue",
+)
 
 
 def iso_now() -> str:
@@ -225,6 +236,110 @@ def build_neo_uci_options(neo_cmd: list[str], args: argparse.Namespace) -> dict[
             )
         opts["EvalFile"] = str(nnue_path)
     return opts
+
+
+def _sha256_prefix(path: Path, length: int = 8) -> str:
+    """Return lowercase sha256 hex prefix for path, or empty string on error."""
+    h = hashlib.sha256()
+    try:
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+    except OSError:
+        return ""
+    return h.hexdigest()[: max(1, int(length))]
+
+
+def _extract_engine_version(id_name: str, neo_meta: dict[str, Any] | None = None) -> str:
+    """Extract engine version from vijo_neo info string or UCI id name."""
+    if isinstance(neo_meta, dict):
+        ver = str(neo_meta.get("version") or "").strip()
+        if ver:
+            return _clean_no_dashes(ver)
+    cleaned = _clean_no_dashes(str(id_name or "").strip())
+    if not cleaned:
+        return ""
+    m = _VERSION_RE.search(cleaned)
+    if m:
+        return m.group(1)
+    return cleaned
+
+
+def _format_neo_net_header(nnue_net: str, nnue_sha256: str) -> str:
+    """Format active NNUE net and 8-char sha256 prefix for PGN [NeoNet] header."""
+    net = _clean_no_dashes(str(nnue_net or "").strip())
+    sha = _clean_no_dashes(str(nnue_sha256 or "").strip())
+    if not net:
+        return ""
+    return f"{net} ({sha})" if sha else net
+
+
+def resolve_active_nnue(
+    eval_file: str | Path | None = None,
+    *,
+    neo_cmd: list[str] | None = None,
+    nets_dir: Path | None = None,
+) -> dict[str, str]:
+    """Resolve active .vnnue filename + 8-char sha256 prefix matching nnue.cpp priority."""
+    empty = {"nnue_net": "", "nnue_sha256": "", "nnue_path": ""}
+    if eval_file:
+        explicit = Path(eval_file).expanduser()
+        if explicit.is_file():
+            return {
+                "nnue_net": explicit.name,
+                "nnue_sha256": _sha256_prefix(explicit, 8),
+                "nnue_path": str(explicit),
+            }
+        return empty
+
+    candidate_dirs: list[Path] = []
+    if nets_dir is not None:
+        candidate_dirs.append(Path(nets_dir).expanduser())
+    else:
+        if neo_cmd:
+            try:
+                exe_dir = Path(neo_cmd[0]).expanduser().parent
+            except (TypeError, ValueError):
+                exe_dir = None
+            if exe_dir is not None and str(exe_dir):
+                candidate_dirs.extend(
+                    [
+                        exe_dir / ".." / "nets",
+                        exe_dir / "nets",
+                        exe_dir / ".." / "weights",
+                        exe_dir / "weights",
+                        exe_dir / "engines" / "uci-vijo-neo" / "nets",
+                        exe_dir / "engines" / "uci-vijo-neo" / "weights",
+                    ]
+                )
+        for base in (ROOT, Path.cwd()):
+            candidate_dirs.extend(
+                [
+                    base / "engines" / "uci-vijo-neo" / "nets",
+                    base / "nets",
+                    base / "engines" / "uci-vijo-neo" / "weights",
+                    base / "weights",
+                ]
+            )
+
+    dedup_dirs: list[Path] = []
+    seen_dirs: set[str] = set()
+    for d in candidate_dirs:
+        key = str(d)
+        if key not in seen_dirs:
+            seen_dirs.add(key)
+            dedup_dirs.append(d)
+
+    for name in DEFAULT_NNUE_PRIORITY:
+        for d in dedup_dirs:
+            cand = d / name
+            if cand.is_file():
+                return {
+                    "nnue_net": cand.name,
+                    "nnue_sha256": _sha256_prefix(cand, 8),
+                    "nnue_path": str(cand),
+                }
+    return empty
 
 
 def resolve_sf_path(explicit: str | None) -> str:
@@ -704,6 +819,7 @@ class UciClient:
         self.options = dict(options or {})
         self.last_info: dict[str, Any] = {}
         self.engine_id_name = name
+        self.engine_version = ""
 
         popen_kwargs: dict[str, Any] = {
             "stdin": subprocess.PIPE,
@@ -777,6 +893,7 @@ class UciClient:
         for ln in uci_lines:
             if ln.startswith("id name "):
                 self.engine_id_name = _clean_no_dashes(ln[len("id name "):].strip())
+        self.engine_version = _extract_engine_version(self.engine_id_name)
         self.send(f"setoption name Threads value {self.threads}")
         self.send(f"setoption name Hash value {self.hash_mb}")
         if self.is_sf:
@@ -855,6 +972,9 @@ class UciClient:
 
         if neo_meta:
             parsed_info["vijo_neo"] = neo_meta
+            detected_ver = _extract_engine_version("", neo_meta)
+            if detected_ver:
+                self.engine_version = detected_ver
             if "depth" not in parsed_info and isinstance(neo_meta.get("depth"), int):
                 parsed_info["depth"] = neo_meta["depth"]
             if "nodes" not in parsed_info and isinstance(neo_meta.get("nodes"), int):
@@ -1183,6 +1303,8 @@ def _game_to_pgn(
     base_ms: int,
     inc_ms: int,
     movetime_ms: int,
+    neo_version: str = "",
+    neo_net: str = "",
 ) -> str:
     pgn_game = chess.pgn.Game()
     pgn_game.headers["Event"] = _clean_no_dashes(event)
@@ -1200,6 +1322,12 @@ def _game_to_pgn(
         pgn_game.headers["Termination"] = _clean_no_dashes(str(game_dict["termination"]))
     if game_dict.get("stockfish_depth"):
         pgn_game.headers["StockfishDepth"] = str(game_dict["stockfish_depth"])
+    eff_neo_version = _clean_no_dashes(str(neo_version or game_dict.get("neo_version") or "").strip())
+    if eff_neo_version:
+        pgn_game.headers["NeoVersion"] = eff_neo_version
+    eff_neo_net = _clean_no_dashes(str(neo_net or game_dict.get("neo_net") or "").strip())
+    if eff_neo_net:
+        pgn_game.headers["NeoNet"] = eff_neo_net
     node = pgn_game
     for m in game_dict.get("moves") or []:
         move = chess.Move.from_uci(m["uci"])
@@ -1373,6 +1501,14 @@ def run_rung(
 
     neo_threads = max(1, min(8, int(getattr(args, "neo_threads", DEFAULT_NEO_THREADS))))
     neo_options = build_neo_uci_options(neo_cmd, args)
+    nnue_info = resolve_active_nnue(
+        neo_options.get("EvalFile") or getattr(args, "nnue_file", None),
+        neo_cmd=neo_cmd,
+    )
+    nnue_net = nnue_info["nnue_net"]
+    nnue_sha256 = nnue_info["nnue_sha256"]
+    neo_net_header = _format_neo_net_header(nnue_net, nnue_sha256)
+    engine_version = ""
     neo_model_parts = [f"Threads={neo_threads}", f"Hash={args.neo_hash}"]
     if _is_tf_engine_cmd(neo_cmd, getattr(args, "tf_model", None)):
         neo_model_parts.append("TF")
@@ -1484,6 +1620,7 @@ def run_rung(
                 hash_mb=16,
             )
 
+        engine_version = neo.engine_version or _extract_engine_version(neo.engine_id_name)
         append_climb_log(
             out_dir,
             "rung_start",
@@ -1494,6 +1631,9 @@ def run_rung(
             base_ms=args.base_ms,
             inc_ms=args.inc_ms,
             movetime_ms=args.movetime_ms,
+            engine_version=engine_version or "unknown",
+            nnue_net=nnue_net or "none",
+            nnue_sha256=nnue_sha256 or "none",
             slug=slug,
         )
 
@@ -1828,12 +1968,15 @@ def run_rung(
             state["ladder"]["players"][NEO_NAME]["score"] = neo_score
             _save_rung_state(state_path, state, counters)
 
+            engine_version = neo.engine_version or engine_version
             pgn_str = _game_to_pgn(
                 game_dict,
                 title,
                 base_ms=args.base_ms,
                 inc_ms=args.inc_ms,
                 movetime_ms=args.movetime_ms,
+                neo_version=engine_version,
+                neo_net=neo_net_header,
             )
             pgn_chunks.append(pgn_str)
             with (games_dir / "all-games.pgn").open("a", encoding="utf-8", newline="\n") as pgn_fh:
@@ -1897,6 +2040,7 @@ def run_rung(
                 retries=3,
             )
 
+        engine_version = neo.engine_version or engine_version
         append_climb_log(
             out_dir,
             "rung_finish",
@@ -1906,6 +2050,9 @@ def run_rung(
             wins=wins,
             draws=draws,
             losses=losses,
+            engine_version=engine_version or "unknown",
+            nnue_net=nnue_net or "none",
+            nnue_sha256=nnue_sha256 or "none",
             slug=slug,
         )
 
@@ -1918,6 +2065,9 @@ def run_rung(
             "losses": losses,
             "score": wins + 0.5 * draws,
             "gate": gate_status,
+            "engine_version": engine_version,
+            "nnue_net": nnue_net,
+            "nnue_sha256": nnue_sha256,
             "total_games": total_games,
             "state_path": str(state_path),
             "pgn_path": str(match_pgn_path),
