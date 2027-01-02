@@ -1,0 +1,90 @@
+{
+  "title": "All-Engines Arena vs Stockfish 19",
+  "slugPrefix": "all-engines-arena",
+  "format": "round-robin",
+  "movetimeMs": 1000,
+  "baseTimeMs": 180000,
+  "incrementMs": 2000,
+  "maxPlies": 220,
+  "gamesPerPair": 2,
+  "startElo": 1500,
+  "eloK": 32,
+  "trainAfterEachGame": true,
+  "players": [
+    {
+      "key": "vijo_neo",
+      "name": "uci-vijo-neo",
+      "provider": "uci",
+      "model": "uci-vijo-neo-tf",
+      "path": "/home/marvijo/dev/ai-chess-vijo-neo-live/engines/uci-vijo-neo/transformer/bin/uci-vijo-neo-tf",
+      "options": {
+        "ModelFile": "/home/marvijo/dev/ai-chess-vijo-neo-live/engines/uci-vijo-neo/nets/vijo-neo-tf.vtf",
+        "Threads": "2",
+        "Hash": "32",
+        "ExplainMoves": "true"
+      }
+    },
+    {
+      "key": "vijo_op",
+      "name": "uci-vijo-op",
+      "provider": "uci",
+      "model": "uci-vijo-op",
+      "path": "/home/marvijo/vijo-op/bin/uci-vijo-op",
+      "options": {
+        "Hash": "32",
+        "Threads": "1"
+      }
+    },
+    {
+      "key": "carlsen",
+      "name": "uci_carlsen_mind",
+      "provider": "uci",
+      "model": "uci_carlsen_mind",
+      "path": "engines/uci-carlsen-mind/uci-carlsen-mind.sh",
+      "options": {
+        "Hash": "64",
+        "AutoTrain": "false",
+        "DrawContempt": "24"
+      }
+    },
+    {
+      "key": "theory",
+      "name": "uci_natural_theory",
+      "provider": "uci",
+      "model": "uci_natural_theory",
+      "path": "engines/uci-natural-theory/uci-natural-theory.sh",
+      "options": {
+        "Hash": "64",
+        "AutoTrain": "false",
+        "DrawContempt": "20"
+      }
+    },
+    {
+      "key": "neon",
+      "name": "ai_natural_neon",
+      "provider": "uci",
+      "model": "ai_natural_neon",
+      "path": "engines/ai-natural-neon/ai-natural-neon.sh",
+      "movetime_ms": 60000,
+      "base_time_ms": 1800000,
+      "inc_ms": 30000,
+      "env": {
+        "AI_NATURAL_NEON_BACKEND": "opencode",
+        "AI_NATURAL_NEON_MODEL": "opencode/deepseek-v4.1-flash-free",
+        "AI_NATURAL_NEON_EFFORT": "low"
+      }
+    },
+    {
+      "key": "sf19",
+      "name": "Stockfish 19",
+      "provider": "uci",
+      "model": "stockfish-19",
+      "depth": 1,
+      "path": "/home/marvijo/sf19/stockfish/stockfish-linux-x86-64-universal",
+      "options": {
+        "Threads": "1",
+        "Hash": "64"
+      }
+    }
+  ]
+}
