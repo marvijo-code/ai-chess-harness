@@ -52,13 +52,20 @@ impl Mind {
 
     /// A few plies of the moves that the cards propose, then the local check.
     /// Never all moves: a card that already answers a move ends it here.
-    pub(super) fn probe(&mut self, b: &Board, mut alpha: i32, beta: i32, reach: i32, ply: usize, trail: &mut Trail) -> i32 {
+    pub(super) fn probe(&mut self, b: &Board, alpha: i32, beta: i32, reach: i32, ply: usize, trail: &mut Trail) -> i32 {
         trail.len = 0;
+        if reach > 0 && self.is_draw(b) {
+            return 0;
+        }
+        self.keys.push(b.key);
+        let score = self.probe_moves(b, alpha, beta, reach, ply, trail);
+        self.keys.pop();
+        score
+    }
+
+    fn probe_moves(&mut self, b: &Board, mut alpha: i32, beta: i32, reach: i32, ply: usize, trail: &mut Trail) -> i32 {
         if reach <= 0 || ply >= MAX_PLY - 20 {
             return self.check(b, alpha, beta, super::tune(4, 2.0) as i32, ply, trail);
-        }
-        if b.insufficient_material() || b.halfmove >= 100 {
-            return 0;
         }
         let before = alpha;
         let hit = self.shared.table.probe(b.key, ply);
@@ -72,6 +79,7 @@ impl Mind {
             }
         }
         let known = hit.map_or(Move::NONE, |h| h.mv);
+        let reach = reach + (b.in_check() && super::tune(30, 0.0) > 0.0 && ply < 40) as i32;
         let calm = first_look(b);
         // Far enough ahead that no small thing wrong here can matter.
         let sure = super::tune(16, 90.0) as i32;
@@ -124,7 +132,7 @@ impl Mind {
                 .unwrap();
             moves.swap(i, top);
             let c = moves[i];
-            if best > -MATE_BOUND && c.mv != known && c.value + super::tune(9, 150.0) as i32 <= alpha {
+            if best > -MATE_BOUND && c.mv != known && c.value + super::tune(9, 150.0) as i32 + super::tune(29, 0.0) as i32 * reach <= alpha {
                 break;
             }
             let child = self.look(b, c.mv);

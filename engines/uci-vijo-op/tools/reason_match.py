@@ -87,7 +87,7 @@ def worker(k, n):
                     cpu[i] += used(e) - c0[i]
                 if len(score) % 20 == 0 or len(score) == 8:
                     show()
-                    if not .01 < los() < .99:
+                    if "NOSTOP" not in os.environ and not .01 < los() < .99:
                         done.append(1)
     for e in es:
         e.quit()
