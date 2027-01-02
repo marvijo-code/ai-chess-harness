@@ -328,7 +328,7 @@ void UciEngine::loop() {
                 auto w = searcher_.nnue_weights();
                 nnue::NnueAccumulator acc{};
                 nnue::refresh(*w, pos_, acc);
-                int cp = nnue::evaluate(*w, acc, pos_.side_to_move());
+                int cp = nnue::evaluate(*w, acc, pos_.side_to_move(), bb::popcount(pos_.pieces()));
                 std::cout << "eval cp " << cp << " nnue on" << std::endl;
             } else {
                 Evaluator ev;

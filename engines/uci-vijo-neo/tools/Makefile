@@ -13,7 +13,7 @@ COMMON_SRCS := \
 	../src/eval.cpp
 
 SRCS := texel_tune.cpp $(COMMON_SRCS)
-NNUE_SRCS := nnue_train_cpu.cpp $(COMMON_SRCS) ../src/nnue.cpp
+NNUE_SRCS := nnue_train_cpu.cpp $(COMMON_SRCS) ../src/nnue.cpp ../src/tt.cpp ../src/search.cpp
 
 .PHONY: all clean
 
