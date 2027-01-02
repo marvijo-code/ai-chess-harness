@@ -159,6 +159,7 @@ def main() -> int:
     ap.add_argument("--min-ply", type=int, default=10, help="Skip plies before this")
     ap.add_argument("--max-cp", type=int, default=1500, help="Skip positions with |eval_cp| > max_cp")
     ap.add_argument("--max-per-game", type=int, default=26, help="Max sampled positions per game")
+    ap.add_argument("--max-samples", type=int, default=0, help="Optional cap on total sampled positions (0 = all)")
     ap.add_argument("--workers", type=int, default=2, help="Worker processes (<= 2)")
     ap.add_argument("--max-games", type=int, default=0, help="Optional cap on games (0 = all)")
     args = ap.parse_args()
@@ -195,17 +196,26 @@ def main() -> int:
         if workers == 1:
             for ch in chunks:
                 rows, errs, cands = process_chunk(ch)
+                if args.max_samples > 0 and total_written + len(rows) > args.max_samples:
+                    rows = rows[: args.max_samples - total_written]
                 fout.writelines(rows)
                 total_written += len(rows)
                 total_errors += errs
                 total_candidates += cands
+                if args.max_samples > 0 and total_written >= args.max_samples:
+                    break
         else:
             with mp.Pool(processes=workers) as pool:
                 for rows, errs, cands in pool.imap(process_chunk, chunks):
+                    if args.max_samples > 0 and total_written + len(rows) > args.max_samples:
+                        rows = rows[: args.max_samples - total_written]
                     fout.writelines(rows)
                     total_written += len(rows)
                     total_errors += errs
                     total_candidates += cands
+                    if args.max_samples > 0 and total_written >= args.max_samples:
+                        pool.terminate()
+                        break
 
     dt = time.monotonic() - t0
     print(
