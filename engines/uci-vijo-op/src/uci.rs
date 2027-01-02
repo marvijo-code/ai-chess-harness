@@ -263,7 +263,14 @@ impl Engine {
             .stack_size(STACK)
             .spawn(move || {
                 let out = match &mut mind {
-                    Some(mind) if reasons => mind.think(&board, &past, limits, start, true),
+                    Some(mind) if reasons => {
+                        let out = mind.think(&board, &past, limits.clone(), start, true);
+                        // An infinite search must not answer before it is told to.
+                        while is_endless(&limits) && !shared.stop.load(Relaxed) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        out
+                    }
                     _ => run(&mut workers, &shared, &board, &past, &limits, start, true),
                 };
                 let ms = start.elapsed().as_millis().max(1) as u64;

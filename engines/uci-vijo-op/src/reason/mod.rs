@@ -22,6 +22,7 @@ use std::time::Instant;
 
 use crate::board::Board;
 use crate::movegen::legal_moves;
+use crate::reductions::Reductions;
 use crate::search::{Limits, Shared};
 use crate::types::*;
 use store::Store;
@@ -82,6 +83,7 @@ pub struct Mind {
     pub tally: Tally,
     shared: Arc<Shared>,
     store: Store,
+    reductions: Reductions,
     /// Keys of every position before the current one, game history included.
     keys: Vec<u64>,
     /// How many of them belong to the game.
@@ -101,13 +103,14 @@ impl Mind {
             tally: Tally::default(),
             shared,
             store: Store::new(),
+            reductions: Reductions::new(),
             keys: Vec::with_capacity(1024),
             game: 0,
             limits: Limits::default(),
             start: Instant::now(),
             nodes: 0,
             stopped: false,
-            came_by: 768,
+            came_by: builder::NOTHING,
         }
     }
 
@@ -155,13 +158,4 @@ impl Mind {
         }
         false
     }
-}
-
-/// Measuring aid: numbers from VIJO_TUNE replace the defaults. Removed before release.
-pub static TUNE: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
-pub fn tune(i: usize, default: f32) -> f32 {
-    let v = TUNE.get_or_init(|| {
-        std::env::var("VIJO_TUNE").unwrap_or_default().split(',').map(|x| x.parse().unwrap_or(f32::NAN)).collect()
-    });
-    v.get(i).copied().filter(|x| !x.is_nan()).unwrap_or(default)
 }

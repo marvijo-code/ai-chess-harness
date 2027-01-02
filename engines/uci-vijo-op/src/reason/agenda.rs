@@ -53,7 +53,7 @@ impl Mind {
     }
 
     /// One root move: does it beat `best`? With an open window for the favourite.
-    fn ask(&mut self, root: &Board, m: Move, best: i32, rank: usize, reach: i32, trail: &mut Trail) -> i32 {
+    fn ask(&mut self, root: &Board, m: Move, guess: i32, best: i32, rank: usize, reach: i32, trail: &mut Trail) -> i32 {
         let child = self.look(root, m);
         self.keys.push(root.key);
         self.came_by = root.piece_on(m.from()) * 64 + m.to();
@@ -71,8 +71,19 @@ impl Mind {
                 }
             }
             if (rank == 0 || score > best) && !self.stopped {
-                self.came_by = came;
-                score = -self.probe(&child, -INF, -best, reach - 1, 1, trail);
+                // First a narrow window around what we expect, wider only when it misses.
+                let mut margin = 40;
+                let near = if rank == 0 { guess } else { best + margin };
+                loop {
+                    let narrow = reach >= 4 && !is_mate(near) && margin < 400;
+                    let (low, high) = if narrow { ((near - margin).max(best), near + margin) } else { (best, INF) };
+                    self.came_by = came;
+                    score = -self.probe(&child, -high, -low, reach - 1, 1, trail);
+                    if self.stopped || (score > low || low == best) && score < high || !narrow {
+                        break;
+                    }
+                    margin *= 4;
+                }
             }
         }
         self.keys.pop();
@@ -115,7 +126,7 @@ impl Mind {
                     continue;
                 }
                 let mut trail = Trail::EMPTY;
-                let score = self.ask(root, d.moves[i].mv, best, i, reach, &mut trail);
+                let score = self.ask(root, d.moves[i].mv, before, best, i, reach, &mut trail);
                 if self.stopped {
                     break;
                 }

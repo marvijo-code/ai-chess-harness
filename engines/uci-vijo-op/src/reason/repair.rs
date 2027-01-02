@@ -4,6 +4,7 @@
 //! disturb it may be the cure, and moves that carry out our own chance come first.
 
 use super::card::{new_threat, touched, After, Card};
+use super::builder::CREDIT;
 use super::Mind;
 use crate::board::Board;
 use crate::classic::{phase, square_gain};
@@ -83,8 +84,8 @@ impl Mind {
                 value += 40;
             }
             if self.parts.reuse {
-                value += self.store.credit(b, m) * super::tune(18, 40.0) as i32 / 1024;
-                if let Some(c) = self.store.answer(b, m, &after).filter(|c| c.depth as i32 + super::tune(19, 3.0) as i32 >= reach) {
+                value += self.store.credit(b, m) * CREDIT / 1024;
+                if let Some(c) = self.store.answer(b, m, &after).filter(|c| c.depth as i32 + 1 >= reach) {
                     let known = c.score + after.material(us) - c.material;
                     if known + 60 < value {
                         value = known;
