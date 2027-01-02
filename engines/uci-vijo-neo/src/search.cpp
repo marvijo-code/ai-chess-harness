@@ -157,6 +157,7 @@ void Searcher::WorkerState::sync_nnue_weights(const std::shared_ptr<const nnue::
     const nnue::NnueWeights* ptr = w.get();
     if (ptr != res_cache_weights) {
         std::fill_n(res_cache.get(), RES_CACHE_SIZE, static_cast<uint64_t>(static_cast<uint16_t>(RES_CACHE_EMPTY)));
+        if (nnue_stack) nnue_stack->invalidate_finny();
         res_cache_weights = ptr;
     }
 }

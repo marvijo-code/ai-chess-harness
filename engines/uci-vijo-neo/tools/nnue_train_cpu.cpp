@@ -1,8 +1,8 @@
-// Pure C++20 AVX2 Sparse NNUE v2/v3-KB-Residual CPU Trainer + In-Memory Datagen for uci-vijo-neo (v0.18.0)
+// Pure C++20 AVX2 Sparse NNUE v2/v3-KB-Residual CPU Trainer + In-Memory Datagen for uci-vijo-neo (v0.19.0)
 //
 // .vnnue v2/v3 architectures:
 //   v2/v2-res: Perspective HalfKP-768: (768 -> 128|256)x2 -> 8 piece-count output buckets, SCReLU
-//   v3-kb:     Mirrored 4-King-Bucket: (4x768 -> 256)x2 -> 8 piece-count output buckets, SCReLU (1,581,632 B, magic "VNNUE03\0")
+//   v3-kb:     Mirrored 4/8-King-Bucket: (K*768 -> 256)x2 -> 8 piece-count output buckets, SCReLU (magic "VNNUE03\0")
 //   QA = 255, QB = 64, EVAL_SCALE = 400
 //
 // In-memory hybrid corpus (zero temp disk bloat):
@@ -849,8 +849,6 @@ bool load_from_pgn_stream(FILE* fp,
         process_game();
     }
 
-    finalize_eval_metric(stats.classical_gm_val);
-    finalize_eval_metric(stats.compare_gm_val);
     return !samples.empty();
 }
 
@@ -1389,6 +1387,124 @@ struct alignas(32) FloatNnueT {
             std::memcpy(dst.ft_b, ft_b, sizeof(ft_b));
         }
 
+        for (int b = 0; b < BUCKETS_V2; ++b) {
+            for (int p = 0; p < 2; ++p) {
+                for (int i = 0; i < H; ++i) {
+                    float x = std::clamp(out_w[b][p][i], -OUT_W_FLOAT_CLAMP, OUT_W_FLOAT_CLAMP);
+                    float q = std::clamp(std::round(x * qb_f), -static_cast<float>(OUT_W_INT_MAX), static_cast<float>(OUT_W_INT_MAX));
+                    dst.out_w[b][p][i] = q * inv_qb;
+                }
+            }
+            float ob = std::clamp(out_b[b], -OUT_B_FLOAT_CLAMP, OUT_B_FLOAT_CLAMP);
+            dst.out_b[b] = std::clamp(std::round(ob * qaqb_f), -static_cast<float>(OUT_B_INT_MAX), static_cast<float>(OUT_B_INT_MAX)) * inv_qaqb;
+        }
+    }
+
+    void zero_all() {
+        std::memset(ft_w, 0, sizeof(ft_w));
+        std::memset(ft_shared, 0, sizeof(ft_shared));
+        std::memset(ft_b, 0, sizeof(ft_b));
+        std::memset(out_w, 0, sizeof(out_w));
+        std::memset(out_b, 0, sizeof(out_b));
+    }
+
+    // Fold W_eff[kb][f] = clamp(ft_shared[f] + ft_w[kb*768 + f]) into dst without quantizing (for SWA averaging).
+    void fold_unquantized(FloatNnueT<K, H>& dst, bool factorized) const {
+        if (factorized && K > 1) {
+            for (int kb = 0; kb < K; ++kb) {
+                const size_t off = static_cast<size_t>(kb) * SHARED_TOTAL;
+                for (int i = 0; i < SHARED_TOTAL; ++i) {
+                    dst.ft_w[off + i] = std::clamp(ft_shared[i] + ft_w[off + i], -FT_FLOAT_CLAMP, FT_FLOAT_CLAMP);
+                }
+            }
+        } else {
+            for (int i = 0; i < FEATS * H; ++i) {
+                dst.ft_w[i] = std::clamp(ft_w[i], -FT_FLOAT_CLAMP, FT_FLOAT_CLAMP);
+            }
+        }
+        std::memset(dst.ft_shared, 0, sizeof(dst.ft_shared));
+        for (int i = 0; i < H; ++i) {
+            dst.ft_b[i] = std::clamp(ft_b[i], -FT_FLOAT_CLAMP, FT_FLOAT_CLAMP);
+        }
+        for (int b = 0; b < BUCKETS_V2; ++b) {
+            for (int p = 0; p < 2; ++p) {
+                for (int i = 0; i < H; ++i) {
+                    dst.out_w[b][p][i] = std::clamp(out_w[b][p][i], -OUT_W_FLOAT_CLAMP, OUT_W_FLOAT_CLAMP);
+                }
+            }
+            dst.out_b[b] = std::clamp(out_b[b], -OUT_B_FLOAT_CLAMP, OUT_B_FLOAT_CLAMP);
+        }
+    }
+
+    void add_accum(const FloatNnueT<K, H>& src) {
+        for (int i = 0; i < FEATS * H; ++i) ft_w[i] += src.ft_w[i];
+        for (int i = 0; i < H; ++i) ft_b[i] += src.ft_b[i];
+        for (int b = 0; b < BUCKETS_V2; ++b) {
+            for (int p = 0; p < 2; ++p) {
+                for (int i = 0; i < H; ++i) out_w[b][p][i] += src.out_w[b][p][i];
+            }
+            out_b[b] += src.out_b[b];
+        }
+    }
+
+    void scale_inplace(float s) {
+        for (int i = 0; i < FEATS * H; ++i) ft_w[i] *= s;
+        for (int i = 0; i < H; ++i) ft_b[i] *= s;
+        for (int b = 0; b < BUCKETS_V2; ++b) {
+            for (int p = 0; p < 2; ++p) {
+                for (int i = 0; i < H; ++i) out_w[b][p][i] *= s;
+            }
+            out_b[b] *= s;
+        }
+    }
+
+    void fold_and_quantize_shadow_parallel(FloatNnueT<K, H>& dst, bool factorized, bool quantize_ft, ParallelPool& pool) const {
+        if (!factorized || K <= 1 || pool.size() <= 1) {
+            fold_and_quantize_shadow(dst, factorized, quantize_ft);
+            return;
+        }
+        constexpr float qa_f = static_cast<float>(QA);
+        constexpr float inv_qa = 1.0f / qa_f;
+        constexpr float qb_f = static_cast<float>(QB);
+        constexpr float inv_qb = 1.0f / qb_f;
+        constexpr float qaqb_f = static_cast<float>(QA * QB);
+        constexpr float inv_qaqb = 1.0f / qaqb_f;
+        const int n_t = pool.size();
+
+        pool.run([&](int tid) {
+            int kb_lo = (K * tid) / n_t;
+            int kb_hi = (K * (tid + 1)) / n_t;
+#if defined(__AVX2__)
+            const __m256 vqa = _mm256_set1_ps(qa_f);
+            const __m256 viqa = _mm256_set1_ps(inv_qa);
+            const __m256 vhi = _mm256_set1_ps(FT_FLOAT_CLAMP);
+            const __m256 vlo = _mm256_set1_ps(-FT_FLOAT_CLAMP);
+            for (int kb = kb_lo; kb < kb_hi; ++kb) {
+                const size_t off = static_cast<size_t>(kb) * SHARED_TOTAL;
+                for (int i = 0; i < SHARED_TOTAL; i += 8) {
+                    __m256 x = _mm256_add_ps(_mm256_load_ps(ft_shared + i), _mm256_load_ps(ft_w + off + i));
+                    x = _mm256_min_ps(_mm256_max_ps(x, vlo), vhi);
+                    if (quantize_ft) {
+                        x = _mm256_mul_ps(_mm256_round_ps(_mm256_mul_ps(x, vqa), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC), viqa);
+                    }
+                    _mm256_store_ps(dst.ft_w + off + i, x);
+                }
+            }
+#else
+            for (int kb = kb_lo; kb < kb_hi; ++kb) {
+                const size_t off = static_cast<size_t>(kb) * SHARED_TOTAL;
+                for (int i = 0; i < SHARED_TOTAL; ++i) {
+                    float x = std::clamp(ft_shared[i] + ft_w[off + i], -FT_FLOAT_CLAMP, FT_FLOAT_CLAMP);
+                    dst.ft_w[off + i] = quantize_ft ? (std::round(x * qa_f) * inv_qa) : x;
+                }
+            }
+#endif
+        });
+
+        for (int i = 0; i < H; ++i) {
+            float x = std::clamp(ft_b[i], -FT_FLOAT_CLAMP, FT_FLOAT_CLAMP);
+            dst.ft_b[i] = quantize_ft ? (std::round(x * qa_f) * inv_qa) : x;
+        }
         for (int b = 0; b < BUCKETS_V2; ++b) {
             for (int p = 0; p < 2; ++p) {
                 for (int i = 0; i < H; ++i) {
@@ -2178,6 +2294,7 @@ struct TrainRunConfig {
     bool mirrored = false;
     bool use_qat = true;
     int eval_every = 1;
+    int swa_epochs = 0;
 };
 
 template <int K, int H>
@@ -2191,6 +2308,11 @@ int run_training_loop_t(const TrainRunConfig& cfg,
     auto net = std::make_unique<FloatNnueT<K, H>>();
     auto qnet = std::make_unique<FloatNnueT<K, H>>();
     auto best_net = std::make_unique<FloatNnueT<K, H>>();
+    auto swa_sum = (cfg.swa_epochs > 0) ? std::make_unique<FloatNnueT<K, H>>() : nullptr;
+    auto swa_tmp = (cfg.swa_epochs > 0) ? std::make_unique<FloatNnueT<K, H>>() : nullptr;
+    if (swa_sum) swa_sum->zero_all();
+    int swa_count = 0;
+    bool swa_selected = false;
     auto adam = std::make_unique<AdamStateT<K, H>>();
     net->init_random(cfg.seed, cfg.residual_mode, use_fact);
     adam->zero();
@@ -2220,6 +2342,9 @@ int run_training_loop_t(const TrainRunConfig& cfg,
     auto combined_metric = [&](const EvalMetrics& vgm, const EvalMetrics& vsp) -> double {
         double mgm = cfg.use_mse_loss ? vgm.mse : vgm.bce;
         double msp = cfg.use_mse_loss ? vsp.mse : vsp.bce;
+        if (vgm.count > 0 && vsp.count > 0) {
+            return 0.85 * mgm + 0.15 * msp;
+        }
         if (vgm.count > 0) return mgm;
         return msp;
     };
@@ -2269,7 +2394,7 @@ int run_training_loop_t(const TrainRunConfig& cfg,
 
             const FloatNnueT<K, H>* fwd_net = net.get();
             if (cfg.use_qat || use_fact) {
-                net->fold_and_quantize_shadow(*qnet, use_fact, false);
+                net->fold_and_quantize_shadow_parallel(*qnet, use_fact, false, pool);
                 fwd_net = qnet.get();
             }
 
@@ -2350,8 +2475,14 @@ int run_training_loop_t(const TrainRunConfig& cfg,
         double pos_per_sec = static_cast<double>(n_train) / std::max(1e-6, ep_sec);
         double train_loss = train_loss_sum / static_cast<double>(n_train);
 
+        if (swa_sum && ep > cfg.epochs - cfg.swa_epochs) {
+            net->fold_unquantized(*swa_tmp, use_fact);
+            swa_sum->add_accum(*swa_tmp);
+            ++swa_count;
+        }
+
         if (ep % cfg.eval_every == 0 || ep == cfg.epochs) {
-            net->fold_and_quantize_shadow(*qnet, use_fact, true);
+            net->fold_and_quantize_shadow_parallel(*qnet, use_fact, true, pool);
             EvalMetrics vgm = evaluate_float_split_t<K, H>(*qnet, samples, val_gm_idx, cfg.residual_mode, cfg.v3_kb_mode, pool);
             EvalMetrics vsp = evaluate_float_split_t<K, H>(*qnet, samples, val_sp_idx, cfg.residual_mode, cfg.v3_kb_mode, pool);
             double metric = combined_metric(vgm, vsp);
@@ -2371,6 +2502,25 @@ int run_training_loop_t(const TrainRunConfig& cfg,
                       << std::setprecision(1) << ep_sec << "s)"
                       << (is_best ? " *" : "") << "\n" << std::flush;
         }
+    }
+
+    if (swa_sum && swa_count >= 2) {
+        swa_sum->scale_inplace(1.0f / static_cast<float>(swa_count));
+        swa_sum->fold_and_quantize_shadow(*qnet, false, true);
+        EvalMetrics swa_gm = evaluate_float_split_t<K, H>(*qnet, samples, val_gm_idx, cfg.residual_mode, cfg.v3_kb_mode, pool);
+        EvalMetrics swa_sp = evaluate_float_split_t<K, H>(*qnet, samples, val_sp_idx, cfg.residual_mode, cfg.v3_kb_mode, pool);
+        double swa_metric = combined_metric(swa_gm, swa_sp);
+        if (swa_metric < best_val_metric) {
+            best_val_metric = swa_metric;
+            swa_selected = true;
+            std::memcpy(best_net.get(), qnet.get(), sizeof(FloatNnueT<K, H>));
+        }
+        std::cout << "SWA   (last " << swa_count << " epochs)"
+                  << " | gm_mse=" << std::fixed << std::setprecision(6) << swa_gm.mse
+                  << " gm_rmse=" << std::setprecision(1) << swa_gm.rmse_cp
+                  << " | sp_mse=" << std::setprecision(6) << swa_sp.mse
+                  << " sp_rmse=" << std::setprecision(1) << swa_sp.rmse_cp
+                  << (swa_selected ? " * [SELECTED]" : " [kept best epoch]") << "\n" << std::flush;
     }
 
     double train_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_train_start).count();
@@ -2472,6 +2622,8 @@ int run_training_loop_t(const TrainRunConfig& cfg,
                << "  \"hidden_size\": " << H << ",\n"
                << "  \"file_bytes\": " << file_bytes << ",\n"
                << "  \"arch\": \"(" << K << "x768->" << H << ")x2->8\",\n"
+               << "  \"swa_epochs\": " << cfg.swa_epochs << ",\n"
+               << "  \"swa_selected\": " << (swa_selected ? "true" : "false") << ",\n"
                << "  \"train_samples\": " << train_idx.size() << ",\n"
                << "  \"val_gm_samples\": " << val_gm_idx.size() << ",\n"
                << "  \"val_sp_samples\": " << val_sp_idx.size() << ",\n"
@@ -2501,8 +2653,18 @@ int main(int argc, char** argv) {
     bb::init();
     zobrist::init();
 
-    std::string pgn_gz_path;
-    std::string pgn_path;
+    std::vector<std::string> pgn_gz_paths;
+    std::vector<std::string> pgn_paths;
+    auto push_csv_paths = [](std::vector<std::string>& dst, const std::string& val) {
+        size_t start = 0;
+        while (start <= val.size()) {
+            size_t comma = val.find(',', start);
+            std::string item = (comma == std::string::npos) ? val.substr(start) : val.substr(start, comma - start);
+            if (!item.empty()) dst.push_back(item);
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+    };
     std::string out_path = "/home/marvijo/data/vijo_nets/vijo-neo-v2.vnnue";
     std::string out_json;
     std::string verify_net_path;
@@ -2546,9 +2708,11 @@ int main(int argc, char** argv) {
     bool mirror_aug = true;
     bool use_qat = true;
     int eval_every = 1;
+    int swa_epochs = 0;
 
     bool out_set = false;
     bool epochs_set = false;
+    bool swa_set = false;
     bool hidden_set = false;
     bool bs_set = false;
     bool lr_set = false;
@@ -2569,8 +2733,8 @@ int main(int argc, char** argv) {
         auto next = [&]() -> std::string {
             return (i + 1 < argc) ? std::string(argv[++i]) : std::string();
         };
-        if (arg == "--pgn-gz") pgn_gz_path = next();
-        else if (arg == "--pgn") pgn_path = next();
+        if (arg == "--pgn-gz") push_csv_paths(pgn_gz_paths, next());
+        else if (arg == "--pgn") push_csv_paths(pgn_paths, next());
         else if (arg == "--out") { out_path = next(); out_set = true; }
         else if (arg == "--out-json") out_json = next();
         else if (arg == "--net") verify_net_path = next();
@@ -2618,11 +2782,13 @@ int main(int argc, char** argv) {
         else if (arg == "--no-mirror-aug") mirror_aug = false;
         else if (arg == "--no-qat") use_qat = false;
         else if (arg == "--eval-every") eval_every = std::max(1, std::stoi(next()));
+        else if (arg == "--swa-epochs") { swa_epochs = std::max(0, std::stoi(next())); swa_set = true; }
         else if (arg == "--verify-parity") verify_parity = std::stoi(next());
         else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: nnue_train_cpu (--pgn-gz <file> | --pgn <file>) [options]\n"
-                      << "  --v3                      Train v3 Mirrored 4-King-Bucket WDL Residual NNUE ((4x768->256)x2->8)\n"
-                      << "  --king-buckets <1|4>      King buckets per perspective (default: 1, --v3: 4)\n"
+                      << "  --v3                      Train v3 Mirrored 8-King-Bucket WDL Residual NNUE ((8x768->256)x2->8)\n"
+                      << "  --king-buckets <1|4|8>    King buckets per perspective (default: 1, --v3: 8)\n"
+                      << "  --swa-epochs <N>          Average final N epochs (SWA) and auto-select best (default: 5 in --v3)\n"
                       << "  --residual                Train Residual NNUE (classical + clamped NNUE residual)\n"
                       << "  --hidden <128|256>        Hidden size per perspective (default: 256)\n"
                       << "  --out <path>              Output .vnnue path\n"
@@ -2637,21 +2803,22 @@ int main(int argc, char** argv) {
     }
 
     if (v3_kb_mode) {
-        if (!out_set) out_path = "/home/marvijo/data/vijo_nets/vijo-neo-v5-kb-res.vnnue";
+        if (!out_set) out_path = "/home/marvijo/data/vijo_nets/vijo-neo-v6-8kb-res.vnnue";
         if (!hidden_set) hidden_size = nnue::HIDDEN_SIZE_V2;
-        if (!epochs_set) epochs = 18;
+        if (!epochs_set) epochs = 20;
+        if (!swa_set) swa_epochs = (epochs >= 10) ? 5 : 0;
         if (!bs_set) batch_size = 4096;
         if (!lr_set) lr = 0.0045f;
         if (!wd_set) weight_decay = 0.003f;
         if (!blend_set) eval_blend = 0.80;      // wdl_lambda = 0.20 for GM games
         if (!sp_blend_set) sp_eval_blend = 0.70; // wdl_lambda = 0.30 for self-play
         if (!loss_set) use_mse_loss = true;
-        if (!sp_set) selfplay_samples = 140000;
+        if (!sp_set) selfplay_samples = 100000;
         if (!sp_depth_set) selfplay_depth = 5;
-        if (!sp_sec_set) selfplay_max_sec = 75.0;
+        if (!sp_sec_set) selfplay_max_sec = 65.0;
         if (!sp_rep_set) sp_repeat = 2;
-        if (!eg_set) endgame_samples = 0;
-        if (!anchor_set) anchor_samples = 100000;
+        if (!eg_set) endgame_samples = 30000;
+        if (!anchor_set) anchor_samples = 160000;
         if (mirrored) mirror_aug = false;
     } else if (residual_mode) {
         if (!out_set) out_path = "/home/marvijo/data/vijo_nets/vijo-neo-v4-res.vnnue";
@@ -2669,8 +2836,8 @@ int main(int argc, char** argv) {
         std::cerr << "Error: --hidden must be 128 or 256\n";
         return 1;
     }
-    if (king_buckets != 1 && king_buckets != 4) {
-        std::cerr << "Error: --king-buckets must be 1 or 4\n";
+    if (king_buckets != 1 && king_buckets != 4 && king_buckets != 8) {
+        std::cerr << "Error: --king-buckets must be 1, 4, or 8\n";
         return 1;
     }
 
@@ -2685,11 +2852,18 @@ int main(int argc, char** argv) {
 
         std::vector<TrainSample> psamples;
         LoadStats lstats;
-        if (!pgn_gz_path.empty() || !pgn_path.empty()) {
+        if (!pgn_gz_paths.empty() || !pgn_paths.empty()) {
             size_t cap = static_cast<size_t>(std::max(verify_parity * 2, 4000));
-            load_dataset(pgn_gz_path, pgn_path, min_ply, max_abs_cp, 0, cap,
-                         eval_blend, skip_see_filter, false, false,
-                         qw->king_buckets, qw->mirrored, nullptr, psamples, nullptr, 0, lstats);
+            for (const auto& p : pgn_gz_paths) {
+                load_dataset(p, "", min_ply, max_abs_cp, 0, cap,
+                             eval_blend, skip_see_filter, false, false,
+                             qw->king_buckets, qw->mirrored, nullptr, psamples, nullptr, 0, lstats);
+            }
+            for (const auto& p : pgn_paths) {
+                load_dataset("", p, min_ply, max_abs_cp, 0, cap,
+                             eval_blend, skip_see_filter, false, false,
+                             qw->king_buckets, qw->mirrored, nullptr, psamples, nullptr, 0, lstats);
+            }
         } else {
             static const char* SEEDS[] = {
                 Position::STARTPOS_FEN,
@@ -2740,7 +2914,7 @@ int main(int argc, char** argv) {
         return (psum.passed && inc_rep.passed) ? 0 : 2;
     }
 
-    if (pgn_gz_path.empty() && pgn_path.empty() && selfplay_samples == 0) {
+    if (pgn_gz_paths.empty() && pgn_paths.empty() && selfplay_samples == 0) {
         std::cerr << "Error: specify --pgn-gz / --pgn and/or --selfplay-samples\n";
         return 1;
     }
@@ -2772,18 +2946,43 @@ int main(int argc, char** argv) {
               << ", gm_blend=" << eval_blend << ", sp_blend=" << sp_eval_blend
               << ", bs=" << batch_size << ", lr=" << lr
               << ", wd=" << weight_decay
-              << ", wd_s=" << wd_shared << ", wd_b=" << wd_bucket << ", blr=" << bucket_lr_mult << ")...\n" << std::flush;
+              << ", wd_s=" << wd_shared << ", wd_b=" << wd_bucket << ", blr=" << bucket_lr_mult
+              << ", swa=" << swa_epochs << ")...\n" << std::flush;
 
-    if (!pgn_gz_path.empty() || !pgn_path.empty()) {
-        if (!load_dataset(pgn_gz_path, pgn_path, min_ply, max_abs_cp, max_per_game,
-                          max_samples, eval_blend, skip_see_filter, measure_classical, mirror_aug,
-                          king_buckets, mirrored, compare_weights.get(),
-                          samples, &seed_fens, 24000, lstats)) {
+    if (!pgn_gz_paths.empty() || !pgn_paths.empty()) {
+        size_t files_ok = 0;
+        for (const auto& p : pgn_gz_paths) {
+            size_t before = samples.size();
+            if (load_dataset(p, "", min_ply, max_abs_cp, max_per_game,
+                             max_samples, eval_blend, skip_see_filter, measure_classical, mirror_aug,
+                             king_buckets, mirrored, compare_weights.get(),
+                             samples, &seed_fens, 24000, lstats)) {
+                ++files_ok;
+                std::cout << "[nnue_train_cpu]   + " << p << " (+" << (samples.size() - before) << " samples)\n" << std::flush;
+            } else {
+                std::cerr << "[nnue_train_cpu] Warning: no samples loaded from " << p << "\n";
+            }
+        }
+        for (const auto& p : pgn_paths) {
+            size_t before = samples.size();
+            if (load_dataset("", p, min_ply, max_abs_cp, max_per_game,
+                             max_samples, eval_blend, skip_see_filter, measure_classical, mirror_aug,
+                             king_buckets, mirrored, compare_weights.get(),
+                             samples, &seed_fens, 24000, lstats)) {
+                ++files_ok;
+                std::cout << "[nnue_train_cpu]   + " << p << " (+" << (samples.size() - before) << " samples)\n" << std::flush;
+            } else {
+                std::cerr << "[nnue_train_cpu] Warning: no samples loaded from " << p << "\n";
+            }
+        }
+        if (files_ok == 0) {
             std::cerr << "Error: failed to load PGN samples\n";
             return 1;
         }
+        finalize_eval_metric(lstats.classical_gm_val);
+        finalize_eval_metric(lstats.compare_gm_val);
         double gm_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
-        std::cout << "[nnue_train_cpu] Loaded GM PGN: " << (lstats.train_gm + lstats.val_gm)
+        std::cout << "[nnue_train_cpu] Loaded GM PGN (" << files_ok << " files): " << (lstats.train_gm + lstats.val_gm)
                   << " samples (" << lstats.train_gm << " train, " << lstats.val_gm << " val) in "
                   << std::fixed << std::setprecision(1) << gm_sec << "s (seed_fens=" << seed_fens.size() << ")\n"
                   << std::flush;
@@ -2835,6 +3034,7 @@ int main(int argc, char** argv) {
 
     std::vector<uint32_t> train_idx, val_gm_idx, val_sp_idx;
     std::array<size_t, BUCKETS_V2> bucket_counts{};
+    std::array<size_t, nnue::MAX_KING_BUCKETS> kb_counts{};
     train_idx.reserve(samples.size() * 2);
     for (uint32_t i = 0; i < static_cast<uint32_t>(samples.size()); ++i) {
         if (samples[i].split == SPLIT_VAL_GM) val_gm_idx.push_back(i);
@@ -2843,9 +3043,13 @@ int main(int argc, char** argv) {
             int reps = 1;
             if (samples[i].split == SPLIT_TRAIN_SP) reps = sp_repeat;
             else if (samples[i].split == SPLIT_TRAIN_EG) reps = eg_repeat;
+            int kb_stm = (samples[i].count > 0) ? (static_cast<int>(samples[i].stm_feats[0]) / INPUT_SIZE) : 0;
+            int kb_opp = (samples[i].count > 0) ? (static_cast<int>(samples[i].opp_feats[0]) / INPUT_SIZE) : 0;
             for (int r = 0; r < reps; ++r) {
                 train_idx.push_back(i);
                 ++bucket_counts[samples[i].bucket];
+                if (kb_stm >= 0 && kb_stm < nnue::MAX_KING_BUCKETS) ++kb_counts[static_cast<size_t>(kb_stm)];
+                if (kb_opp >= 0 && kb_opp < nnue::MAX_KING_BUCKETS) ++kb_counts[static_cast<size_t>(kb_opp)];
             }
         }
     }
@@ -2854,6 +3058,10 @@ int main(int argc, char** argv) {
               << " val_gm=" << val_gm_idx.size() << " val_sp=" << val_sp_idx.size()
               << " | buckets:";
     for (int b = 0; b < BUCKETS_V2; ++b) std::cout << " b" << b << "=" << bucket_counts[b];
+    if (king_buckets > 1) {
+        std::cout << " | kbs:";
+        for (int kb = 0; kb < king_buckets; ++kb) std::cout << " k" << kb << "=" << kb_counts[static_cast<size_t>(kb)];
+    }
     std::cout << "\n" << std::flush;
 
     if (train_idx.size() < 1000) {
@@ -2880,7 +3088,14 @@ int main(int argc, char** argv) {
     cfg.mirrored = mirrored;
     cfg.use_qat = use_qat;
     cfg.eval_every = eval_every;
+    cfg.swa_epochs = swa_epochs;
 
+    if (king_buckets == 8) {
+        if (hidden_size == 128) {
+            return run_training_loop_t<8, 128>(cfg, samples, train_idx, val_gm_idx, val_sp_idx, lstats);
+        }
+        return run_training_loop_t<8, 256>(cfg, samples, train_idx, val_gm_idx, val_sp_idx, lstats);
+    }
     if (king_buckets == 4) {
         if (hidden_size == 128) {
             return run_training_loop_t<4, 128>(cfg, samples, train_idx, val_gm_idx, val_sp_idx, lstats);
