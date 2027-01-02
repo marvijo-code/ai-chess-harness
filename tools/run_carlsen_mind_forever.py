@@ -3154,7 +3154,7 @@ def run_single_tournament(
                                 f"[runner] {stm_cli.name} error in {gid} ({err_short}); recording forfeit",
                                 flush=True,
                             )
-                            if isinstance(stm_cli, UciClient) and stm_cli.proc is not None and stm_cli.proc.poll() is not None:
+                            if isinstance(stm_cli, UciClient):
                                 try:
                                     stm_cli.restart()
                                 except Exception as rest_exc:
