@@ -42,3 +42,59 @@ Berliner's causality facility (1970s), the Soviet "method of analogies" (1970s) 
 
 ## Honest limits
 Beating full Stockfish 19 at equal cost is very unlikely. What this can show: the same strength from far fewer positions, with true reasons for every move.
+
+# Results, 2 Jan 2027 (version 0.2.0-dev)
+
+Raw numbers and commands: `~/vijo-op/reasons/RESULTS.md` on t3-dev-8gb. Scripts: `tools/`.
+
+| Gate | Result | Numbers |
+| --- | --- | --- |
+| G1 reuse | passed as written | sealed set, read once, rules frozen before: 98.0% right (7115 of 7257), 56.9% of bad moves covered (7115 of 12501) |
+| G2 work saved | **failed** | 2,000 new positions: 7.2% mistakes at 10,000 positions per move, v0.1.1 makes 4.3% at 20,000 |
+| G3 strength | **failed** | equal processor time, new openings: 0 wins, 1 draw, 9 losses, likelihood of superiority 0.1% |
+
+By the rule above, G2 and G3 both failed, so the idea is dead as an engine in this form. Nothing goes live.
+
+## What G1 really says
+- 31.5 of the 56.9 points covered come from counting the exchange on the landing square. Every classic engine has that.
+- The pass question ("what happens if we do nothing?", asked once per position) adds 22.8 points, 97.5% right.
+- Remembering a reason over time, the heart of the idea, adds 2.6 points, 95.9% right. Alone it covered 24.6% on the tuning set.
+- 69.2% of all moves in the sealed set were bad. Guessing "bad" each time is right that often.
+- The lines on the G1 cards came from the judge (Stockfish 19, offline). Cards from our own small checks are less reliable, and that was not measured.
+
+## What each part gained (G2 positions, mistakes at 10,000 positions per move, lower is better)
+| Engine | Mistakes | Mean loss |
+| --- | ---: | ---: |
+| v0.1.1 at 20,000 | 4.3% | 31 |
+| v0.1.1 at 10,000 | 6.2% | 38 |
+| v0.1.1 at 5,000 | 7.4% | 44 |
+| reasons, everything on | 7.2% | 43 |
+| without Threat | 8.0% | 45 |
+| without Repair | 8.3% | 46 |
+| without Reuse | 7.8% | 44 |
+| without Exchange | 6.7% | 37 |
+| without Agenda | 7.5% | 42 |
+| without Persist | 7.6% | 44 |
+| exchange only, no real cards | 8.2% | 47 |
+| no cards at all | 10.1% | 52 |
+
+One part changes the result by about one point, which is close to the noise for a single row.
+
+@@EXTRA@@
+
+## What was built, and what it is not
+- The first agenda kept a tree of open questions and followed the move that could still change the choice. It stayed at 12 to 16% mistakes on
+  the tuning positions, and more positions did not help. It is in the history of this branch (commit 140d8b3), not in the code.
+- The second agenda asks the same questions again, one ply deeper each round. It is the one measured above. Inside a question, a few
+  moves proposed by cards are tried with a narrow window. That is a selective alpha-beta check with cards in front of it, and its depth grows with
+  the rounds. So it is closer to a classic engine than the idea wanted, and it is still weaker than one.
+- It reuses from v0.1.1: board, moves, exchange count, hand-written evaluation, hash table and the table of late-move reductions.
+
+## Why it lost (a guess, not measured)
+The same reason rarely returns in exactly the same shape, so a card saves few questions. And each card costs work: building it, matching it and asking what
+happens if we do nothing. A hash table and move history give a classic engine most of the same benefit for less.
+
+## What did work
+The sentences. In 20 self-play games a second chess library replayed all 1,957 sentences and found none false (`tools/check_comments.py`).
+Example: `cxd4 answers the threat dxc5, a loss of 1 point of material after dxc5 a6: it takes the pawn on d4.`
+The sentence only needs a chosen move, its expected line and the threat, so v0.1.1 could use it too. That has not been tried.
