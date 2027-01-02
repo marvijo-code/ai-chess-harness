@@ -945,6 +945,113 @@ def pack_colab_bundle(
     }
 
 
+def _extract_runner_status_lines(stdout: str, stderr: str, max_lines: int = 40) -> list[str]:
+    """Filter Colab runner stdout/stderr into concise status/error lines, skipping DOM dumps."""
+    dom_markers = (
+        "<!doctype",
+        "<html",
+        "<head",
+        "<body",
+        "<div",
+        "<span",
+        "<script",
+        "<style",
+        "<svg",
+        "<path",
+        "<meta",
+        "<link",
+        "aria-",
+        "class=\"",
+        "data-ved=",
+        "window._",
+        "function(",
+    )
+    priority_markers = (
+        "error",
+        "fail",
+        "exception",
+        "traceback",
+        "timeout",
+        "timed out",
+        "capacity",
+        "quota",
+        "unavailable",
+        "no gpu",
+        "cannot connect",
+        "connect to a gpu",
+        "runtime",
+        "[vijo-colab]",
+        "[colab",
+        "[render_colab",
+        "status=",
+        "rc=",
+        "returncode",
+        "exit ",
+        "cuda",
+        "l4",
+        "t4",
+        "a100",
+    )
+
+    cleaned: list[str] = []
+    for stream_name, raw in (("stdout", stdout or ""), ("stderr", stderr or "")):
+        for raw_line in raw.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            low = line.lower()
+            if line.startswith("<") or any(m in low for m in dom_markers):
+                continue
+            if len(line) > 500 and ("{" in line or "<" in line or ";" in line):
+                continue
+            tagged = f"[{stream_name}] {line}" if stream_name == "stderr" else line
+            if cleaned and cleaned[-1] == tagged:
+                continue
+            cleaned.append(tagged)
+
+    if len(cleaned) <= max_lines:
+        return cleaned
+
+    important = [ln for ln in cleaned if any(m in ln.lower() for m in priority_markers)]
+    tail = cleaned[-max(10, max_lines // 2) :]
+    merged: list[str] = []
+    seen: set[str] = set()
+    for ln in important[-(max_lines - len(tail)) :] + tail:
+        if ln not in seen:
+            seen.add(ln)
+            merged.append(ln)
+    return merged[-max_lines:]
+
+
+def _write_runner_log(
+    dest_dir: Path,
+    slug: str,
+    cmd: list[str],
+    returncode: int,
+    stdout: str,
+    stderr: str,
+) -> Path:
+    """Persist full render_colab_pro.py stdout/stderr so failures are never truncated blind."""
+    content = (
+        f"slug: {slug}\n"
+        f"timestamp: {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n"
+        f"returncode: {returncode}\n"
+        f"cmd: {' '.join(cmd)}\n"
+        f"\n===== STDOUT =====\n"
+        f"{stdout or ''}\n"
+        f"\n===== STDERR =====\n"
+        f"{stderr or ''}\n"
+    )
+    primary = dest_dir / "logs" / f"colab_runner_{slug}.log"
+    try:
+        _atomic_write_text(primary, content)
+        return primary
+    except OSError:
+        fallback = Path(tempfile.gettempdir()) / f"colab_runner_{slug}.log"
+        _atomic_write_text(fallback, content)
+        return fallback
+
+
 def preserve_colab_candidate(
     colab_out_dir: Path,
     dest_dir: Path,
@@ -1243,6 +1350,16 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             creationflags=_NO_WIN,
         )
 
+        runner_log_path = _write_runner_log(
+            dest_dir=args.out_dir,
+            slug=slug,
+            cmd=cmd,
+            returncode=proc.returncode,
+            stdout=proc.stdout or "",
+            stderr=proc.stderr or "",
+        )
+        runner_status_lines = _extract_runner_status_lines(proc.stdout or "", proc.stderr or "")
+
         # Always preserve downloaded artifacts before TemporaryDirectory cleans up, even on gate failure.
         preserved = preserve_colab_candidate(
             colab_out_dir=out_dir,
@@ -1256,6 +1373,9 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             return {
                 "ok": False,
                 "error": f"colab_summary_missing_rc_{proc.returncode}",
+                "runner_returncode": proc.returncode,
+                "runner_log_path": str(runner_log_path),
+                "runner_status_lines": runner_status_lines,
                 "candidate_dir": preserved["candidate_dir"],
                 "candidate_net_path": preserved["candidate_net_path"],
                 "preserved_files": preserved["preserved_files"],
@@ -1278,6 +1398,8 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             "bundle_bytes": bundle_info["bytes"],
             "gpu_name": summary.get("gpu_name", ""),
             "elapsed_seconds": summary.get("elapsed_seconds"),
+            "runner_log_path": str(runner_log_path),
+            "runner_status_lines": runner_status_lines,
             "candidate_dir": preserved["candidate_dir"],
             "candidate_net_path": preserved["candidate_net_path"],
             "preserved_files": preserved["preserved_files"],
@@ -1319,7 +1441,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--pgns",
         nargs="*",
         default=[],
-        help="Optional GM/master .pgn, .pgn.gz, or .pgn.zst files with [%eval ...] to convert on Colab",
+        help="Optional GM/master .pgn, .pgn.gz, or .pgn.zst files with [%%eval ...] to convert on Colab",
     )
     p.add_argument(
         "--colab-lichess-eval",
