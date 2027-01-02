@@ -63,6 +63,9 @@ private:
     static constexpr size_t CORR_HIST_MASK = CORR_HIST_SIZE - 1;
     static constexpr size_t PAWN_HIST_SIZE = 128;
     static constexpr size_t PAWN_HIST_MASK = PAWN_HIST_SIZE - 1;
+    static constexpr size_t RES_CACHE_SIZE = 32768; // 32K * 8B = 256 KB (L2-resident)
+    static constexpr size_t RES_CACHE_MASK = RES_CACHE_SIZE - 1;
+    static constexpr int16_t RES_CACHE_EMPTY = 32767;
 
     struct StackEntry {
         int static_eval = SCORE_NONE;
@@ -80,6 +83,7 @@ private:
         Evaluator eval;
         std::unique_ptr<nnue::NnueAccStack> nnue_stack;
         std::shared_ptr<const nnue::NnueWeights> active_nnue;
+        std::unique_ptr<uint64_t[]> res_cache;
         int16_t history[COLOR_NB][SQ_NB][SQ_NB][2][2] = {};
         int16_t cap_hist[12][SQ_NB][PIECE_TYPE_NB] = {};
         std::unique_ptr<int16_t[]> pawn_hist;
@@ -127,11 +131,11 @@ private:
 
     int evaluate_raw(WorkerState& w, const Position& pos, int ply) const;
     int evaluate_raw(WorkerState& w, const Position& pos, int ply, int alpha, int beta, bool* was_lazy,
-                     int res_alpha = -SCORE_INF, int res_beta = SCORE_INF) const;
+                     int res_alpha = -SCORE_INF, int res_beta = SCORE_INF, bool allow_residual = true) const;
     int adjust_eval(const WorkerState& w, const Position& pos, int raw_eval, const StackEntry* ss = nullptr) const;
     void update_corr_hist(WorkerState& w, const Position& pos, int depth, int static_eval, int best_score, const StackEntry* ss);
 
-    int qsearch(WorkerState& w, Position& pos, int alpha, int beta, int ply, StackEntry* ss);
+    int qsearch(WorkerState& w, Position& pos, int alpha, int beta, int ply, StackEntry* ss, int qply = 0);
     int negamax(WorkerState& w, Position& pos, int depth, int alpha, int beta, int ply, bool pv_node, StackEntry* ss, bool cut_node, bool in_check);
 
     void score_moves(WorkerState& w, const Position& pos, const MoveList& list, int* scores, Move tt_move, int ply, const StackEntry* ss) const;

@@ -15,7 +15,7 @@ namespace vijo::tf {
 namespace {
 
 constexpr int PIECE_CP[PIECE_TYPE_NB] = {0, 100, 320, 330, 500, 950, 10000};
-constexpr const char* TF_VERSION_STR = "0.16.0-tf";
+constexpr const char* TF_VERSION_STR = "0.17.0-tf";
 
 std::array<int, 3> wdl_probs_to_uci_permille(const std::array<float, 3>& ldw) {
     // Internal order is [Loss, Draw, Win]; UCI WDL order is [Win, Draw, Loss] summing to 1000.
@@ -236,7 +236,7 @@ bool PuctSearcher::set_eval_file(const std::string& path, std::string* error_out
 bool PuctSearcher::auto_load_eval_file(const std::string& argv0) {
     if (!eval_file_path_.empty()) return guard_searcher_.nnue_weights() != nullptr;
     std::vector<std::filesystem::path> candidates;
-    static const char* NAMES[3] = {"vijo-neo-v3-res.vnnue", "vijo-neo-v2.vnnue", "vijo-neo-v1.vnnue"};
+    static const char* NAMES[4] = {"vijo-neo-v4-res.vnnue", "vijo-neo-v3-res.vnnue", "vijo-neo-v2.vnnue", "vijo-neo-v1.vnnue"};
     for (const char* name : NAMES) {
         if (!argv0.empty()) {
             std::error_code ec;

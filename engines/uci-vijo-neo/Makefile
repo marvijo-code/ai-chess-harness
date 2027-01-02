@@ -25,10 +25,12 @@ $(TARGET): $(OBJS)
 	@mkdir -p bin
 	$(CXX) $(OBJS) -o $(TARGET) $(LDFLAGS)
 
-src/eval.o: src/eval.cpp src/eval.hpp src/eval_weights.inc
+HDRS := $(wildcard src/*.hpp)
+
+src/eval.o: src/eval.cpp $(HDRS) src/eval_weights.inc
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-src/%.o: src/%.cpp
+src/%.o: src/%.cpp $(HDRS)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 clean:

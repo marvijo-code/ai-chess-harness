@@ -13,12 +13,13 @@ namespace vijo::nnue {
 
 // Supported .vnnue architectures:
 //   v1 ("VNNUE01\0"): Perspective HalfKP-768 (768 -> 512)x2 -> 1 SCReLU (789,538 / 789,542 B)
-//   v2 ("VNNUE02\0", ver=2): Perspective HalfKP-768 (768 -> 256|512)x2 -> B SCReLU (B in 1..8 buckets, 36-byte header)
+//   v2 ("VNNUE02\0", ver=2): Perspective HalfKP-768 (768 -> 128|256|512)x2 -> B SCReLU (B in 1..8 buckets, 36-byte header)
 //   v3 ("VNNUE02\0", ver=3): Same payload + 40-byte header with flags (FLAG_RESIDUAL = 1u for classical + clamped residual)
 constexpr int INPUT_SIZE      = 768;
 constexpr int MAX_HIDDEN_SIZE = 512;
 constexpr int HIDDEN_SIZE     = 512; // v1 default hidden size
-constexpr int HIDDEN_SIZE_V2  = 256; // v2/v3 fast L2-resident hidden size
+constexpr int HIDDEN_SIZE_V2  = 256; // v2/v3 medium hidden size
+constexpr int HIDDEN_SIZE_V3  = 128; // v3/v4 ultra-fast L2-resident residual hidden size
 constexpr int MAX_OUT_BUCKETS = 8;
 constexpr int OUT_BUCKETS_V2  = 8;
 constexpr int QA              = 255;
@@ -69,6 +70,8 @@ constexpr size_t payload_bytes_v2(int hidden_size, int out_buckets) {
             static_cast<size_t>(out_buckets)) * sizeof(int16_t);
 }
 
+constexpr size_t FILE_BYTES_V2_128_8 = HEADER_BYTES_36 + payload_bytes_v2(HIDDEN_SIZE_V3, OUT_BUCKETS_V2); // 201,012
+constexpr size_t FILE_BYTES_V3_128_8 = HEADER_BYTES_40 + payload_bytes_v2(HIDDEN_SIZE_V3, OUT_BUCKETS_V2); // 201,016
 constexpr size_t FILE_BYTES_V2_256_8 = HEADER_BYTES_36 + payload_bytes_v2(HIDDEN_SIZE_V2, OUT_BUCKETS_V2); // 401,972
 constexpr size_t FILE_BYTES_V3_256_8 = HEADER_BYTES_40 + payload_bytes_v2(HIDDEN_SIZE_V2, OUT_BUCKETS_V2); // 401,976
 
@@ -182,37 +185,132 @@ inline NnueDelta make_delta(const Position& pos, Move m) {
     return d;
 }
 
+struct NnueMoveRec {
+    Move move = MOVE_NONE;
+    uint8_t moved = 0;    // Piece moved (NO_PIECE => null move)
+    uint8_t captured = 0; // Captured piece on target square (or NO_PIECE)
+};
+
+// Decode a compact 4-byte move record into a feature delta (only called when accumulator is actually materialized).
+inline NnueDelta decode_move_rec(const NnueMoveRec& rec) {
+    NnueDelta d{};
+    Move m = rec.move;
+    if (m == MOVE_NONE) return d;
+
+    Piece moved = static_cast<Piece>(rec.moved);
+    Color us = piece_color(moved);
+    Color them = ~us;
+    Square from = move_from(m);
+    Square to = move_to(m);
+    MoveFlag flag = move_flag(m);
+
+    auto push_add = [&](Piece p, Square sq) {
+        uint8_t idx = d.num_add++;
+        d.add_feat[WHITE][idx] = static_cast<uint16_t>(feature_index(WHITE, p, sq));
+        d.add_feat[BLACK][idx] = static_cast<uint16_t>(feature_index(BLACK, p, sq));
+    };
+    auto push_sub = [&](Piece p, Square sq) {
+        uint8_t idx = d.num_sub++;
+        d.sub_feat[WHITE][idx] = static_cast<uint16_t>(feature_index(WHITE, p, sq));
+        d.sub_feat[BLACK][idx] = static_cast<uint16_t>(feature_index(BLACK, p, sq));
+    };
+
+    if (flag == MF_EP_CAPTURE) {
+        Square cap_sq = static_cast<Square>(us == WHITE ? (to - 8) : (to + 8));
+        push_sub(moved, from);
+        push_sub(make_piece(them, PAWN), cap_sq);
+        push_add(moved, to);
+    } else if (flag == MF_KING_CASTLE) {
+        Square rfrom = (us == WHITE) ? SQ_H1 : SQ_H8;
+        Square rto = (us == WHITE) ? SQ_F1 : SQ_F8;
+        Piece rook = make_piece(us, ROOK);
+        push_sub(moved, from);
+        push_sub(rook, rfrom);
+        push_add(moved, to);
+        push_add(rook, rto);
+    } else if (flag == MF_QUEEN_CASTLE) {
+        Square rfrom = (us == WHITE) ? SQ_A1 : SQ_A8;
+        Square rto = (us == WHITE) ? SQ_D1 : SQ_D8;
+        Piece rook = make_piece(us, ROOK);
+        push_sub(moved, from);
+        push_sub(rook, rfrom);
+        push_add(moved, to);
+        push_add(rook, rto);
+    } else {
+        push_sub(moved, from);
+        if (is_capture(m)) {
+            push_sub(static_cast<Piece>(rec.captured), to);
+        }
+        if (is_promotion(m)) {
+            push_add(make_piece(us, promo_piece_type(m)), to);
+        } else {
+            push_add(moved, to);
+        }
+    }
+    return d;
+}
+
 class alignas(32) NnueAccStack {
 public:
     static constexpr int STACK_SIZE = MAX_PLY + 8;
 
     void reset(const NnueWeights& weights, const Position& root_pos);
 
-    void push_delta(int next_ply, const NnueDelta& delta) {
+    // Ultra-fast deferred 4-byte push (zero feature_index math or accumulator cacheline writes on skipped nodes)
+    inline void push_move(int next_ply, Move m, Piece moved, Piece captured) {
         if (next_ply > 0 && next_ply < STACK_SIZE) {
-            entries_[next_ply].delta = delta;
-            entries_[next_ply].computed = false;
+            recs_[next_ply].move = m;
+            recs_[next_ply].moved = static_cast<uint8_t>(moved);
+            recs_[next_ply].captured = static_cast<uint8_t>(captured);
+            has_delta_[next_ply] = 0;
+            computed_[next_ply] = 0;
         }
     }
 
-    void push_null(int next_ply) {
+    inline void push_delta(int next_ply, const NnueDelta& delta) {
         if (next_ply > 0 && next_ply < STACK_SIZE) {
-            entries_[next_ply].delta.num_add = 0;
-            entries_[next_ply].delta.num_sub = 0;
-            entries_[next_ply].computed = false;
+            deltas_[next_ply] = delta;
+            has_delta_[next_ply] = 1;
+            computed_[next_ply] = 0;
         }
     }
 
-    const NnueAccumulator& ensure_computed(const NnueWeights& weights, int ply);
+    inline void push_null(int next_ply) {
+        if (next_ply > 0 && next_ply < STACK_SIZE) {
+            recs_[next_ply].move = MOVE_NONE;
+            recs_[next_ply].moved = 0;
+            recs_[next_ply].captured = 0;
+            has_delta_[next_ply] = 0;
+            computed_[next_ply] = 0;
+        }
+    }
+
+    // Materialize ply accumulator (packed 2*H stride + zero-copy null-move aliasing) and evaluate directly.
+    int evaluate_ply(const NnueWeights& weights, int ply, Color stm, int piece_count);
+
+    // Materialize ply accumulator and copy into a caller-visible NnueAccumulator (for parity/debug checks).
+    void materialize_to(const NnueWeights& weights, int ply, NnueAccumulator& out);
+
+    // Legacy view returning pointer pair (white, black) of length weights.hidden_size.
+    void ensure_computed_ptrs(const NnueWeights& weights, int ply, const int16_t*& out_w, const int16_t*& out_b);
 
 private:
-    struct alignas(32) Entry {
-        NnueAccumulator acc;
-        NnueDelta delta;
-        bool computed = false;
-    };
+    inline int16_t* slot_ptr(int slot, Color c) {
+        return acc_data_ + (static_cast<size_t>(slot) * COLOR_NB + static_cast<size_t>(c)) * static_cast<size_t>(stride_);
+    }
 
-    Entry entries_[STACK_SIZE];
+    // Hot compact metadata arrays (L1-resident: ~2.1 KB total)
+    NnueMoveRec recs_[STACK_SIZE] = {};
+    uint8_t computed_[STACK_SIZE] = {};
+    uint8_t has_delta_[STACK_SIZE] = {};
+    uint8_t slot_[STACK_SIZE] = {};
+    int32_t stride_ = HIDDEN_SIZE_V3;
+
+    // Cold explicit delta fallback (only used by legacy push_delta)
+    NnueDelta deltas_[STACK_SIZE] = {};
+
+    // Packed accumulator slab: ply p uses [2*p*H .. 2*(p+1)*H) (512 B/ply for H=128!)
+    alignas(32) int16_t acc_data_[STACK_SIZE * COLOR_NB * MAX_HIDDEN_SIZE];
 };
 
 // Load a .vnnue v1 or v2 weight file into an immutable shared_ptr (returns nullptr on error).
