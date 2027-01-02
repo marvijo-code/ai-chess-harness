@@ -1297,6 +1297,9 @@ class UciClient:
         effective_movetime_ms = (
             max(50, int(self.movetime_ms)) if self.movetime_ms else max(50, int(movetime_ms))
         )
+        if not self.depth and wtime_ms is not None and btime_ms is not None:
+            rem_ms = int(wtime_ms) if board.turn == chess.WHITE else int(btime_ms)
+            effective_movetime_ms = max(50, min(effective_movetime_ms, max(50, rem_ms - 500)))
         if board.move_stack and board.root().fen() == chess.STARTING_FEN:
             moves_uci = " ".join(m.uci() for m in board.move_stack)
             self.send(f"position startpos moves {moves_uci}")
@@ -2320,7 +2323,7 @@ def run_single_tournament(
         cfg_base = cfg.get("timeControlMs", cfg.get("baseTimeMs"))
         if cfg_base is not None:
             base_time_ms = max(60000, int(cfg_base))
-        inc_ms = max(1000, int(cfg.get("incrementMs", movetime_ms)))
+        inc_ms = max(0, int(cfg.get("incrementMs", movetime_ms)))
         max_attempts = int(cfg.get("maxAttempts", 1))
         fmt = str(cfg.get("format", "round-robin"))
         start_elo = float(cfg.get("startElo", 1500))
@@ -2346,18 +2349,11 @@ def run_single_tournament(
         elo_k = 32.0
 
     players_spec = _normalize_players_spec(players_spec, sf_depth=sf_depth)
-    spec_by_name = {str(p["name"]): p for p in players_spec}
 
     def _pair_clock_ms(white_name: str, black_name: str) -> tuple[int, int]:
         if is_queen_player(white_name) or is_queen_player(black_name):
             return queen_base_time_ms, queen_inc_ms
-        w_spec = spec_by_name.get(white_name) or {}
-        b_spec = spec_by_name.get(black_name) or {}
-        w_base = int(w_spec.get("base_time_ms") or 0)
-        b_base = int(b_spec.get("base_time_ms") or 0)
-        w_inc = int(w_spec.get("inc_ms") or 0)
-        b_inc = int(b_spec.get("inc_ms") or 0)
-        return max(base_time_ms, w_base, b_base), max(inc_ms, w_inc, b_inc)
+        return base_time_ms, inc_ms
 
     out_dir.mkdir(parents=True, exist_ok=True)
     thinking_carlsen = out_dir / "carlsen_thinking.txt"
@@ -3136,9 +3132,13 @@ def run_single_tournament(
                         with state_lock:
                             state_games[gid]["thinking"] = None
                     else:
-                        eff_movetime_ms = movetime_ms
-                        if is_queen_game and not stm_cli.depth:
-                            eff_movetime_ms = max(50, min(movetime_ms, max(50, clocks[side_str] - 500)))
+                        eff_movetime_ms = (
+                            max(50, int(stm_cli.movetime_ms))
+                            if isinstance(stm_cli, UciClient) and stm_cli.movetime_ms
+                            else movetime_ms
+                        )
+                        if not stm_cli.depth:
+                            eff_movetime_ms = max(50, min(eff_movetime_ms, max(50, clocks[side_str] - 500)))
                         try:
                             mv, raw_lines, elapsed_ms = stm_cli.go(
                                 board, eff_movetime_ms, wtime_ms=clocks["white"], btime_ms=clocks["black"]
