@@ -998,9 +998,13 @@ def run_bo3_match(
                     "elapsed_ms": elapsed_ms,
                     "comment": comment,
                     "eval_cp": eval_cp,
+                    "eval_pov": "side" if uses_side_pov else "white",
                 }
                 if mover_info.get("mate") is not None:
-                    move_entry["mate"] = mover_info["mate"]
+                    mate_val = int(mover_info["mate"])
+                    if side_str == "black" and not uses_side_pov:
+                        mate_val = -mate_val
+                    move_entry["mate"] = mate_val
                 game_dict["moves"].append(move_entry)
                 game_dict["fen"] = board.fen()
                 _save_state(live_dir, state_path, state)
