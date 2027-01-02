@@ -102,7 +102,6 @@ from pathlib import Path
 
 WORK = Path("/content/work")
 OUT = Path("/content/out")
-OUT.mkdir(parents=True, exist_ok=True)
 
 
 def run_step(cmd: list[str], cwd: Path | None = None) -> tuple[int, str]:
@@ -132,8 +131,158 @@ def parse_json_tail(raw: str) -> dict:
     raise ValueError(f"Could not parse JSON output: {txt[-500:]}")
 
 
+def run_cpp_uci_verify(
+    engine_bin: Path,
+    net_out: Path,
+    cwd: Path,
+    timeout_seconds: float = 60.0,
+    nnuecheck_plies: int = 2000,
+    search_depth: int = 8,
+) -> tuple[dict, list[str]]:
+    """Verify a .vnnue file in C++ uci-vijo-neo using unbuffered binary os.read + select."""
+    import select
+
+    t_start = time.time()
+    uci_cmds = [
+        "uci",
+        f"setoption name EvalFile value {net_out}",
+        "isready",
+        f"nnuecheck {nnuecheck_plies}",
+        "position startpos",
+        f"go depth {search_depth}",
+    ]
+    eng_proc = subprocess.Popen(
+        [str(engine_bin)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        cwd=str(cwd),
+        text=False,
+        bufsize=0,
+    )
+    cpp_lines: list[str] = []
+    nnuecheck_line = ""
+    bestmove = ""
+    load_failed = False
+    timed_out = False
+    eng_rc = -1
+
+    def _consume_line(raw_line: bytes) -> bool:
+        nonlocal nnuecheck_line, bestmove, load_failed
+        s = raw_line.decode("utf-8", errors="replace").strip()
+        if not s:
+            return False
+        cpp_lines.append(s)
+        if "nnue load failed" in s.lower():
+            load_failed = True
+        if s.startswith("nnuecheck "):
+            nnuecheck_line = s
+        if s.startswith("bestmove "):
+            parts = s.split()
+            bestmove = parts[1] if len(parts) >= 2 else ""
+            return True
+        return False
+
+    try:
+        assert eng_proc.stdin is not None and eng_proc.stdout is not None
+        payload = ("\n".join(uci_cmds) + "\n").encode("utf-8")
+        try:
+            eng_proc.stdin.write(payload)
+            eng_proc.stdin.flush()
+        except OSError:
+            pass
+
+        fd = eng_proc.stdout.fileno()
+        buf = bytearray()
+        eof = False
+        found_bestmove = False
+        deadline = time.monotonic() + float(timeout_seconds)
+
+        while not found_bestmove:
+            while True:
+                nl = buf.find(b"\n")
+                if nl < 0:
+                    break
+                raw_line = bytes(buf[:nl])
+                del buf[: nl + 1]
+                if _consume_line(raw_line):
+                    found_bestmove = True
+                    break
+            if found_bestmove or eof:
+                break
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            ready, _, _ = select.select([fd], [], [], min(1.0, remaining))
+            if not ready:
+                if eng_proc.poll() is not None:
+                    r2, _, _ = select.select([fd], [], [], 0.0)
+                    if not r2:
+                        eof = True
+                        break
+                else:
+                    continue
+
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                eof = True
+                break
+            buf.extend(chunk)
+
+        if not found_bestmove and buf:
+            _consume_line(bytes(buf))
+            buf.clear()
+
+        try:
+            eng_proc.stdin.write(b"quit\n")
+            eng_proc.stdin.flush()
+            eng_proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            eng_rc = eng_proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            eng_proc.kill()
+            eng_proc.wait(timeout=5)
+            eng_rc = -1
+    except Exception as exc:
+        try:
+            eng_proc.kill()
+            eng_proc.wait(timeout=5)
+        except Exception:
+            pass
+        cpp_lines.append(f"exception: {exc}")
+        eng_rc = -1
+    finally:
+        for stream in (eng_proc.stdin, eng_proc.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+    nnuecheck_ok = ("status=PASS" in nnuecheck_line) if nnuecheck_line else False
+    move_ok = bool(bestmove) and bestmove not in ("0000", "(none)") and 4 <= len(bestmove) <= 5
+    cpp_ok = (eng_rc == 0) and (not load_failed) and (not timed_out) and nnuecheck_ok and move_ok
+    result = {
+        "ok": cpp_ok,
+        "returncode": eng_rc,
+        "nnuecheck": nnuecheck_line,
+        "bestmove": bestmove,
+        "load_failed": load_failed,
+        "timed_out": timed_out,
+        "verify_seconds": round(time.time() - t_start, 2),
+    }
+    if not cpp_ok:
+        result["output_tail"] = "\n".join(cpp_lines[-25:])
+    return result, cpp_lines
+
+
 def main() -> int:
     t0 = time.time()
+    OUT.mkdir(parents=True, exist_ok=True)
     import torch
 
     cuda_ok = bool(torch.cuda.is_available())
@@ -229,7 +378,7 @@ def main() -> int:
 
         target_train = max(1, int(cfg.get("colab_target_train", 5_000_000)))
         target_val = max(1, int(cfg.get("colab_target_val", 50_000)))
-        max_seconds = max(10, int(cfg.get("colab_shard_max_seconds", 180)))
+        max_seconds = max(10, int(cfg.get("colab_shard_max_seconds", 360)))
         colab_train_out = shards_dir / "vijo_colab_train.bin"
         colab_val_out = val_shards_dir / "vijo_colab_val.bin"
         shard_cmd = [
@@ -262,13 +411,13 @@ def main() -> int:
         curl_proc = subprocess.Popen(
             ["curl", "-fsSL", colab_lichess_eval],
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
         zstd_proc = subprocess.Popen(
             zstd_cmd,
             stdin=curl_proc.stdout,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
         if curl_proc.stdout is not None:
             curl_proc.stdout.close()
@@ -289,7 +438,7 @@ def main() -> int:
         shard_stdout = ""
         shard_stderr = ""
         try:
-            shard_stdout, shard_stderr = shard_proc.communicate(timeout=max_seconds + 180)
+            shard_stdout, shard_stderr = shard_proc.communicate(timeout=max_seconds + 240)
             shard_rc = int(shard_proc.returncode)
         except subprocess.TimeoutExpired:
             shard_proc.kill()
@@ -639,84 +788,20 @@ def main() -> int:
                     "output_tail": raw[-800:],
                 }
             else:
-                uci_cmds = [
-                    "uci",
-                    f"setoption name EvalFile value {net_out}",
-                    "isready",
-                    "nnuecheck 2000",
-                    "position startpos",
-                    "go depth 8",
-                ]
                 print(f"[vijo-colab] Verifying {net_out.name} in C++ uci-vijo-neo...", flush=True)
-                eng_proc = subprocess.Popen(
-                    [str(engine_bin)],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    cwd=str(engine_dir),
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    bufsize=1,
+                cpp_res, cpp_lines = run_cpp_uci_verify(
+                    engine_bin=engine_bin,
+                    net_out=net_out,
+                    cwd=engine_dir,
+                    timeout_seconds=60.0,
+                    nnuecheck_plies=2000,
+                    search_depth=8,
                 )
-                cpp_lines: list[str] = []
-                nnuecheck_line = ""
-                bestmove = ""
-                load_failed = False
-                try:
-                    assert eng_proc.stdin is not None and eng_proc.stdout is not None
-                    eng_proc.stdin.write("\n".join(uci_cmds) + "\n")
-                    eng_proc.stdin.flush()
-                    import select
-
-                    deadline = time.time() + 60.0
-                    while time.time() < deadline:
-                        ready, _, _ = select.select([eng_proc.stdout], [], [], 1.0)
-                        if not ready:
-                            if eng_proc.poll() is not None:
-                                break
-                            continue
-                        line = eng_proc.stdout.readline()
-                        if not line:
-                            break
-                        s = line.strip()
-                        if s:
-                            cpp_lines.append(s)
-                            if "nnue load failed" in s.lower():
-                                load_failed = True
-                            if s.startswith("nnuecheck "):
-                                nnuecheck_line = s
-                            if s.startswith("bestmove "):
-                                parts = s.split()
-                                bestmove = parts[1] if len(parts) >= 2 else ""
-                                break
-                    try:
-                        eng_proc.stdin.write("quit\n")
-                        eng_proc.stdin.flush()
-                    except OSError:
-                        pass
-                    eng_rc = eng_proc.wait(timeout=10)
-                except Exception as exc:
-                    eng_proc.kill()
-                    eng_proc.wait(timeout=5)
-                    cpp_lines.append(f"exception: {exc}")
-                    eng_rc = -1
-
                 for line in cpp_lines[-20:]:
                     print("  ", line, flush=True)
-                nnuecheck_ok = ("status=PASS" in nnuecheck_line) if nnuecheck_line else False
-                move_ok = bool(bestmove) and bestmove not in ("0000", "(none)") and 4 <= len(bestmove) <= 5
-                cpp_ok = (eng_rc == 0) and (not load_failed) and nnuecheck_ok and move_ok
-                summary["cpp_verify"] = {
-                    "ok": cpp_ok,
-                    "returncode": eng_rc,
-                    "nnuecheck": nnuecheck_line,
-                    "bestmove": bestmove,
-                    "load_failed": load_failed,
-                    "elapsed_seconds": round(time.time() - t_cpp, 2),
-                }
-                if not cpp_ok:
-                    summary["cpp_verify"]["output_tail"] = "\n".join(cpp_lines[-25:])
+                cpp_res["elapsed_seconds"] = round(time.time() - t_cpp, 2)
+                summary["cpp_verify"] = cpp_res
+                if not cpp_res.get("ok"):
                     summary["ok"] = False
                     summary["error"] = "cpp_verify_failed"
     else:
@@ -857,6 +942,37 @@ def pack_colab_bundle(
         "bytes": tar_path.stat().st_size,
         "files": len(included),
         "included": included,
+    }
+
+
+def preserve_colab_candidate(
+    colab_out_dir: Path,
+    dest_dir: Path,
+    slug: str,
+    net_name: str,
+) -> dict[str, Any]:
+    """Always copy downloaded Colab artifacts to <dest_dir>/candidates/<slug>/ before temp cleanup."""
+    candidate_dir = dest_dir / "candidates" / slug
+    preserved_files: list[str] = []
+    candidate_net_path: str | None = None
+
+    manifest_name = f"{net_name}.manifest.json"
+    summary_name = "colab_nnue_summary.json"
+    ckpt_name = f"{Path(net_name).stem}.pt"
+
+    for fname in (net_name, manifest_name, summary_name, ckpt_name):
+        src = colab_out_dir / fname
+        if src.is_file():
+            dst = candidate_dir / fname
+            _atomic_copy(src, dst)
+            preserved_files.append(fname)
+            if fname == net_name:
+                candidate_net_path = str(dst)
+
+    return {
+        "candidate_dir": str(candidate_dir) if preserved_files else None,
+        "candidate_net_path": candidate_net_path,
+        "preserved_files": preserved_files,
     }
 
 
@@ -1108,9 +1224,11 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             if args.v3
             else "v1"
         )
+        dispatch_stream = sys.stderr if getattr(args, "json", False) else sys.stdout
         print(
             f"[vijo-colab] Dispatching NNUE {arch_label} bundle ({bundle_info['bytes']:,} bytes, "
             f"{bundle_info['files']} files) to Colab Pro+ ({args.gpu_type}, fallback {args.fallback_gpu})...",
+            file=dispatch_stream,
             flush=True,
         )
         proc = subprocess.run(
@@ -1125,11 +1243,22 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
             creationflags=_NO_WIN,
         )
 
+        # Always preserve downloaded artifacts before TemporaryDirectory cleans up, even on gate failure.
+        preserved = preserve_colab_candidate(
+            colab_out_dir=out_dir,
+            dest_dir=args.out_dir,
+            slug=slug,
+            net_name=net_name,
+        )
+
         summary_path = out_dir / "colab_nnue_summary.json"
         if not summary_path.is_file():
             return {
                 "ok": False,
                 "error": f"colab_summary_missing_rc_{proc.returncode}",
+                "candidate_dir": preserved["candidate_dir"],
+                "candidate_net_path": preserved["candidate_net_path"],
+                "preserved_files": preserved["preserved_files"],
                 "stdout_tail": (proc.stdout or "")[-800:],
                 "stderr_tail": (proc.stderr or "")[-800:],
                 "bundle_bytes": bundle_info["bytes"],
@@ -1145,12 +1274,18 @@ def run_colab_nnue_cycle(args: argparse.Namespace) -> dict[str, Any]:
         )
         return {
             "ok": bool(summary.get("ok")),
+            "error": summary.get("error"),
             "bundle_bytes": bundle_info["bytes"],
             "gpu_name": summary.get("gpu_name", ""),
             "elapsed_seconds": summary.get("elapsed_seconds"),
+            "candidate_dir": preserved["candidate_dir"],
+            "candidate_net_path": preserved["candidate_net_path"],
+            "preserved_files": preserved["preserved_files"],
             "colab_shard": summary.get("colab_shard"),
             "pgn_dataset": summary.get("pgn_dataset"),
             "datagen": summary.get("datagen"),
+            "training": summary.get("training"),
+            "parity": summary.get("parity"),
             "cpp_verify": summary.get("cpp_verify"),
             "promotion": promo,
         }
@@ -1205,8 +1340,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--colab-shard-max-seconds",
         type=int,
-        default=180,
-        help="Wall-clock cap in seconds for Colab streaming shard build (default: 180)",
+        default=360,
+        help="Wall-clock cap in seconds for Colab streaming shard build (default: 360; 360-480s recommended)",
     )
     p.add_argument("--eval-file", type=Path, default=None, help="Optional .vnnue eval file for Wave 3 iterative self-play")
     p.add_argument("--resume-checkpoint", type=Path, default=None, help="Optional PyTorch .pt checkpoint to resume")
@@ -1261,6 +1396,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="Build the Colab .tar bundle locally at this path without dispatching",
+    )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="Print only valid JSON report to stdout (send progress logs to stderr)",
     )
     args = p.parse_args(argv)
     args.datagen_games_explicit = args.datagen_games is not None
