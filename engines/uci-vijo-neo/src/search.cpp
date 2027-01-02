@@ -36,32 +36,24 @@ constexpr int MVV_VALUE[PIECE_TYPE_NB] = {0, 100, 320, 330, 500, 950, 10000};
 int LMR_TABLE[64][64] = {};
 bool LMR_INITIALIZED = false;
 
-inline uint64_t minor_piece_hash(const Position& pos) {
-    uint64_t h = pos.pieces(WHITE, KNIGHT) * 0x9E3779B97F4A7C15ULL;
-    h ^= pos.pieces(WHITE, BISHOP) * 0xBF58476D1CE4E5B9ULL;
-    h ^= pos.pieces(BLACK, KNIGHT) * 0x94D049BB133111EBULL;
-    h ^= pos.pieces(BLACK, BISHOP) * 0xD6E8FEB86659FD93ULL;
-    h ^= pos.pieces(KING) * 0xA0761D6478BD642FULL;
-    h ^= h >> 30;
-    h *= 0xBF58476D1CE4E5B9ULL;
-    h ^= h >> 27;
-    return h;
-}
-
-inline uint64_t major_piece_hash(const Position& pos) {
-    uint64_t h = pos.pieces(WHITE, ROOK) * 0x9E3779B97F4A7C15ULL;
-    h ^= pos.pieces(WHITE, QUEEN) * 0xBF58476D1CE4E5B9ULL;
-    h ^= pos.pieces(BLACK, ROOK) * 0x94D049BB133111EBULL;
-    h ^= pos.pieces(BLACK, QUEEN) * 0xD6E8FEB86659FD93ULL;
-    h ^= pos.pieces(KING) * 0xA0761D6478BD642FULL;
-    h ^= h >> 30;
-    h *= 0xBF58476D1CE4E5B9ULL;
-    h ^= h >> 27;
-    return h;
-}
-
 int clamp_eval(int score) {
     return std::clamp(score, SCORE_MATED_IN_MAX_PLY + 1, SCORE_MATE_IN_MAX_PLY - 1);
+}
+
+inline int scale_pure_nnue_eval(const Position& pos, int cp) {
+    int mat = bb::popcount(pos.pieces(PAWN))
+            + 3 * bb::popcount(pos.pieces(KNIGHT) | pos.pieces(BISHOP))
+            + 5 * bb::popcount(pos.pieces(ROOK))
+            + 9 * bb::popcount(pos.pieces(QUEEN));
+    mat = std::min(mat, 84);
+    int scale = 768 + 5 * mat; // [0.75x bare endgame .. ~1.13x full board, 1.16x cap]
+    int64_t scaled = (static_cast<int64_t>(cp) * scale) / 1024;
+    int hmc = pos.halfmove_clock();
+    if (hmc > 20) {
+        scaled = (scaled * (200 - std::min(hmc, 100))) / 180;
+    }
+    return clamp_eval(static_cast<int>(std::clamp<int64_t>(
+        scaled, SCORE_MATED_IN_MAX_PLY + 1, SCORE_MATE_IN_MAX_PLY - 1)));
 }
 
 std::string format_score(int score) {
@@ -388,11 +380,7 @@ int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply) const {
             return clamp_eval(base + res);
         }
         int cp = w.nnue_stack->evaluate_ply(*w.active_nnue, pos, ply);
-        int hmc = pos.halfmove_clock();
-        if (hmc > 20) {
-            cp = (cp * (200 - std::min(hmc, 100))) / 180;
-        }
-        return clamp_eval(cp);
+        return scale_pure_nnue_eval(pos, cp);
     }
     return clamp_eval(w.eval.evaluate(pos));
 }
@@ -437,11 +425,7 @@ int Searcher::evaluate_raw(WorkerState& w, const Position& pos, int ply, int alp
         }
         if (was_lazy) *was_lazy = false;
         int cp = w.nnue_stack->evaluate_ply(*w.active_nnue, pos, ply);
-        int hmc = pos.halfmove_clock();
-        if (hmc > 20) {
-            cp = (cp * (200 - std::min(hmc, 100))) / 180;
-        }
-        return clamp_eval(cp);
+        return scale_pure_nnue_eval(pos, cp);
     }
     return clamp_eval(w.eval.evaluate(pos, alpha, beta, was_lazy));
 }
@@ -451,8 +435,8 @@ int Searcher::adjust_eval(const WorkerState& w, const Position& pos, int raw_eva
     int p_corr = static_cast<int>(w.pawn_corr[stm][pos.pawn_hash() & CORR_HIST_MASK]);
     int wp_corr = static_cast<int>(w.non_pawn_corr[stm][WHITE][pos.non_pawn_hash(WHITE) & CORR_HIST_MASK]);
     int bp_corr = static_cast<int>(w.non_pawn_corr[stm][BLACK][pos.non_pawn_hash(BLACK) & CORR_HIST_MASK]);
-    int m_corr = static_cast<int>(w.minor_corr[stm][minor_piece_hash(pos) & CORR_HIST_MASK]);
-    int maj_corr = static_cast<int>(w.major_corr[stm][major_piece_hash(pos) & CORR_HIST_MASK]);
+    int m_corr = static_cast<int>(w.minor_corr[stm][pos.minor_hash() & CORR_HIST_MASK]);
+    int maj_corr = static_cast<int>(w.major_corr[stm][pos.major_hash() & CORR_HIST_MASK]);
     int c2_corr = 0;
     if (ss != nullptr) {
         c2_corr = static_cast<int>(w.cont_corr_value(
@@ -481,8 +465,8 @@ void Searcher::update_corr_hist(WorkerState& w, const Position& pos, int depth, 
     update_entry(w.pawn_corr[stm][pos.pawn_hash() & CORR_HIST_MASK], bonus);
     update_entry(w.non_pawn_corr[stm][WHITE][pos.non_pawn_hash(WHITE) & CORR_HIST_MASK], bonus);
     update_entry(w.non_pawn_corr[stm][BLACK][pos.non_pawn_hash(BLACK) & CORR_HIST_MASK], bonus);
-    update_entry(w.minor_corr[stm][minor_piece_hash(pos) & CORR_HIST_MASK], bonus);
-    update_entry(w.major_corr[stm][major_piece_hash(pos) & CORR_HIST_MASK], bonus);
+    update_entry(w.minor_corr[stm][pos.minor_hash() & CORR_HIST_MASK], bonus);
+    update_entry(w.major_corr[stm][pos.major_hash() & CORR_HIST_MASK], bonus);
     if (ss != nullptr &&
         (ss - 2)->moved_piece >= 0 && (ss - 2)->moved_to != SQ_NONE &&
         (ss - 1)->moved_piece >= 0 && (ss - 1)->moved_to != SQ_NONE) {
@@ -686,7 +670,7 @@ void Searcher::pick_next_move(MoveList& list, int* scores, int idx) {
     }
 }
 
-int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int ply, StackEntry* ss) {
+int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int ply, StackEntry* ss, int qs_ply) {
     ++w.nodes;
     if ((w.nodes & 511ULL) == 0) check_time(w);
     if (stop_flag_.load(std::memory_order_relaxed)) return 0;
@@ -703,6 +687,8 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
 
     bool pv_node = (beta - alpha > 1);
     bool in_check = pos.in_check();
+    bool search_checks = (!in_check && qs_ply == 0);
+    int tt_depth = (in_check || search_checks) ? 0 : -1;
 
     // TT probe
     TTEntry tte{};
@@ -711,7 +697,7 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
     int tt_score = tt_hit ? score_from_tt(tte.score, ply) : SCORE_NONE;
     bool tt_pv = pv_node || (tt_hit && tte.pv());
 
-    if (tt_hit && !pv_node && pos.halfmove_clock() < 90) {
+    if (tt_hit && !pv_node && static_cast<int>(tte.depth) >= tt_depth && pos.halfmove_clock() < 90) {
         Bound b = tte.bound();
         if (b == BOUND_EXACT ||
             (b == BOUND_LOWER && tt_score >= beta) ||
@@ -750,7 +736,7 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
 
         if (best_score >= beta) {
             if (!tt_hit) {
-                tt_.store(pos.hash(), MOVE_NONE, best_score, tt_raw_eval, 0, BOUND_LOWER, ply, tt_pv);
+                tt_.store(pos.hash(), MOVE_NONE, best_score, tt_raw_eval, tt_depth, BOUND_LOWER, ply, tt_pv);
             }
             return best_score;
         }
@@ -764,15 +750,24 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
         movegen::generate_all(pos, list);
     } else {
         movegen::generate_captures(pos, list);
+        if (search_checks) {
+            MoveList quiets;
+            movegen::generate_quiets(pos, quiets);
+            for (int i = 0; i < quiets.count; ++i) {
+                if (pos.gives_check(quiets.moves[i])) {
+                    list.push(quiets.moves[i]);
+                }
+            }
+        }
         if (list.count == 0) {
             Bound bound = (best_score > orig_alpha) ? BOUND_EXACT : BOUND_UPPER;
-            tt_.store(pos.hash(), MOVE_NONE, best_score, tt_raw_eval, 0, bound, ply, tt_pv);
+            tt_.store(pos.hash(), MOVE_NONE, best_score, tt_raw_eval, tt_depth, bound, ply, tt_pv);
             return best_score;
         }
     }
 
     Color qstm = pos.side_to_move();
-    Bitboard q_threats = in_check ? bb::pawn_attacks_bb(~qstm, pos.pieces(~qstm, PAWN)) : 0ULL;
+    Bitboard q_threats = (in_check || search_checks) ? bb::pawn_attacks_bb(~qstm, pos.pieces(~qstm, PAWN)) : 0ULL;
     int scores[MAX_MOVES];
     for (int i = 0; i < list.count; ++i) {
         Move m = list.moves[i];
@@ -808,17 +803,19 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
         ++legal_moves;
 
         if (!in_check) {
-            // Delta pruning & equal-trade futility pruning
-            if (!is_promotion(m)) {
-                PieceType vic = is_ep(m) ? PAWN : piece_type(pos.piece_on(move_to(m)));
-                if (stand_pat + MVV_VALUE[vic] + 190 < alpha) {
-                    continue;
-                }
-                if (stand_pat + 120 <= alpha && !pos.see_ge(m, 1)) {
-                    continue;
+            if (is_tactical(m)) {
+                // Delta pruning & equal-trade futility pruning for captures
+                if (!is_promotion(m)) {
+                    PieceType vic = is_ep(m) ? PAWN : piece_type(pos.piece_on(move_to(m)));
+                    if (stand_pat + MVV_VALUE[vic] + 190 < alpha) {
+                        continue;
+                    }
+                    if (stand_pat + 120 <= alpha && !pos.see_ge(m, 1)) {
+                        continue;
+                    }
                 }
             }
-            // SEE < 0 pruning in qsearch
+            // SEE < 0 pruning for both captures and ply-0 quiet checks
             if (!pos.see_ge(m, 0)) {
                 continue;
             }
@@ -834,7 +831,7 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
         }
         pos.make_move(m);
         tt_.prefetch(pos.hash());
-        int score = -qsearch(w, pos, -beta, -alpha, ply + 1, ss + 1);
+        int score = -qsearch(w, pos, -beta, -alpha, ply + 1, ss + 1, qs_ply + 1);
         pos.unmake_move();
 
         if (stop_flag_.load(std::memory_order_relaxed)) return 0;
@@ -858,7 +855,7 @@ int Searcher::qsearch(WorkerState& w, Position& pos, int alpha, int beta, int pl
     Bound bound = (best_score >= beta) ? BOUND_LOWER :
                   (best_score > orig_alpha) ? BOUND_EXACT : BOUND_UPPER;
     tt_.store(pos.hash(), best_move, best_score,
-              in_check ? SCORE_NONE : tt_raw_eval, 0, bound, ply, tt_pv);
+              in_check ? SCORE_NONE : tt_raw_eval, tt_depth, bound, ply, tt_pv);
 
     return best_score;
 }
@@ -1037,6 +1034,8 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
             ~(pos.pieces(nmp_stm, PAWN) | pos.pieces(nmp_stm, KING));
         if (ply >= w.nmp_min_ply &&
             depth >= 3 &&
+            beta < SCORE_MATE_IN_MAX_PLY &&
+            beta > SCORE_MATED_IN_MAX_PLY &&
             eval >= beta &&
             static_eval >= beta - 20 * depth + (improving ? 0 : 15) &&
             (ss - 1)->current_move != MOVE_NONE &&
@@ -1110,7 +1109,7 @@ int Searcher::negamax(WorkerState& w, Position& pos, int depth, int alpha, int b
                     }
                     pos.make_move(m);
                     tt_.prefetch(pos.hash());
-                    int pc_score = -qsearch(w, pos, -pc_beta, -pc_beta + 1, ply + 1, ss + 1);
+                    int pc_score = -qsearch(w, pos, -pc_beta, -pc_beta + 1, ply + 1, ss + 1, 1);
                     if (!stop_flag_.load(std::memory_order_relaxed) && pc_score >= pc_beta) {
                         pc_score = -negamax(w, pos, pc_depth, -pc_beta, -pc_beta + 1, ply + 1, false, ss + 1, !cut_node, pc_chk);
                     }

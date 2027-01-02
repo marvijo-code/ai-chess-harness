@@ -98,6 +98,8 @@ void Position::clear() {
     pawn_hash_ = 0;
     non_pawn_hash_[WHITE] = 0;
     non_pawn_hash_[BLACK] = 0;
+    minor_hash_ = 0;
+    major_hash_ = 0;
     history_.clear();
 }
 
@@ -109,9 +111,21 @@ void Position::put_piece(Piece p, Square s) {
     by_type_[NO_PIECE_TYPE] |= b;
     by_type_[pt] |= b;
     by_color_[c] |= b;
-    hash_ ^= zobrist::PIECE_KEY[p][s];
-    if (pt == PAWN) pawn_hash_ ^= zobrist::PIECE_KEY[p][s];
-    else non_pawn_hash_[c] ^= zobrist::PIECE_KEY[p][s];
+    uint64_t key = zobrist::PIECE_KEY[p][s];
+    hash_ ^= key;
+    if (pt == PAWN) {
+        pawn_hash_ ^= key;
+    } else {
+        non_pawn_hash_[c] ^= key;
+        if (pt == KING) {
+            minor_hash_ ^= key;
+            major_hash_ ^= key;
+        } else if (pt == KNIGHT || pt == BISHOP) {
+            minor_hash_ ^= key;
+        } else {
+            major_hash_ ^= key;
+        }
+    }
 }
 
 void Position::remove_piece(Square s) {
@@ -123,9 +137,21 @@ void Position::remove_piece(Square s) {
     by_type_[NO_PIECE_TYPE] ^= b;
     by_type_[pt] ^= b;
     by_color_[c] ^= b;
-    hash_ ^= zobrist::PIECE_KEY[p][s];
-    if (pt == PAWN) pawn_hash_ ^= zobrist::PIECE_KEY[p][s];
-    else non_pawn_hash_[c] ^= zobrist::PIECE_KEY[p][s];
+    uint64_t key = zobrist::PIECE_KEY[p][s];
+    hash_ ^= key;
+    if (pt == PAWN) {
+        pawn_hash_ ^= key;
+    } else {
+        non_pawn_hash_[c] ^= key;
+        if (pt == KING) {
+            minor_hash_ ^= key;
+            major_hash_ ^= key;
+        } else if (pt == KNIGHT || pt == BISHOP) {
+            minor_hash_ ^= key;
+        } else {
+            major_hash_ ^= key;
+        }
+    }
 }
 
 void Position::move_piece(Square from, Square to) {
@@ -144,7 +170,41 @@ void Position::move_piece(Square from, Square to) {
         pawn_hash_ ^= delta_key;
     } else {
         non_pawn_hash_[c] ^= delta_key;
+        if (pt == KING) {
+            minor_hash_ ^= delta_key;
+            major_hash_ ^= delta_key;
+        } else if (pt == KNIGHT || pt == BISHOP) {
+            minor_hash_ ^= delta_key;
+        } else {
+            major_hash_ ^= delta_key;
+        }
     }
+}
+
+uint64_t Position::compute_minor_hash_scratch() const {
+    uint64_t h = 0;
+    for (int s = 0; s < SQ_NB; ++s) {
+        Piece p = board_[s];
+        if (p == NO_PIECE) continue;
+        PieceType pt = piece_type(p);
+        if (pt == KNIGHT || pt == BISHOP || pt == KING) {
+            h ^= zobrist::PIECE_KEY[p][s];
+        }
+    }
+    return h;
+}
+
+uint64_t Position::compute_major_hash_scratch() const {
+    uint64_t h = 0;
+    for (int s = 0; s < SQ_NB; ++s) {
+        Piece p = board_[s];
+        if (p == NO_PIECE) continue;
+        PieceType pt = piece_type(p);
+        if (pt == ROOK || pt == QUEEN || pt == KING) {
+            h ^= zobrist::PIECE_KEY[p][s];
+        }
+    }
+    return h;
 }
 
 void Position::put_piece_nohash(Piece p, Square s) {
@@ -307,7 +367,9 @@ void Position::make_move(Move m) {
         halfmove_,
         hash_,
         pawn_hash_,
-        {non_pawn_hash_[WHITE], non_pawn_hash_[BLACK]}
+        {non_pawn_hash_[WHITE], non_pawn_hash_[BLACK]},
+        minor_hash_,
+        major_hash_
     });
 
     if (ep_sq_ != SQ_NONE) {
@@ -403,6 +465,8 @@ void Position::unmake_move() {
     pawn_hash_ = u.pawn_hash;
     non_pawn_hash_[WHITE] = u.non_pawn_hash[WHITE];
     non_pawn_hash_[BLACK] = u.non_pawn_hash[BLACK];
+    minor_hash_ = u.minor_hash;
+    major_hash_ = u.major_hash;
 }
 
 void Position::make_null_move() {
@@ -414,7 +478,9 @@ void Position::make_null_move() {
         halfmove_,
         hash_,
         pawn_hash_,
-        {non_pawn_hash_[WHITE], non_pawn_hash_[BLACK]}
+        {non_pawn_hash_[WHITE], non_pawn_hash_[BLACK]},
+        minor_hash_,
+        major_hash_
     });
 
     if (ep_sq_ != SQ_NONE) {
@@ -440,6 +506,8 @@ void Position::unmake_null_move() {
     pawn_hash_ = u.pawn_hash;
     non_pawn_hash_[WHITE] = u.non_pawn_hash[WHITE];
     non_pawn_hash_[BLACK] = u.non_pawn_hash[BLACK];
+    minor_hash_ = u.minor_hash;
+    major_hash_ = u.major_hash;
 }
 
 bool Position::is_square_attacked(Square sq, Color by) const {

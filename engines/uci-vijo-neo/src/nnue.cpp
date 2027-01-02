@@ -1227,6 +1227,7 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
     auto stack = std::make_unique<NnueAccStack>();
     NnueAccumulator ref_acc{};
     uint64_t rng = 0x123456789ABCDEF0ULL;
+    bool hash_ok = true;
 
     int fen_idx = 0;
     while (rep.plies_checked < target_plies) {
@@ -1239,6 +1240,10 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
         int ply = 0;
         int max_walk = std::min(80, MAX_PLY - 4);
         while (ply < max_walk && rep.plies_checked < target_plies) {
+            if (pos.minor_hash() != pos.compute_minor_hash_scratch() ||
+                pos.major_hash() != pos.compute_major_hash_scratch()) {
+                hash_ok = false;
+            }
             NnueAccumulator inc_acc{};
             stack->materialize_to(*weights, pos, ply, inc_acc);
             refresh(*weights, pos, ref_acc);
@@ -1261,6 +1266,10 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
             if (!pos.in_check() && ply + 1 < max_walk && (rep.plies_checked % 17 == 0)) {
                 stack->push_null(ply + 1);
                 pos.make_null_move();
+                if (pos.minor_hash() != pos.compute_minor_hash_scratch() ||
+                    pos.major_hash() != pos.compute_major_hash_scratch()) {
+                    hash_ok = false;
+                }
                 NnueAccumulator null_acc{};
                 stack->materialize_to(*weights, pos, ply + 1, null_acc);
                 refresh(*weights, pos, ref_acc);
@@ -1276,6 +1285,10 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
                 int ndiff = std::abs(null_simd - null_scalar);
                 if (ndiff > rep.max_cp_diff) rep.max_cp_diff = ndiff;
                 pos.unmake_null_move();
+                if (pos.minor_hash() != pos.compute_minor_hash_scratch() ||
+                    pos.major_hash() != pos.compute_major_hash_scratch()) {
+                    hash_ok = false;
+                }
                 ++rep.null_moves_checked;
             }
 
@@ -1323,7 +1336,7 @@ ParityReport run_parity_check(const std::shared_ptr<const NnueWeights>& weights_
         }
     }
 
-    rep.passed = (rep.plies_checked >= target_plies && rep.max_acc_diff == 0 && rep.max_cp_diff == 0);
+    rep.passed = (rep.plies_checked >= target_plies && rep.max_acc_diff == 0 && rep.max_cp_diff == 0 && hash_ok);
     return rep;
 }
 
